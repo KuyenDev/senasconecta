@@ -35,6 +35,7 @@ import { state } from '../state.js';
 import {
   clearNode,
   createBadge,
+  distancePointToPolygonMeters,
   el,
   formatDate,
   fullName,
@@ -984,20 +985,35 @@ export async function renderCongregacionesView(container) {
       el('button', { type: 'button', className: 'btn btn-primary btn-sm', text: 'Cerrar', onClick: closeModal }),
     ].filter(Boolean);
 
+    let activeMiniMap = null;
+    let modalClosed = false;
+
     openModal({
       title: `${cong.nombre} — ${terr.nombre}`,
       size: 'lg',
       body: el('div', { className: 'admin-form-stack' }, cardVisualEl, manzanasSection, deafSection, adminEditSection),
       footer,
+      onClose: () => {
+        modalClosed = true;
+        if (activeMiniMap) {
+          try {
+            activeMiniMap.remove();
+          } catch {
+            // Ignorar
+          }
+          activeMiniMap = null;
+        }
+      },
     });
 
     // Inicializar mini-mapa interactivo Leaflet cuando el territorio es vectorial (ej. Los Notros)
     if (modalMiniMapHost && typeof window !== 'undefined' && typeof window.XMLHttpRequest === 'function') {
       loadLeafletAssets()
         .then((L) => {
-          if (!modalMiniMapHost.isConnected) return;
+          if (modalClosed || !modalMiniMapHost.isConnected) return;
           const center = Array.isArray(terr.centro) ? terr.centro : [-40.5739, -73.1335];
           const miniMap = L.map(modalMiniMapHost).setView(center, 16);
+          activeMiniMap = miniMap;
           const osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
             attribution: '&copy; OpenStreetMap',
             maxZoom: 19,
@@ -1487,29 +1503,82 @@ export async function renderCongregacionesView(container) {
       .addTo(gpsLayer);
 
     if (cong) {
-      const hit = (cong.territorios || []).find(
-        (t) => Array.isArray(t.coordenadas) && t.coordenadas.length >= 3 && pointInPolygon(userLocation.lat, userLocation.lng, t.coordenadas)
-      );
+      const findTerrInCong = (targetCong) => {
+        const list = targetCong?.territorios || [];
+        const strict = list.find(
+          (t) => Array.isArray(t.coordenadas) && t.coordenadas.length >= 3 && pointInPolygon(userLocation.lat, userLocation.lng, t.coordenadas)
+        );
+        if (strict) return strict;
+        let closest = null;
+        let bestDist = 12;
+        for (const t of list) {
+          if (!Array.isArray(t.coordenadas) || t.coordenadas.length < 3) continue;
+          const d = distancePointToPolygonMeters(userLocation.lat, userLocation.lng, t.coordenadas);
+          if (d <= bestDist) {
+            bestDist = d;
+            closest = t;
+          }
+        }
+        return closest;
+      };
+
+      const findMzInTerr = (terrObj) => {
+        const list = terrObj?.manzanas || [];
+        const strict = list.find(
+          (m) => Array.isArray(m.coordenadas) && m.coordenadas.length >= 3 && pointInPolygon(userLocation.lat, userLocation.lng, m.coordenadas)
+        );
+        if (strict) return strict;
+        let closest = null;
+        let bestDist = 12;
+        for (const m of list) {
+          if (!Array.isArray(m.coordenadas) || m.coordenadas.length < 3) continue;
+          const d = distancePointToPolygonMeters(userLocation.lat, userLocation.lng, m.coordenadas);
+          if (d <= bestDist) {
+            bestDist = d;
+            closest = m;
+          }
+        }
+        return closest;
+      };
+
+      let hitCong = cong;
+      let hit = findTerrInCong(cong);
+      if (!hit) {
+        for (const other of congregaciones) {
+          if (other.id === cong.id) continue;
+          const otherHit = findTerrInCong(other);
+          if (otherHit) {
+            hitCong = other;
+            hit = otherHit;
+            break;
+          }
+        }
+      }
+
       clearNode(gpsNotice);
       gpsNotice.classList.remove('hidden');
       if (hit) {
-        const mzHit = (hit.manzanas || []).find(
-          (m) => Array.isArray(m.coordenadas) && m.coordenadas.length >= 3 && pointInPolygon(userLocation.lat, userLocation.lng, m.coordenadas)
-        );
+        const mzHit = findMzInTerr(hit);
         const mzText = mzHit ? ` · Manzana ${mzHit.numero}` : '';
-        gpsNotice.appendChild(el('strong', { text: `Estás dentro de ${hit.nombre}${mzText} (${cong.nombre}) ` }));
+        gpsNotice.appendChild(el('strong', { text: `Estás dentro de ${hit.nombre}${mzText} (${hitCong.nombre}) ` }));
         gpsNotice.appendChild(
           el('button', {
             type: 'button',
             className: 'btn btn-primary btn-xs',
             style: { marginLeft: '8px' },
-            text: 'Abrir tarjeta de manzanas',
-            onClick: () => openTerritoryDetailModal(cong.id, hit.id),
+            text: hitCong.id === cong.id ? 'Abrir tarjeta de manzanas' : `Ir a ${hitCong.nombre} · ${terrBadgeText(hit)}`,
+            onClick: () => {
+              if (hitCong.id !== cong.id) {
+                activeCongId = hitCong.id;
+                renderAllActiveCong();
+              }
+              openTerritoryDetailModal(hitCong.id, hit.id);
+            },
           })
         );
       } else {
         gpsNotice.appendChild(
-          el('span', { text: `Tu ubicación GPS está fuera de los polígonos de ${cong.nombre}.` })
+          el('span', { text: `Tu ubicación GPS está fuera de los polígonos cargados (${congregaciones.map((c) => c.nombre).join(', ')}).` })
         );
       }
     }
@@ -1662,8 +1731,13 @@ export async function renderCongregacionesView(container) {
     mapBody
   );
 
-  btnExpandMap.addEventListener('click', () => {
-    isExpanded = !isExpanded;
+  function isAnyModalOpen() {
+    const modalRoot = document.getElementById('modal-root');
+    return Boolean(modalRoot && !modalRoot.classList.contains('hidden'));
+  }
+
+  function setExpanded(nextExpanded) {
+    isExpanded = Boolean(nextExpanded);
     if (isExpanded && isCollapsed) {
       isCollapsed = false;
       mapBody.classList.remove('hidden');
@@ -1674,16 +1748,32 @@ export async function renderCongregacionesView(container) {
     btnExpandMap.textContent = isExpanded ? 'Contraer mapa' : 'Extender mapa';
     btnExpandMap.classList.toggle('btn-primary', isExpanded);
     btnExpandMap.classList.toggle('btn-secondary', !isExpanded);
+    if (isExpanded) {
+      document.addEventListener('keydown', handleExpandEscape);
+    } else {
+      document.removeEventListener('keydown', handleExpandEscape);
+    }
     syncMapSize();
-  });
+  }
+
+  function handleExpandEscape(ev) {
+    if (!mapCard.isConnected) {
+      document.removeEventListener('keydown', handleExpandEscape);
+      document.body?.classList?.remove('map-expanded-open');
+      return;
+    }
+    if (ev.key === 'Escape' && isExpanded && !isAnyModalOpen()) {
+      ev.preventDefault?.();
+      setExpanded(false);
+    }
+  }
+
+  btnExpandMap.addEventListener('click', () => setExpanded(!isExpanded));
 
   btnToggleCollapse.addEventListener('click', () => {
     isCollapsed = !isCollapsed;
     if (isCollapsed && isExpanded) {
-      isExpanded = false;
-      mapCard.classList.remove('map-card-expanded');
-      document.body?.classList?.remove('map-expanded-open');
-      btnExpandMap.textContent = 'Extender mapa';
+      setExpanded(false);
     }
     mapBody.classList.toggle('hidden', isCollapsed);
     btnToggleCollapse.textContent = isCollapsed ? 'Mostrar mapa' : 'Ocultar mapa';
@@ -1761,4 +1851,17 @@ export async function renderCongregacionesView(container) {
   if (isRealBrowser && getActiveCong()?.territorios?.some((t) => t.coordenadas?.length >= 3)) {
     activateMap();
   }
+
+  return () => {
+    document.removeEventListener('keydown', handleExpandEscape);
+    document.body?.classList?.remove('map-expanded-open');
+    if (mapInstance) {
+      try {
+        mapInstance.remove();
+      } catch {
+        // Ignorar
+      }
+      mapInstance = null;
+    }
+  };
 }

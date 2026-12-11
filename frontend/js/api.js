@@ -36,16 +36,16 @@ export async function syncRemoteDataFromGitHub(token) {
     fetchRawJsonFromGitHub('frontend/data/categorias.json', token),
     fetchRawJsonFromGitHub('frontend/data/localidades.json', token),
     fetchRawJsonFromGitHub('frontend/data/personas.json', token),
-    fetchRawJsonFromGitHub('frontend/data/territorios.json', token).catch(() => []),
-    fetchRawJsonFromGitHub('frontend/data/congregaciones_territorios.json', token).catch(() => []),
+    fetchRawJsonFromGitHub('frontend/data/territorios.json', token).catch(() => null),
+    fetchRawJsonFromGitHub('frontend/data/congregaciones_territorios.json', token).catch(() => null),
     fetchRawJsonFromGitHub('frontend/data/meta.json', token).catch(() => null),
   ]);
   const snapshot = replacePublishedSnapshotFromRemote({
     categorias: categorias || state.categorias,
     localidades: Array.isArray(localidades) ? localidades : state.localidades,
     personas: Array.isArray(personas) ? personas : [],
-    territorios: Array.isArray(territorios) ? territorios : [],
-    congregaciones: Array.isArray(congregaciones) ? congregaciones : [],
+    territorios: Array.isArray(territorios) ? territorios : state.territorios,
+    congregaciones: Array.isArray(congregaciones) ? congregaciones : state.congregaciones,
     meta,
   });
   const active = await getActiveDataset(false);

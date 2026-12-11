@@ -1039,6 +1039,17 @@ export function openPersonFormModal({
       el('button', { type: 'button', className: 'btn btn-outline', text: 'Cancelar', onClick: closeModal }),
       btnSave,
     ],
+    onClose: () => {
+      if (pickerMap) {
+        try {
+          pickerMap.remove();
+        } catch {
+          // Ignorar
+        }
+        pickerMap = null;
+        pickerMarker = null;
+      }
+    },
   });
 }
 

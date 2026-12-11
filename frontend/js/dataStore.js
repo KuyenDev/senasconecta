@@ -1,6 +1,7 @@
 import {
   buildGoogleMapsUrl,
   daysSinceDate,
+  distancePointToPolygonMeters,
   fullName,
   getCategoryLabel,
   hasCoords,
@@ -2503,15 +2504,53 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
   }
 
   if (path === '/api/congregaciones') {
+    const EDGE_TOLERANCE_M = 12;
+    const locatedPersonas = personas.filter(hasCoords);
+
     const items = asArray(congregaciones).map((cong) => {
       let pendientes = 0;
       let en_progreso = 0;
       let completados = 0;
       let total_manzanas = 0;
       let manzanas_completadas = 0;
-      let personas_dentro_total = 0;
 
-      const enrichedTerrs = asArray(cong.territorios).map((t) => {
+      const rawTerrs = asArray(cong.territorios);
+      // Asociar cada persona con GPS: primero coincidencia estricta dentro del polígono;
+      // si está en la vereda/calle límite (<= 12 m) sin caer en otro, asignarla al más cercano.
+      const matchedByTerrIdx = rawTerrs.map(() => []);
+      const uniquePersonIds = new Set();
+
+      for (const p of locatedPersonas) {
+        const strictIdx = [];
+        for (let i = 0; i < rawTerrs.length; i += 1) {
+          const ring = rawTerrs[i].coordenadas;
+          if (Array.isArray(ring) && ring.length >= 3 && pointInPolygon(p.latitud, p.longitud, ring)) {
+            strictIdx.push(i);
+          }
+        }
+        if (strictIdx.length > 0) {
+          for (const idx of strictIdx) matchedByTerrIdx[idx].push(p);
+          uniquePersonIds.add(p.id);
+        } else {
+          let bestIdx = -1;
+          let bestDist = EDGE_TOLERANCE_M;
+          for (let i = 0; i < rawTerrs.length; i += 1) {
+            const ring = rawTerrs[i].coordenadas;
+            if (!Array.isArray(ring) || ring.length < 3) continue;
+            const d = distancePointToPolygonMeters(p.latitud, p.longitud, ring);
+            if (d <= bestDist) {
+              bestDist = d;
+              bestIdx = i;
+            }
+          }
+          if (bestIdx !== -1) {
+            matchedByTerrIdx[bestIdx].push(p);
+            uniquePersonIds.add(p.id);
+          }
+        }
+      }
+
+      const enrichedTerrs = rawTerrs.map((t, tIdx) => {
         if (t.estado === 'completado') completados += 1;
         else if (t.estado === 'en_progreso') en_progreso += 1;
         else pendientes += 1;
@@ -2520,27 +2559,32 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
         total_manzanas += mList.length;
         manzanas_completadas += mList.filter((m) => m.completada).length;
 
-        const personas_dentro =
-          Array.isArray(t.coordenadas) && t.coordenadas.length >= 3
-            ? personas
-                .filter((p) => hasCoords(p) && pointInPolygon(p.latitud, p.longitud, t.coordenadas))
-                .map((p) => {
-                  const mzHit = mList.find(
-                    (m) => Array.isArray(m.coordenadas) && m.coordenadas.length >= 3 && pointInPolygon(p.latitud, p.longitud, m.coordenadas)
-                  );
-                  return {
-                    id: p.id,
-                    codigo_interno: p.codigo_interno,
-                    nombre: p.nombre,
-                    apellido: p.apellido,
-                    direccion: p.direccion,
-                    sector: p.sector,
-                    estado: p.estado,
-                    manzana_numero: mzHit ? mzHit.numero : '',
-                  };
-                })
-            : [];
-        personas_dentro_total += personas_dentro.length;
+        const personas_dentro = matchedByTerrIdx[tIdx].map((p) => {
+          let mzHit = mList.find(
+            (m) => Array.isArray(m.coordenadas) && m.coordenadas.length >= 3 && pointInPolygon(p.latitud, p.longitud, m.coordenadas)
+          );
+          if (!mzHit && mList.length) {
+            let bestDist = EDGE_TOLERANCE_M;
+            for (const m of mList) {
+              if (!Array.isArray(m.coordenadas) || m.coordenadas.length < 3) continue;
+              const d = distancePointToPolygonMeters(p.latitud, p.longitud, m.coordenadas);
+              if (d <= bestDist) {
+                bestDist = d;
+                mzHit = m;
+              }
+            }
+          }
+          return {
+            id: p.id,
+            codigo_interno: p.codigo_interno,
+            nombre: p.nombre,
+            apellido: p.apellido,
+            direccion: p.direccion,
+            sector: p.sector,
+            estado: p.estado,
+            manzana_numero: mzHit ? mzHit.numero : '',
+          };
+        });
 
         return {
           ...t,
@@ -2558,7 +2602,7 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
           completados,
           total_manzanas,
           manzanas_completadas,
-          personas_dentro_total,
+          personas_dentro_total: uniquePersonIds.size,
         },
       };
     });

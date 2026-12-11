@@ -123,6 +123,20 @@ const pageSubtitle = document.getElementById('page-subtitle');
 const mainContent = document.getElementById('main-content');
 
 let dataLoaded = false;
+let activeViewCleanup = null;
+let navigationSeq = 0;
+
+function runActiveViewCleanup() {
+  if (typeof activeViewCleanup === 'function') {
+    try {
+      activeViewCleanup();
+    } catch {
+      // Ignorar errores de limpieza de vista anterior
+    }
+    activeViewCleanup = null;
+  }
+  document.body?.classList?.remove('map-expanded-open');
+}
 
 export function updateAuthAndDraftUi() {
   const isAdmin = Boolean(state.auth?.isAdmin);
@@ -243,6 +257,8 @@ function applyRouteShellState(routeName, pushHash = true) {
 }
 
 function renderDataLoadError(routeName, err) {
+  runActiveViewCleanup();
+  closeModal();
   applyRouteShellState(routeName, false);
   clearNode(mainContent);
 
@@ -307,9 +323,23 @@ async function navigateTo(routeName, pushHash = true) {
     await syncDataAndRender(key, pushHash, false);
     return;
   }
+  const seq = ++navigationSeq;
+  closeModal();
+  runActiveViewCleanup();
   const route = applyRouteShellState(key, pushHash);
   updateDatasetMetaUi();
-  await route.render(mainContent, { navigateTo, refreshMetaUi: updateDatasetMetaUi });
+  const cleanup = await route.render(mainContent, { navigateTo, refreshMetaUi: updateDatasetMetaUi });
+  if (seq !== navigationSeq) {
+    if (typeof cleanup === 'function') {
+      try {
+        cleanup();
+      } catch {
+        // Ignorar limpieza de render obsoleto
+      }
+    }
+    return;
+  }
+  activeViewCleanup = typeof cleanup === 'function' ? cleanup : null;
   if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
     window.scrollTo({ top: 0, behavior: 'auto' });
   }

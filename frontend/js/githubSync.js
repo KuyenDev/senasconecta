@@ -348,21 +348,44 @@ export async function fetchLatestDeployRun(token = '') {
   }
 }
 
-export async function fetchRawJsonFromGitHub(relPath, token = '') {
-  const repoPath = `/repos/${GITHUB_CONFIG.owner}/${GITHUB_CONFIG.repo}`;
-  const fileData = await githubRequest(
-    `${repoPath}/contents/${relPath}?ref=${encodeURIComponent(GITHUB_CONFIG.branch)}`,
-    { token }
-  );
-  if (!fileData || typeof fileData.content !== 'string') {
-    return null;
-  }
-  const cleanB64 = fileData.content.replace(/\s+/g, '');
+function decodeBase64Utf8(rawBase64) {
+  const cleanB64 = String(rawBase64 || '').replace(/\s+/g, '');
   const binary = atob(cleanB64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) {
     bytes[i] = binary.charCodeAt(i);
   }
-  const decoded = new TextDecoder('utf-8').decode(bytes);
-  return JSON.parse(decoded);
+  return new TextDecoder('utf-8').decode(bytes);
+}
+
+export async function fetchRawJsonFromGitHub(relPath, token = '') {
+  const repoPath = `/repos/${GITHUB_CONFIG.owner}/${GITHUB_CONFIG.repo}`;
+  const refParam = encodeURIComponent(GITHUB_CONFIG.branch);
+  let fileData = null;
+
+  try {
+    fileData = await githubRequest(`${repoPath}/contents/${relPath}?ref=${refParam}`, { token });
+  } catch (err) {
+    // GitHub /contents/ rechaza archivos > 1 MB con 403 ("too_large"): usar Git Blobs API como respaldo
+    if (err.status !== 403) throw err;
+  }
+
+  if (fileData && typeof fileData.content === 'string' && fileData.content.trim()) {
+    return JSON.parse(decodeBase64Utf8(fileData.content));
+  }
+
+  let blobSha = fileData?.sha || '';
+  if (!blobSha) {
+    const slashIdx = relPath.lastIndexOf('/');
+    const dirPath = slashIdx >= 0 ? relPath.slice(0, slashIdx) : '';
+    const fileName = slashIdx >= 0 ? relPath.slice(slashIdx + 1) : relPath;
+    const listing = await githubRequest(`${repoPath}/contents/${dirPath}?ref=${refParam}`, { token });
+    const entry = Array.isArray(listing) ? listing.find((item) => item.name === fileName) : null;
+    blobSha = entry?.sha || '';
+  }
+  if (!blobSha) return null;
+
+  const blob = await githubRequest(`${repoPath}/git/blobs/${blobSha}`, { token });
+  if (!blob || typeof blob.content !== 'string' || !blob.content.trim()) return null;
+  return JSON.parse(decodeBase64Utf8(blob.content));
 }

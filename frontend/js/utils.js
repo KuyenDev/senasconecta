@@ -268,6 +268,35 @@ export function pointInPolygon(lat, lng, ring) {
   return inside;
 }
 
+/**
+ * Distancia mínima aproximada en metros desde un punto (lat, lng) al borde de un polígono.
+ * Devuelve 0 si el punto está dentro del polígono (útil para tolerancia de vereda/calle).
+ */
+export function distancePointToPolygonMeters(lat, lng, ring) {
+  if (!Array.isArray(ring) || ring.length < 3) return Infinity;
+  if (pointInPolygon(lat, lng, ring)) return 0;
+  const latScale = 111320;
+  const lngScale = 111320 * Math.cos((Number(lat) * Math.PI) / 180);
+  const px = Number(lng) * lngScale;
+  const py = Number(lat) * latScale;
+  let minSq = Infinity;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i, i += 1) {
+    const ax = Number(ring[j][1]) * lngScale;
+    const ay = Number(ring[j][0]) * latScale;
+    const bx = Number(ring[i][1]) * lngScale;
+    const by = Number(ring[i][0]) * latScale;
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+    const t = lenSq > 0 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq)) : 0;
+    const qx = ax + t * dx;
+    const qy = ay + t * dy;
+    const dSq = (px - qx) ** 2 + (py - qy) ** 2;
+    if (dSq < minSq) minSq = dSq;
+  }
+  return Math.sqrt(minSq);
+}
+
 export async function copyToClipboard(text) {
   const str = String(text ?? '');
   if (!str) return false;

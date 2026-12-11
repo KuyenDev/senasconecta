@@ -142,7 +142,7 @@ export function closeModal() {
   }
 }
 
-export function openModal({ title, body, footer = null, size = 'md' }) {
+export function openModal({ title, body, footer = null, size = 'md', onClose = null }) {
   closeModal();
 
   const root = document.getElementById('modal-root');
@@ -223,6 +223,13 @@ export function openModal({ title, body, footer = null, size = 'md' }) {
   }
 
   activeModalCleanup = () => {
+    if (typeof onClose === 'function') {
+      try {
+        onClose();
+      } catch {
+        // Ignorar errores al liberar recursos del modal
+      }
+    }
     root.removeEventListener('click', onBackdropClick);
     document.removeEventListener('keydown', onKeyDown);
     clearNode(root);

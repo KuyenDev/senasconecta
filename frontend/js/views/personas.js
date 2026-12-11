@@ -584,6 +584,9 @@ export async function renderPersonasView(container) {
           if (filters.usa_lsch) allParams.set('usa_lsch', filters.usa_lsch);
           if (filters.sin_gps) allParams.set('sin_gps', filters.sin_gps);
           if (filters.sin_visita_dias) allParams.set('sin_visita_dias', filters.sin_visita_dias);
+          if (filters.etiqueta) allParams.set('etiqueta', filters.etiqueta);
+          allParams.set('sort', filters.sort);
+          allParams.set('order', filters.order);
           allParams.set('limit', '1000');
           const full = await apiFetch(`/api/personas?${allParams.toString()}`);
           openPrintTerritorySheet({

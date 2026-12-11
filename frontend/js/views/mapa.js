@@ -1342,4 +1342,16 @@ export async function renderMapaView(container, { navigateTo }) {
   if (isRealBrowser && (personas.some(hasCoords) || territorios.length > 0)) {
     activateMap();
   }
+
+  return () => {
+    detachGlobalExpandListeners();
+    if (mapInstance) {
+      try {
+        mapInstance.remove();
+      } catch {
+        // Ignorar
+      }
+      mapInstance = null;
+    }
+  };
 }
