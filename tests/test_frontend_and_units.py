@@ -3,6 +3,7 @@
 import json
 import pathlib
 import re
+import shutil
 import struct
 import subprocess
 import unittest
@@ -16,23 +17,39 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
     def test_all_frontend_modules_parse_cleanly(self):
         import tempfile
 
+        gjs_bin = shutil.which('gjs')
+        node_bin = shutil.which('node')
+        if not gjs_bin and not node_bin:
+            self.skipTest('No hay runtime JS local (gjs/node) instalado para chequeo CLI de módulos')
+
         js_files = sorted(FRONTEND_DIR.rglob('*.js')) + sorted(FRONTEND_DIR.rglob('*.mjs'))
-        self.assertGreaterEqual(len(js_files), 10)
+        self.assertGreaterEqual(len(js_files), 14)
         with tempfile.TemporaryDirectory() as tmp:
             for idx, js_file in enumerate(js_files):
                 with self.subTest(file=js_file.name):
-                    probe = pathlib.Path(tmp) / f'check_{idx}.mjs'
-                    probe.write_text(
-                        f"import {json.dumps(js_file.as_uri())};\n",
-                        encoding='utf-8',
-                    )
-                    proc = subprocess.run(['gjs', '-m', str(probe)], capture_output=True, text=True, check=False)
-                    self.assertNotIn('SyntaxError', proc.stderr, proc.stderr)
-                    self.assertNotIn('Unable to load file', proc.stderr, proc.stderr)
-                    self.assertNotIn('ImportError', proc.stderr, proc.stderr)
+                    if gjs_bin:
+                        probe = pathlib.Path(tmp) / f'check_{idx}.mjs'
+                        probe.write_text(
+                            f"import {json.dumps(js_file.as_uri())};\n",
+                            encoding='utf-8',
+                        )
+                        proc = subprocess.run([gjs_bin, '-m', str(probe)], capture_output=True, text=True, check=False)
+                        self.assertNotIn('SyntaxError', proc.stderr, proc.stderr)
+                        self.assertNotIn('Unable to load file', proc.stderr, proc.stderr)
+                        self.assertNotIn('ImportError', proc.stderr, proc.stderr)
+                    else:
+                        proc = subprocess.run([node_bin, '--check', str(js_file)], capture_output=True, text=True, check=False)
+                        self.assertEqual(proc.returncode, 0, proc.stderr)
 
     def test_published_json_database_files_valid(self):
-        required = ['categorias.json', 'localidades.json', 'personas.json', 'meta.json']
+        required = [
+            'categorias.json',
+            'localidades.json',
+            'personas.json',
+            'territorios.json',
+            'congregaciones_territorios.json',
+            'meta.json',
+        ]
         for name in required:
             path = DATA_DIR / name
             self.assertTrue(path.exists(), f'Falta archivo de datos publicado: {path}')
@@ -41,6 +58,8 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
         categorias = json.loads((DATA_DIR / 'categorias.json').read_text(encoding='utf-8'))
         localidades = json.loads((DATA_DIR / 'localidades.json').read_text(encoding='utf-8'))
         personas = json.loads((DATA_DIR / 'personas.json').read_text(encoding='utf-8'))
+        territorios = json.loads((DATA_DIR / 'territorios.json').read_text(encoding='utf-8'))
+        congregaciones = json.loads((DATA_DIR / 'congregaciones_territorios.json').read_text(encoding='utf-8'))
         meta = json.loads((DATA_DIR / 'meta.json').read_text(encoding='utf-8'))
 
         for group in ('estado_registro', 'medio_comunicacion', 'nivel_lsch'):
@@ -51,6 +70,38 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
         for base_loc in ('Osorno', 'Río Negro', 'San Pablo'):
             self.assertIn(base_loc, loc_names)
         self.assertIsInstance(personas, list)
+        self.assertIsInstance(territorios, list)
+        self.assertIsInstance(congregaciones, list)
+        mirasur = next((c for c in congregaciones if c.get('id') == 'mirasur'), None)
+        self.assertIsNotNone(mirasur, 'Falta Congregación Mirasur en congregaciones_territorios.json')
+        self.assertEqual(len(mirasur.get('territorios', [])), 86)
+        for terr in mirasur['territorios']:
+            local_img = str(terr.get('imagen_local') or '')
+            self.assertTrue(local_img.startswith('./assets/tarjetas/mirasur/'))
+            self.assertTrue((FRONTEND_DIR / local_img.removeprefix('./')).exists(), f'Falta tarjeta {local_img}')
+
+        los_notros = next((c for c in congregaciones if c.get('id') == 'los-notros'), None)
+        self.assertIsNotNone(los_notros, 'Falta Congregación Los Notros en congregaciones_territorios.json')
+        self.assertEqual(len(los_notros.get('territorios', [])), 33)
+        total_mz_ln = sum(len(t.get('manzanas', [])) for t in los_notros['territorios'])
+        self.assertEqual(total_mz_ln, 214)
+        for terr in los_notros['territorios']:
+            for mz in terr.get('manzanas', []):
+                self.assertGreaterEqual(len(mz.get('coordenadas', [])), 3)
+
+        francke = next((c for c in congregaciones if c.get('id') == 'francke'), None)
+        self.assertIsNotNone(francke, 'Falta Congregación Francke en congregaciones_territorios.json')
+        self.assertEqual(len(francke.get('territorios', [])), 54)
+        etiquetas_fr = {str(t.get('etiqueta', '')) for t in francke['territorios']}
+        for lbl in ('1', '18', '50', 'A', 'B', 'C', 'D'):
+            self.assertIn(lbl, etiquetas_fr)
+        for terr in francke['territorios']:
+            local_img = str(terr.get('imagen_local') or '')
+            self.assertTrue(local_img.startswith('./assets/tarjetas/francke/'))
+            self.assertTrue((FRONTEND_DIR / local_img.removeprefix('./')).exists(), f'Falta tarjeta {local_img}')
+        for ref_map in francke.get('mapas_referencia', []):
+            ref_img = str(ref_map.get('imagen_local') or '')
+            self.assertTrue((FRONTEND_DIR / ref_img.removeprefix('./')).exists(), f'Falta mapa ref {ref_img}')
         self.assertEqual(meta['app'], 'senasconecta')
         self.assertEqual(meta['grupo'], 'Grupo Señas Osorno')
         self.assertNotIn('seguimientos', meta.get('totales', {}))
@@ -58,8 +109,6 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
 
     def test_security_and_static_hygiene_invariants(self):
         forbidden_tokens = [
-            'localStorage',
-            'sessionStorage',
             'innerHTML',
             'outerHTML',
             'insertAdjacentHTML',
@@ -69,7 +118,6 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
             'workers.dev',
             '/auth/login',
             'config.js',
-            'auth.js',
         ]
         files_to_scan = (
             list(FRONTEND_DIR.glob('*.html'))
@@ -81,6 +129,16 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
             text = path.read_text(encoding='utf-8')
             for token in forbidden_tokens:
                 self.assertNotIn(token, text, f'Prohibited token "{token}" found in {path}')
+            # Verificar que no haya tokens reales hardcodeados
+            self.assertIsNone(
+                re.search(r'\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b', text),
+                f'Hardcoded GitHub token detected in {path}',
+            )
+
+        gh_sync_text = (FRONTEND_DIR / 'js' / 'githubSync.js').read_text(encoding='utf-8')
+        self.assertIn("allowedLogin: 'kuyendev'", gh_sync_text)
+        self.assertIn("owner: 'KuyenDev'", gh_sync_text)
+        self.assertIn("repo: 'senasconecta'", gh_sync_text)
 
         html_text = (FRONTEND_DIR / 'index.html').read_text(encoding='utf-8')
         self.assertIsNone(re.search(r'\son[a-z]+\s*=', html_text, re.IGNORECASE), 'Inline HTML event handlers forbidden')
@@ -152,6 +210,36 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
                 else:
                     target = FRONTEND_DIR / rel.removeprefix('./')
                 self.assertTrue(target.exists(), f'SW precache target missing: {rel}')
+
+    def test_module_imports_exports_and_dom_ids_consistent(self):
+        js_files = sorted((FRONTEND_DIR / 'js').rglob('*.js')) + [FRONTEND_DIR / 'sw.js']
+        html_text = (FRONTEND_DIR / 'index.html').read_text(encoding='utf-8')
+        html_ids = set(re.findall(r'id="([^"]+)"', html_text))
+
+        exports_by_file = {}
+        for js_file in js_files:
+            text = js_file.read_text(encoding='utf-8')
+            names = set(re.findall(r'export\s+(?:async\s+)?function\s+([A-Za-z_$][\w$]*)', text))
+            names.update(re.findall(r'export\s+(?:const|let|var|class)\s+([A-Za-z_$][\w$]*)', text))
+            exports_by_file[js_file.resolve()] = names
+
+        for js_file in js_files:
+            text = js_file.read_text(encoding='utf-8')
+            for m in re.finditer(r"import\s*\{([^}]+)\}\s*from\s*['\"]([^'\"]+)['\"]", text, re.DOTALL):
+                block, rel = m.group(1), m.group(2)
+                target = (js_file.parent / rel).resolve()
+                self.assertTrue(target.exists(), f'{js_file.name} imports missing module {rel}')
+                avail = exports_by_file.get(target, set())
+                for raw_item in block.split(','):
+                    item = raw_item.strip()
+                    if not item:
+                        continue
+                    orig = item.split(' as ')[0].strip()
+                    self.assertIn(orig, avail, f'{js_file.name} imports missing symbol "{orig}" from {rel}')
+
+        app_text = (FRONTEND_DIR / 'js' / 'app.js').read_text(encoding='utf-8')
+        for dom_id in re.findall(r"getElementById\(['\"]([^'\"]+)['\"]\)", app_text):
+            self.assertIn(dom_id, html_ids, f'app.js references missing HTML id "{dom_id}"')
 
 
 if __name__ == '__main__':

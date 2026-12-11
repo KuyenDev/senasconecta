@@ -10,6 +10,15 @@ on:
       - "scripts/importar_excel.py"
       - ".github/workflows/deploy-pages.yml"
   workflow_dispatch:
+    inputs:
+      run_importer:
+        description: "Ejecutar scripts/importar_excel.py antes de desplegar"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
 
 permissions:
   contents: read
@@ -29,8 +38,31 @@ jobs:
     steps:
       - name: Descargar repositorio
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
-      - name: Integrar planillas Excel hacia JSON
+      - name: Detectar si cambiaron fuentes en datos/
+        id: changes
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            if [ "${{ inputs.run_importer }}" = "true" ]; then
+              echo "should_import=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "should_import=false" >> "$GITHUB_OUTPUT"
+            fi
+          elif git rev-parse HEAD~1 >/dev/null 2>&1; then
+            if git diff --name-only HEAD~1 HEAD -- datos/ scripts/importar_excel.py | grep -q .; then
+              echo "should_import=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "should_import=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "should_import=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Integrar planillas y archivos de datos/ hacia JSON
+        if: steps.changes.outputs.should_import == 'true'
         run: python3 scripts/importar_excel.py
 
       - name: Configurar Pages

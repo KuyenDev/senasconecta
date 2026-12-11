@@ -1,16 +1,31 @@
 import {
   buildGoogleMapsUrl,
+  daysSinceDate,
   fullName,
   getCategoryLabel,
+  hasCoords,
+  haversineKm,
+  parseCoordsFromInput,
+  parseTagsInput,
+  pointInPolygon,
+  slugifyKey,
+  todayIsoDate,
   triBoolLabel,
+  validLatLng,
 } from './utils.js';
 import { buildXlsxBytes } from './xlsxExport.js';
 
 const CSV_FORMULA_PREFIX = /^[=+\-@\t\r]/;
+const DRAFT_STORAGE_KEY = 'senasconecta_admin_draft_v1';
+const MAX_UNDO_STEPS = 40;
 
 let publishedSnapshot = null;
+let workingSnapshot = null;
 let previewSnapshot = null;
 let loadPromise = null;
+let undoStack = [];
+let redoStack = [];
+const draftListeners = new Set();
 
 export function normalizeText(value) {
   return String(value ?? '')
@@ -18,6 +33,14 @@ export function normalizeText(value) {
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .trim();
+}
+
+function deepClone(obj) {
+  return JSON.parse(JSON.stringify(obj));
+}
+
+function nowIso() {
+  return new Date().toISOString().replace(/\.\d{3}Z$/, '.000Z');
 }
 
 function asArray(value, fallback = []) {
@@ -33,7 +56,7 @@ function asTriBool(value) {
 function asCoord(value) {
   if (value === null || value === undefined || value === '') return null;
   const num = Number(value);
-  return Number.isFinite(num) ? num : null;
+  return Number.isFinite(num) ? Math.round(num * 1e6) / 1e6 : null;
 }
 
 function asSafeHttpUrl(value) {
@@ -41,8 +64,168 @@ function asSafeHttpUrl(value) {
   return /^https?:\/\/\S+$/i.test(raw) ? raw : '';
 }
 
-function normalizeSnapshot(raw) {
-  const categorias = raw.categorias && typeof raw.categorias === 'object' ? raw.categorias : {};
+function normalizeVisits(rawVisits) {
+  return asArray(rawVisits)
+    .filter((v) => v && typeof v === 'object')
+    .map((v, idx) => ({
+      id: String(v.id || `v-${Date.now()}-${idx}`),
+      fecha: String(v.fecha || '').slice(0, 10),
+      tipo: String(v.tipo || 'visita_presencial').trim(),
+      resultado: String(v.resultado || '').trim(),
+      notas: String(v.notas || '').trim(),
+      proxima_accion: String(v.proxima_accion || '').trim(),
+    }))
+    .sort((a, b) => String(b.fecha || '').localeCompare(String(a.fecha || '')));
+}
+
+function normalizeTerritorio(t, idx, locById) {
+  const locId = t.localidad_id === null || t.localidad_id === undefined || t.localidad_id === '' ? null : Number(t.localidad_id);
+  const locObj = locId !== null ? locById.get(locId) : null;
+  const ring = asArray(t.coordenadas)
+    .map((pt) => {
+      if (!Array.isArray(pt) || pt.length < 2) return null;
+      const lat = asCoord(pt[0]);
+      const lng = asCoord(pt[1]);
+      return lat !== null && lng !== null ? [lat, lng] : null;
+    })
+    .filter(Boolean);
+
+  return {
+    id: Number(t.id ?? idx + 1),
+    nombre: String(t.nombre ?? '').trim() || `Zona ${idx + 1}`,
+    localidad_id: locId,
+    localidad_nombre: String(t.localidad_nombre ?? locObj?.nombre ?? '').trim(),
+    sector: String(t.sector ?? '').trim(),
+    tipo: String(t.tipo ?? 'limite_territorial').trim() || 'limite_territorial',
+    color: /^#[0-9a-f]{3,8}$/i.test(String(t.color || '').trim()) ? String(t.color).trim() : '#2b5742',
+    descripcion: String(t.descripcion ?? '').trim(),
+    activo: t.activo === undefined ? 1 : Number(t.activo) ? 1 : 0,
+    coordenadas: ring,
+    fecha_dato: String(t.fecha_dato ?? '').trim(),
+    archivo_fuente: String(t.archivo_fuente ?? '').trim(),
+    fecha_creacion: String(t.fecha_creacion ?? '').trim(),
+    fecha_actualizacion: String(t.fecha_actualizacion ?? t.fecha_creacion ?? '').trim(),
+  };
+}
+
+function normalizeCongTerritorio(t, idx, congId) {
+  const num = Number.isFinite(Number(t.numero)) ? Number(t.numero) : idx + 1;
+  const ring = asArray(t.coordenadas)
+    .map((pt) => {
+      if (!Array.isArray(pt) || pt.length < 2) return null;
+      const lat = asCoord(pt[0]);
+      const lng = asCoord(pt[1]);
+      return lat !== null && lng !== null ? [lat, lng] : null;
+    })
+    .filter(Boolean);
+  let centro = null;
+  if (Array.isArray(t.centro) && t.centro.length >= 2) {
+    const cLat = asCoord(t.centro[0]);
+    const cLng = asCoord(t.centro[1]);
+    if (cLat !== null && cLng !== null) centro = [cLat, cLng];
+  }
+  if (!centro && ring.length) {
+    const pts = ring.length > 3 && ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1]
+      ? ring.slice(0, -1)
+      : ring;
+    centro = [
+      Math.round((pts.reduce((s, p) => s + p[0], 0) / pts.length) * 1e6) / 1e6,
+      Math.round((pts.reduce((s, p) => s + p[1], 0) / pts.length) * 1e6) / 1e6,
+    ];
+  }
+  const manzanas = asArray(t.manzanas)
+    .filter((m) => m && typeof m === 'object')
+    .map((m, mIdx) => {
+      const mRing = asArray(m.coordenadas)
+        .map((pt) => {
+          if (!Array.isArray(pt) || pt.length < 2) return null;
+          const lat = asCoord(pt[0]);
+          const lng = asCoord(pt[1]);
+          return lat !== null && lng !== null ? [lat, lng] : null;
+        })
+        .filter(Boolean);
+      let mCentro = null;
+      if (Array.isArray(m.centro) && m.centro.length >= 2) {
+        const cLat = asCoord(m.centro[0]);
+        const cLng = asCoord(m.centro[1]);
+        if (cLat !== null && cLng !== null) mCentro = [cLat, cLng];
+      } else if (mRing.length >= 3) {
+        const pts = mRing.length > 3 && mRing[0][0] === mRing[mRing.length - 1][0] && mRing[0][1] === mRing[mRing.length - 1][1]
+          ? mRing.slice(0, -1)
+          : mRing;
+        mCentro = [
+          Math.round((pts.reduce((s, p) => s + p[0], 0) / pts.length) * 1e6) / 1e6,
+          Math.round((pts.reduce((s, p) => s + p[1], 0) / pts.length) * 1e6) / 1e6,
+        ];
+      }
+      const item = {
+        numero: String(m.numero ?? mIdx + 1).trim(),
+        completada: Boolean(m.completada),
+        fecha: String(m.fecha ?? '').slice(0, 10),
+        notas: String(m.notas ?? '').trim(),
+      };
+      if (m.nombre) item.nombre = String(m.nombre).trim();
+      if (mCentro) item.centro = mCentro;
+      if (mRing.length >= 3) item.coordenadas = mRing;
+      return item;
+    });
+  const rawEstado = String(t.estado ?? 'pendiente').trim();
+  const estado = ['pendiente', 'en_progreso', 'completado'].includes(rawEstado) ? rawEstado : 'pendiente';
+  const rawImgLocal = String(t.imagen_local ?? '').trim();
+  const safeImgLocal = rawImgLocal.startsWith('./assets/') ? rawImgLocal : '';
+  return {
+    id: String(t.id ?? `${congId}-t${String(num).padStart(3, '0')}`).trim(),
+    numero: num,
+    etiqueta: String(t.etiqueta ?? num).trim() || String(num),
+    nombre: String(t.nombre ?? `Territorio N° ${num}`).trim() || `Territorio N° ${num}`,
+    sector: String(t.sector ?? '').trim(),
+    color: /^#[0-9a-f]{3,8}$/i.test(String(t.color || '').trim()) ? String(t.color).trim() : '#2b5742',
+    imagen_local: safeImgLocal,
+    imagen_url: asSafeHttpUrl(t.imagen_url),
+    centro,
+    coordenadas: ring,
+    manzanas,
+    estado,
+    encargado: String(t.encargado ?? '').trim(),
+    fecha_ultimo_trabajo: String(t.fecha_ultimo_trabajo ?? '').slice(0, 10),
+    notas: String(t.notas ?? '').trim(),
+  };
+}
+
+function normalizeCongregacion(c, idx) {
+  const id = String(c.id ?? slugifyKey(c.nombre || `cong-${idx + 1}`)).trim() || `cong-${idx + 1}`;
+  const territorios = asArray(c.territorios)
+    .map((t, tIdx) => normalizeCongTerritorio(t, tIdx, id))
+    .sort((a, b) => a.numero - b.numero || a.nombre.localeCompare(b.nombre, 'es'));
+  const mapas_referencia = asArray(c.mapas_referencia)
+    .filter((m) => m && typeof m === 'object')
+    .map((m) => {
+      const localPath = String(m.imagen_local ?? '').trim();
+      return {
+        titulo: String(m.titulo ?? 'Mapa general').trim() || 'Mapa general',
+        imagen_local: localPath.startsWith('./assets/') ? localPath : '',
+        imagen_url: asSafeHttpUrl(m.imagen_url),
+        descripcion: String(m.descripcion ?? '').trim(),
+      };
+    })
+    .filter((m) => m.imagen_local || m.imagen_url);
+  return {
+    id,
+    nombre: String(c.nombre ?? '').trim() || `Congregación ${idx + 1}`,
+    localidad: String(c.localidad ?? 'Osorno').trim() || 'Osorno',
+    fuente_url: asSafeHttpUrl(c.fuente_url),
+    mymaps_mid: String(c.mymaps_mid ?? '').trim(),
+    color: /^#[0-9a-f]{3,8}$/i.test(String(c.color || '').trim()) ? String(c.color).trim() : '#2b5742',
+    notas: String(c.notas ?? '').trim(),
+    mapas_referencia,
+    territorios,
+    fecha_creacion: String(c.fecha_creacion ?? '').trim(),
+    fecha_actualizacion: String(c.fecha_actualizacion ?? c.fecha_creacion ?? '').trim(),
+  };
+}
+
+export function normalizeSnapshot(raw) {
+  const categorias = raw.categorias && typeof raw.categorias === 'object' ? deepClone(raw.categorias) : {};
   const localidades = asArray(raw.localidades).map((loc, idx) => ({
     id: Number(loc.id ?? idx + 1),
     nombre: String(loc.nombre ?? '').trim() || `Localidad ${idx + 1}`,
@@ -51,14 +234,17 @@ function normalizeSnapshot(raw) {
     latitud: asCoord(loc.latitud),
     longitud: asCoord(loc.longitud),
     activa: loc.activa === undefined ? 1 : Number(loc.activa) ? 1 : 0,
-    fecha_creacion: loc.fecha_creacion || '',
-    fecha_actualizacion: loc.fecha_actualizacion || '',
+    fecha_dato: String(loc.fecha_dato ?? '').trim(),
+    archivo_fuente: String(loc.archivo_fuente ?? '').trim(),
+    fecha_creacion: String(loc.fecha_creacion ?? '').trim(),
+    fecha_actualizacion: String(loc.fecha_actualizacion ?? loc.fecha_creacion ?? '').trim(),
   }));
 
   const locById = new Map(localidades.map((loc) => [loc.id, loc]));
 
   const personas = asArray(raw.personas).map((p, idx) => {
-    const locId = p.localidad_id === null || p.localidad_id === undefined || p.localidad_id === '' ? null : Number(p.localidad_id);
+    const locId =
+      p.localidad_id === null || p.localidad_id === undefined || p.localidad_id === '' ? null : Number(p.localidad_id);
     const locObj = locId !== null ? locById.get(locId) : null;
     const id = Number(p.id ?? idx + 1);
     return {
@@ -67,7 +253,7 @@ function normalizeSnapshot(raw) {
       nombre: String(p.nombre ?? '').trim(),
       apellido: String(p.apellido ?? '').trim(),
       localidad_id: locId,
-      localidad_nombre: String(p.localidad_nombre ?? locObj?.nombre ?? '').trim() || 'Sin localidad',
+      localidad_nombre: String(locObj?.nombre ?? p.localidad_nombre ?? '').trim() || 'Sin localidad',
       sector: String(p.sector ?? '').trim(),
       direccion: String(p.direccion ?? '').trim(),
       latitud: asCoord(p.latitud),
@@ -87,6 +273,11 @@ function normalizeSnapshot(raw) {
       consentimiento_registrado: p.consentimiento_registrado ? 1 : 0,
       nota_consentimiento: String(p.nota_consentimiento ?? '').trim(),
       fecha_consentimiento: String(p.fecha_consentimiento ?? '').trim(),
+      telefono: String(p.telefono ?? '').trim(),
+      referencia_acceso: String(p.referencia_acceso ?? '').trim(),
+      disponibilidad: String(p.disponibilidad ?? '').trim(),
+      etiquetas: parseTagsInput(p.etiquetas),
+      historial_visitas: normalizeVisits(p.historial_visitas),
       fecha_dato: String(p.fecha_dato ?? '').trim(),
       archivo_fuente: String(p.archivo_fuente ?? '').trim(),
       fecha_creacion: String(p.fecha_creacion ?? '').trim(),
@@ -94,26 +285,393 @@ function normalizeSnapshot(raw) {
     };
   });
 
-  const meta = raw.meta && typeof raw.meta === 'object'
-    ? {
-        ...raw.meta,
-        totales: raw.meta.totales || {
-          localidades: localidades.length,
-          personas: personas.length,
-        },
-      }
-    : {
-        app: 'senasconecta',
-        grupo: 'Grupo Señas Osorno',
-        ultima_actualizacion: new Date().toISOString(),
-        fuentes_excel: [],
-        totales: {
-          localidades: localidades.length,
-          personas: personas.length,
-        },
-      };
+  const territorios = asArray(raw.territorios).map((t, idx) => normalizeTerritorio(t, idx, locById));
+  const congregaciones = asArray(raw.congregaciones).map((c, idx) => normalizeCongregacion(c, idx));
 
-  return { categorias, localidades, personas, meta };
+  const rawMeta = raw.meta && typeof raw.meta === 'object' ? deepClone(raw.meta) : {};
+  const meta = {
+    app: 'senasconecta',
+    grupo: String(rawMeta.grupo || 'Grupo Señas Osorno').trim() || 'Grupo Señas Osorno',
+    ultima_actualizacion: rawMeta.ultima_actualizacion || nowIso(),
+    fuentes_excel: asArray(rawMeta.fuentes_excel),
+    fuentes: asArray(rawMeta.fuentes),
+    archivos_requieren_revision: asArray(rawMeta.archivos_requieren_revision),
+    eliminados: asArray(rawMeta.eliminados),
+    eliminados_territorios: asArray(rawMeta.eliminados_territorios),
+    es_vista_previa: Boolean(rawMeta.es_vista_previa),
+    totales: {
+      localidades: localidades.length,
+      personas: personas.length,
+      territorios: territorios.length,
+      congregaciones: congregaciones.length,
+    },
+  };
+
+  return { categorias, localidades, personas, territorios, congregaciones, meta };
+}
+
+function getSafeLocalStorage() {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage || null : null;
+  } catch {
+    return null;
+  }
+}
+
+function persistLocalDraft() {
+  const store = getSafeLocalStorage();
+  if (!store) return;
+  try {
+    if (!workingSnapshot) {
+      store.removeItem(DRAFT_STORAGE_KEY);
+      return;
+    }
+    store.setItem(
+      DRAFT_STORAGE_KEY,
+      JSON.stringify({
+        savedAt: nowIso(),
+        snapshot: workingSnapshot,
+      })
+    );
+  } catch {
+    // Ignorar límites de cuota
+  }
+}
+
+export function loadSavedLocalDraft() {
+  const store = getSafeLocalStorage();
+  if (!store) return null;
+  try {
+    const raw = store.getItem(DRAFT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed?.snapshot && typeof parsed.snapshot === 'object') {
+      return {
+        savedAt: parsed.savedAt || '',
+        snapshot: normalizeSnapshot(parsed.snapshot),
+      };
+    }
+  } catch {
+    // Borrador corrupto
+  }
+  return null;
+}
+
+export function clearSavedLocalDraft() {
+  const store = getSafeLocalStorage();
+  if (!store) return;
+  try {
+    store.removeItem(DRAFT_STORAGE_KEY);
+  } catch {
+    // Ignorar
+  }
+}
+
+export function subscribeDraftChanges(listener) {
+  if (typeof listener === 'function') {
+    draftListeners.add(listener);
+  }
+  return () => draftListeners.delete(listener);
+}
+
+function notifyDraftChanged() {
+  const status = getDraftStatus();
+  for (const listener of draftListeners) {
+    try {
+      listener(status);
+    } catch {
+      // No interrumpir otros suscriptores
+    }
+  }
+}
+
+function canonicalForDiff(obj, ignoreKeys = []) {
+  const clone = deepClone(obj);
+  for (const key of ignoreKeys) {
+    delete clone[key];
+  }
+  return JSON.stringify(clone);
+}
+
+export function getPendingChangesSummary() {
+  const empty = {
+    hasChanges: false,
+    totalCount: 0,
+    personas: { added: [], updated: [], deleted: [] },
+    localidades: { added: [], updated: [], deleted: [] },
+    territorios: { added: [], updated: [], deleted: [] },
+    congregaciones: { added: [], updated: [], deleted: [] },
+    categoriasChanged: false,
+    metaChanged: false,
+    changedFiles: [],
+  };
+
+  if (!workingSnapshot || !publishedSnapshot) return empty;
+
+  const summary = deepClone(empty);
+
+  const pubPersonas = new Map(publishedSnapshot.personas.map((p) => [p.id, p]));
+  const workPersonas = new Map(workingSnapshot.personas.map((p) => [p.id, p]));
+  for (const [id, p] of workPersonas) {
+    const prev = pubPersonas.get(id);
+    if (!prev) {
+      summary.personas.added.push({ id, codigo: p.codigo_interno, nombre: fullName(p) });
+    } else if (canonicalForDiff(prev, ['fecha_actualizacion']) !== canonicalForDiff(p, ['fecha_actualizacion'])) {
+      summary.personas.updated.push({ id, codigo: p.codigo_interno, nombre: fullName(p) });
+    }
+  }
+  for (const [id, p] of pubPersonas) {
+    if (!workPersonas.has(id)) {
+      summary.personas.deleted.push({ id, codigo: p.codigo_interno, nombre: fullName(p) });
+    }
+  }
+
+  const pubLocs = new Map(publishedSnapshot.localidades.map((l) => [l.id, l]));
+  const workLocs = new Map(workingSnapshot.localidades.map((l) => [l.id, l]));
+  for (const [id, l] of workLocs) {
+    const prev = pubLocs.get(id);
+    if (!prev) {
+      summary.localidades.added.push({ id, nombre: l.nombre });
+    } else if (canonicalForDiff(prev, ['fecha_actualizacion']) !== canonicalForDiff(l, ['fecha_actualizacion'])) {
+      summary.localidades.updated.push({ id, nombre: l.nombre });
+    }
+  }
+  for (const [id, l] of pubLocs) {
+    if (!workLocs.has(id)) {
+      summary.localidades.deleted.push({ id, nombre: l.nombre });
+    }
+  }
+
+  const pubTerrs = new Map(publishedSnapshot.territorios.map((t) => [t.id, t]));
+  const workTerrs = new Map(workingSnapshot.territorios.map((t) => [t.id, t]));
+  for (const [id, t] of workTerrs) {
+    const prev = pubTerrs.get(id);
+    if (!prev) {
+      summary.territorios.added.push({ id, nombre: t.nombre });
+    } else if (canonicalForDiff(prev, ['fecha_actualizacion']) !== canonicalForDiff(t, ['fecha_actualizacion'])) {
+      summary.territorios.updated.push({ id, nombre: t.nombre });
+    }
+  }
+  for (const [id, t] of pubTerrs) {
+    if (!workTerrs.has(id)) {
+      summary.territorios.deleted.push({ id, nombre: t.nombre });
+    }
+  }
+
+  const pubCongs = new Map(asArray(publishedSnapshot.congregaciones).map((c) => [c.id, c]));
+  const workCongs = new Map(asArray(workingSnapshot.congregaciones).map((c) => [c.id, c]));
+  for (const [id, c] of workCongs) {
+    const prev = pubCongs.get(id);
+    if (!prev) {
+      summary.congregaciones.added.push({ id, nombre: `${c.nombre} (${c.territorios.length} terr.)` });
+    } else if (canonicalForDiff(prev, ['fecha_actualizacion']) !== canonicalForDiff(c, ['fecha_actualizacion'])) {
+      summary.congregaciones.updated.push({ id, nombre: `${c.nombre} (${c.territorios.length} terr.)` });
+    }
+  }
+  for (const [id, c] of pubCongs) {
+    if (!workCongs.has(id)) {
+      summary.congregaciones.deleted.push({ id, nombre: c.nombre });
+    }
+  }
+
+  summary.categoriasChanged =
+    JSON.stringify(publishedSnapshot.categorias) !== JSON.stringify(workingSnapshot.categorias);
+  summary.metaChanged =
+    String(publishedSnapshot.meta?.grupo || '') !== String(workingSnapshot.meta?.grupo || '');
+
+  const personasDiff =
+    summary.personas.added.length + summary.personas.updated.length + summary.personas.deleted.length;
+  const locsDiff =
+    summary.localidades.added.length + summary.localidades.updated.length + summary.localidades.deleted.length;
+  const terrsDiff =
+    summary.territorios.added.length + summary.territorios.updated.length + summary.territorios.deleted.length;
+  const congsDiff =
+    summary.congregaciones.added.length + summary.congregaciones.updated.length + summary.congregaciones.deleted.length;
+
+  summary.totalCount =
+    personasDiff + locsDiff + terrsDiff + congsDiff + (summary.categoriasChanged ? 1 : 0) + (summary.metaChanged ? 1 : 0);
+  summary.hasChanges = summary.totalCount > 0;
+
+  if (personasDiff > 0) summary.changedFiles.push('frontend/data/personas.json');
+  if (locsDiff > 0) summary.changedFiles.push('frontend/data/localidades.json');
+  if (terrsDiff > 0) summary.changedFiles.push('frontend/data/territorios.json');
+  if (congsDiff > 0) summary.changedFiles.push('frontend/data/congregaciones_territorios.json');
+  if (summary.categoriasChanged) summary.changedFiles.push('frontend/data/categorias.json');
+  if (summary.hasChanges) summary.changedFiles.push('frontend/data/meta.json');
+
+  return summary;
+}
+
+export function getDraftStatus() {
+  const summary = getPendingChangesSummary();
+  return {
+    hasChanges: summary.hasChanges,
+    changeCount: summary.totalCount,
+    canUndo: undoStack.length > 0,
+    canRedo: redoStack.length > 0,
+    summary,
+  };
+}
+
+export function hasUnsavedChanges() {
+  return getPendingChangesSummary().hasChanges;
+}
+
+function ensureWorkingSnapshot() {
+  if (!publishedSnapshot) {
+    throw new Error('Los datos todavía no terminaron de cargar.');
+  }
+  if (!workingSnapshot) {
+    workingSnapshot = deepClone(publishedSnapshot);
+  }
+  return workingSnapshot;
+}
+
+function applyDraftMutation(mutatorFn) {
+  if (previewSnapshot) {
+    throw new Error('Sal de la vista previa local antes de editar la base territorial.');
+  }
+  const current = ensureWorkingSnapshot();
+  const before = deepClone(current);
+  const result = mutatorFn(current);
+  current.meta.totales = {
+    localidades: current.localidades.length,
+    personas: current.personas.length,
+    territorios: current.territorios.length,
+    congregaciones: asArray(current.congregaciones).length,
+  };
+  current.meta.ultima_actualizacion = nowIso();
+
+  undoStack.push(before);
+  if (undoStack.length > MAX_UNDO_STEPS) {
+    undoStack.shift();
+  }
+  redoStack = [];
+
+  if (!getPendingChangesSummary().hasChanges) {
+    workingSnapshot = null;
+    clearSavedLocalDraft();
+  } else {
+    persistLocalDraft();
+  }
+  notifyDraftChanged();
+  return result;
+}
+
+export function restoreSavedLocalDraftIfAny() {
+  if (!publishedSnapshot || workingSnapshot) return false;
+  const saved = loadSavedLocalDraft();
+  if (!saved) return false;
+  workingSnapshot = saved.snapshot;
+  if (!getPendingChangesSummary().hasChanges) {
+    workingSnapshot = null;
+    clearSavedLocalDraft();
+    return false;
+  }
+  undoStack = [];
+  redoStack = [];
+  notifyDraftChanged();
+  return true;
+}
+
+export function undoDraftChange() {
+  if (!undoStack.length) return false;
+  const current = ensureWorkingSnapshot();
+  redoStack.push(deepClone(current));
+  workingSnapshot = undoStack.pop();
+  if (!getPendingChangesSummary().hasChanges) {
+    workingSnapshot = null;
+    clearSavedLocalDraft();
+  } else {
+    persistLocalDraft();
+  }
+  notifyDraftChanged();
+  return true;
+}
+
+export function redoDraftChange() {
+  if (!redoStack.length) return false;
+  const current = workingSnapshot ? deepClone(workingSnapshot) : deepClone(publishedSnapshot);
+  undoStack.push(current);
+  workingSnapshot = redoStack.pop();
+  persistLocalDraft();
+  notifyDraftChanged();
+  return true;
+}
+
+export function discardDraftChanges() {
+  workingSnapshot = null;
+  undoStack = [];
+  redoStack = [];
+  clearSavedLocalDraft();
+  notifyDraftChanged();
+}
+
+export function buildGitHubPublishFiles() {
+  const snap = ensureWorkingSnapshot();
+  const now = nowIso();
+  const metaOut = {
+    ...deepClone(snap.meta),
+    ultima_actualizacion: now,
+    totales: {
+      localidades: snap.localidades.length,
+      personas: snap.personas.length,
+      territorios: snap.territorios.length,
+      congregaciones: asArray(snap.congregaciones).length,
+    },
+  };
+  delete metaOut.es_vista_previa;
+
+  return {
+    metaOut,
+    files: [
+      {
+        path: 'frontend/data/personas.json',
+        content: `${JSON.stringify(snap.personas, null, 2)}\n`,
+      },
+      {
+        path: 'frontend/data/localidades.json',
+        content: `${JSON.stringify(snap.localidades, null, 2)}\n`,
+      },
+      {
+        path: 'frontend/data/territorios.json',
+        content: `${JSON.stringify(snap.territorios, null, 2)}\n`,
+      },
+      {
+        path: 'frontend/data/congregaciones_territorios.json',
+        content: `${JSON.stringify(asArray(snap.congregaciones), null, 2)}\n`,
+      },
+      {
+        path: 'frontend/data/categorias.json',
+        content: `${JSON.stringify(snap.categorias, null, 2)}\n`,
+      },
+      {
+        path: 'frontend/data/meta.json',
+        content: `${JSON.stringify(metaOut, null, 2)}\n`,
+      },
+    ],
+  };
+}
+
+export function markWorkingSnapshotPublished(metaOut) {
+  if (!workingSnapshot) return;
+  workingSnapshot.meta = metaOut || workingSnapshot.meta;
+  publishedSnapshot = normalizeSnapshot(deepClone(workingSnapshot));
+  workingSnapshot = null;
+  undoStack = [];
+  redoStack = [];
+  clearSavedLocalDraft();
+  notifyDraftChanged();
+}
+
+export function replacePublishedSnapshotFromRemote(rawBundle) {
+  publishedSnapshot = normalizeSnapshot(rawBundle);
+  if (workingSnapshot && !getPendingChangesSummary().hasChanges) {
+    workingSnapshot = null;
+    clearSavedLocalDraft();
+  }
+  notifyDraftChanged();
+  return publishedSnapshot;
 }
 
 async function fetchJson(relativeUrl, forceReload = false) {
@@ -147,16 +705,20 @@ export async function loadPublishedDataset(forceReload = false) {
   }
 
   loadPromise = (async () => {
-    const [categorias, localidades, personas, meta] = await Promise.all([
+    const [categorias, localidades, personas, territorios, congregaciones, meta] = await Promise.all([
       fetchJson('./data/categorias.json', forceReload),
       fetchJson('./data/localidades.json', forceReload),
       fetchJson('./data/personas.json', forceReload),
+      fetchJson('./data/territorios.json', forceReload).catch(() => []),
+      fetchJson('./data/congregaciones_territorios.json', forceReload).catch(() => []),
       fetchJson('./data/meta.json', forceReload).catch(() => null),
     ]);
     publishedSnapshot = normalizeSnapshot({
       categorias,
       localidades,
       personas,
+      territorios,
+      congregaciones,
       meta,
     });
     return publishedSnapshot;
@@ -173,7 +735,14 @@ export async function getActiveDataset(forceReload = false) {
   if (previewSnapshot && !forceReload) {
     return previewSnapshot;
   }
-  return await loadPublishedDataset(forceReload);
+  if (workingSnapshot && !forceReload) {
+    return workingSnapshot;
+  }
+  const pub = await loadPublishedDataset(forceReload);
+  if (workingSnapshot) {
+    return workingSnapshot;
+  }
+  return pub;
 }
 
 export async function activatePreviewSnapshot(rawBackup, fileName = 'respaldo.json') {
@@ -189,10 +758,12 @@ export async function activatePreviewSnapshot(rawBackup, fileName = 'respaldo.js
     categorias: rawBackup.categorias || base.categorias,
     localidades: Array.isArray(rawBackup.localidades) ? rawBackup.localidades : base.localidades,
     personas: Array.isArray(rawBackup.personas) ? rawBackup.personas : [],
+    territorios: Array.isArray(rawBackup.territorios) ? rawBackup.territorios : base.territorios,
+    congregaciones: Array.isArray(rawBackup.congregaciones) ? rawBackup.congregaciones : base.congregaciones,
     meta: {
       app: 'senasconecta',
-      grupo: rawBackup.grupo || 'Grupo Señas Osorno',
-      ultima_actualizacion: rawBackup.exportado_en || new Date().toISOString(),
+      grupo: rawBackup.grupo || base.meta?.grupo || 'Grupo Señas Osorno',
+      ultima_actualizacion: rawBackup.exportado_en || nowIso(),
       fuentes_excel: [`Vista previa local: ${fileName}`],
       es_vista_previa: true,
     },
@@ -202,12 +773,1102 @@ export async function activatePreviewSnapshot(rawBackup, fileName = 'respaldo.js
 
 export async function clearPreviewSnapshot() {
   previewSnapshot = null;
-  return await loadPublishedDataset(true);
+  return await getActiveDataset(false);
 }
 
 export function isPreviewActive() {
   return Boolean(previewSnapshot);
 }
+
+// ============================================================================
+// Mutaciones de Personas, Visitas, Localidades, Sectores, Territorios y Cat.
+// ============================================================================
+
+function generateNextPersonaCode(personas) {
+  let maxNum = 0;
+  for (const p of personas) {
+    const match = /^SC-(\d+)$/i.exec(String(p.codigo_interno || '').trim());
+    if (match) {
+      maxNum = Math.max(maxNum, Number(match[1]));
+    }
+  }
+  return `SC-${String(maxNum + 1).padStart(4, '0')}`;
+}
+
+function generateNextId(list) {
+  return list.reduce((max, item) => Math.max(max, Number(item.id || 0)), 0) + 1;
+}
+
+function resolveCoordsAndUrl(input) {
+  let lat = asCoord(input.latitud);
+  let lng = asCoord(input.longitud);
+  const rawUrl = asSafeHttpUrl(input.mapa_url);
+
+  if ((lat === null || lng === null) && rawUrl) {
+    const extracted = parseCoordsFromInput(rawUrl);
+    if (extracted) {
+      lat = extracted.latitud;
+      lng = extracted.longitud;
+    }
+  }
+  if (lat !== null && lng !== null) {
+    const valid = validLatLng(lat, lng);
+    if (valid) {
+      lat = valid.latitud;
+      lng = valid.longitud;
+    } else {
+      lat = null;
+      lng = null;
+    }
+  }
+  const mapaUrl =
+    rawUrl || (lat !== null && lng !== null ? `https://www.google.com/maps/search/?api=1&query=${lat},${lng}` : '');
+  return { latitud: lat, longitud: lng, mapa_url: mapaUrl };
+}
+
+export function suggestTerritoryForPoint(lat, lng) {
+  const snap = workingSnapshot || publishedSnapshot;
+  if (!snap) return null;
+  for (const zone of snap.territorios) {
+    if (!zone.activo || !Array.isArray(zone.coordenadas) || zone.coordenadas.length < 3) continue;
+    if (pointInPolygon(lat, lng, zone.coordenadas)) {
+      return {
+        territorio: zone,
+        localidad_id: zone.localidad_id,
+        localidad_nombre: zone.localidad_nombre,
+        sector: zone.sector || '',
+      };
+    }
+  }
+  return null;
+}
+
+export function createPersona(input) {
+  const nombre = String(input?.nombre ?? '').trim();
+  if (!nombre) {
+    throw new Error('El campo Nombre es obligatorio.');
+  }
+
+  return applyDraftMutation((snap) => {
+    const now = nowIso();
+    const today = todayIsoDate();
+    const locId =
+      input.localidad_id === '' || input.localidad_id === null || input.localidad_id === undefined
+        ? null
+        : Number(input.localidad_id);
+    const locObj = locId !== null ? snap.localidades.find((l) => l.id === locId) : null;
+    const codigo = String(input.codigo_interno ?? '').trim().toUpperCase() || generateNextPersonaCode(snap.personas);
+
+    if (snap.personas.some((p) => p.codigo_interno.toUpperCase() === codigo)) {
+      throw new Error(`Ya existe una persona registrada con el código ${codigo}.`);
+    }
+
+    const { latitud, longitud, mapa_url } = resolveCoordsAndUrl(input);
+    const consent = input.consentimiento_registrado === 0 || input.consentimiento_registrado === false ? 0 : 1;
+
+    const created = {
+      id: generateNextId(snap.personas),
+      codigo_interno: codigo,
+      nombre,
+      apellido: String(input.apellido ?? '').trim(),
+      localidad_id: locObj ? locObj.id : null,
+      localidad_nombre: locObj ? locObj.nombre : 'Sin localidad',
+      sector: String(input.sector ?? '').trim(),
+      direccion: String(input.direccion ?? '').trim(),
+      latitud,
+      longitud,
+      mapa_url,
+      fecha_incorporacion: String(input.fecha_incorporacion ?? '').trim() || today,
+      medio_comunicacion: String(input.medio_comunicacion ?? '').trim() || null,
+      usa_lsch: asTriBool(input.usa_lsch),
+      nivel_lsch: String(input.nivel_lsch ?? '').trim() || null,
+      prefiere_escrita: asTriBool(input.prefiere_escrita),
+      necesita_interpretacion: asTriBool(input.necesita_interpretacion),
+      observaciones_comunicacion: String(input.observaciones_comunicacion ?? '').trim(),
+      estado: String(input.estado ?? 'por_confirmar').trim() || 'por_confirmar',
+      fecha_ultima_visita: String(input.fecha_ultima_visita ?? '').trim(),
+      proxima_accion: String(input.proxima_accion ?? '').trim(),
+      observaciones: String(input.observaciones ?? '').trim(),
+      consentimiento_registrado: consent,
+      nota_consentimiento: String(input.nota_consentimiento ?? '').trim(),
+      fecha_consentimiento: consent ? (String(input.fecha_consentimiento ?? '').trim() || now) : '',
+      telefono: String(input.telefono ?? '').trim(),
+      referencia_acceso: String(input.referencia_acceso ?? '').trim(),
+      disponibilidad: String(input.disponibilidad ?? '').trim(),
+      etiquetas: parseTagsInput(input.etiquetas),
+      historial_visitas: normalizeVisits(input.historial_visitas),
+      fecha_dato: today,
+      archivo_fuente: 'Edición web (@KuyenDev)',
+      fecha_creacion: now,
+      fecha_actualizacion: now,
+    };
+
+    // Quitar de eliminados si se vuelve a agregar el mismo código
+    snap.meta.eliminados = asArray(snap.meta.eliminados).filter((entry) => {
+      if (typeof entry === 'string') return entry.toUpperCase() !== codigo;
+      return String(entry?.codigo_interno || '').toUpperCase() !== codigo;
+    });
+
+    snap.personas.push(created);
+    return deepClone(created);
+  });
+}
+
+export function updatePersona(personId, patch) {
+  return applyDraftMutation((snap) => {
+    const target = snap.personas.find((p) => p.id === Number(personId));
+    if (!target) {
+      throw new Error('No se encontró la persona a actualizar.');
+    }
+
+    const nextNombre = patch.nombre !== undefined ? String(patch.nombre).trim() : target.nombre;
+    if (!nextNombre) {
+      throw new Error('El nombre no puede quedar vacío.');
+    }
+
+    if (patch.codigo_interno !== undefined) {
+      const nextCode = String(patch.codigo_interno).trim().toUpperCase();
+      if (!nextCode) throw new Error('El código interno no puede quedar vacío.');
+      if (snap.personas.some((p) => p.id !== target.id && p.codigo_interno.toUpperCase() === nextCode)) {
+        throw new Error(`Otro registro ya utiliza el código ${nextCode}.`);
+      }
+      target.codigo_interno = nextCode;
+    }
+
+    target.nombre = nextNombre;
+    if (patch.apellido !== undefined) target.apellido = String(patch.apellido).trim();
+
+    if (patch.localidad_id !== undefined) {
+      const locId =
+        patch.localidad_id === '' || patch.localidad_id === null || patch.localidad_id === 'none'
+          ? null
+          : Number(patch.localidad_id);
+      const locObj = locId !== null ? snap.localidades.find((l) => l.id === locId) : null;
+      target.localidad_id = locObj ? locObj.id : null;
+      target.localidad_nombre = locObj ? locObj.nombre : 'Sin localidad';
+    }
+
+    if (patch.sector !== undefined) target.sector = String(patch.sector).trim();
+    if (patch.direccion !== undefined) target.direccion = String(patch.direccion).trim();
+
+    if (patch.latitud !== undefined || patch.longitud !== undefined || patch.mapa_url !== undefined) {
+      const mergedLoc = resolveCoordsAndUrl({
+        latitud: patch.latitud !== undefined ? patch.latitud : target.latitud,
+        longitud: patch.longitud !== undefined ? patch.longitud : target.longitud,
+        mapa_url: patch.mapa_url !== undefined ? patch.mapa_url : target.mapa_url,
+      });
+      target.latitud = mergedLoc.latitud;
+      target.longitud = mergedLoc.longitud;
+      target.mapa_url = mergedLoc.mapa_url;
+    }
+
+    if (patch.fecha_incorporacion !== undefined) target.fecha_incorporacion = String(patch.fecha_incorporacion ?? '').trim();
+    if (patch.medio_comunicacion !== undefined) target.medio_comunicacion = String(patch.medio_comunicacion ?? '').trim() || null;
+    if (patch.usa_lsch !== undefined) target.usa_lsch = asTriBool(patch.usa_lsch);
+    if (patch.nivel_lsch !== undefined) target.nivel_lsch = String(patch.nivel_lsch ?? '').trim() || null;
+    if (patch.prefiere_escrita !== undefined) target.prefiere_escrita = asTriBool(patch.prefiere_escrita);
+    if (patch.necesita_interpretacion !== undefined) target.necesita_interpretacion = asTriBool(patch.necesita_interpretacion);
+    if (patch.observaciones_comunicacion !== undefined) target.observaciones_comunicacion = String(patch.observaciones_comunicacion ?? '').trim();
+    if (patch.estado !== undefined) target.estado = String(patch.estado || 'por_confirmar').trim();
+    if (patch.fecha_ultima_visita !== undefined) target.fecha_ultima_visita = String(patch.fecha_ultima_visita ?? '').trim();
+    if (patch.proxima_accion !== undefined) target.proxima_accion = String(patch.proxima_accion ?? '').trim();
+    if (patch.observaciones !== undefined) target.observaciones = String(patch.observaciones ?? '').trim();
+    if (patch.consentimiento_registrado !== undefined) {
+      target.consentimiento_registrado = patch.consentimiento_registrado ? 1 : 0;
+      if (target.consentimiento_registrado && !target.fecha_consentimiento) {
+        target.fecha_consentimiento = nowIso();
+      }
+    }
+    if (patch.nota_consentimiento !== undefined) target.nota_consentimiento = String(patch.nota_consentimiento ?? '').trim();
+    if (patch.telefono !== undefined) target.telefono = String(patch.telefono ?? '').trim();
+    if (patch.referencia_acceso !== undefined) target.referencia_acceso = String(patch.referencia_acceso ?? '').trim();
+    if (patch.disponibilidad !== undefined) target.disponibilidad = String(patch.disponibilidad ?? '').trim();
+    if (patch.etiquetas !== undefined) target.etiquetas = parseTagsInput(patch.etiquetas);
+    if (patch.historial_visitas !== undefined) target.historial_visitas = normalizeVisits(patch.historial_visitas);
+
+    target.fecha_dato = todayIsoDate();
+    target.archivo_fuente = 'Edición web (@KuyenDev)';
+    target.fecha_actualizacion = nowIso();
+    return deepClone(target);
+  });
+}
+
+export function deletePersona(personId) {
+  return applyDraftMutation((snap) => {
+    const idx = snap.personas.findIndex((p) => p.id === Number(personId));
+    if (idx === -1) throw new Error('No se encontró la persona a eliminar.');
+    const [removed] = snap.personas.splice(idx, 1);
+    snap.meta.eliminados = asArray(snap.meta.eliminados);
+    snap.meta.eliminados.push({
+      codigo_interno: removed.codigo_interno,
+      nombre: removed.nombre,
+      apellido: removed.apellido,
+      eliminado_en: nowIso(),
+    });
+    return deepClone(removed);
+  });
+}
+
+export function duplicatePersona(personId) {
+  return applyDraftMutation((snap) => {
+    const orig = snap.personas.find((p) => p.id === Number(personId));
+    if (!orig) throw new Error('No se encontró la ficha original.');
+    const now = nowIso();
+    const copy = deepClone(orig);
+    copy.id = generateNextId(snap.personas);
+    copy.codigo_interno = generateNextPersonaCode(snap.personas);
+    copy.nombre = `${orig.nombre} (copia)`;
+    copy.historial_visitas = [];
+    copy.fecha_creacion = now;
+    copy.fecha_actualizacion = now;
+    copy.fecha_dato = todayIsoDate();
+    copy.archivo_fuente = 'Edición web (@KuyenDev)';
+    snap.personas.push(copy);
+    return deepClone(copy);
+  });
+}
+
+export function addPersonaVisit(personId, visitData) {
+  return applyDraftMutation((snap) => {
+    const target = snap.personas.find((p) => p.id === Number(personId));
+    if (!target) throw new Error('No se encontró la persona.');
+    const fecha = String(visitData?.fecha || todayIsoDate()).slice(0, 10);
+    const entry = {
+      id: `v-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      fecha,
+      tipo: String(visitData?.tipo || 'visita_presencial').trim(),
+      resultado: String(visitData?.resultado || '').trim(),
+      notas: String(visitData?.notas || '').trim(),
+      proxima_accion: String(visitData?.proxima_accion || '').trim(),
+    };
+    target.historial_visitas = [entry, ...asArray(target.historial_visitas)].sort((a, b) =>
+      String(b.fecha || '').localeCompare(String(a.fecha || ''))
+    );
+    if (!target.fecha_ultima_visita || fecha >= target.fecha_ultima_visita) {
+      target.fecha_ultima_visita = fecha;
+    }
+    if (visitData?.estado) {
+      target.estado = String(visitData.estado).trim();
+    }
+    if (visitData?.proxima_accion !== undefined && String(visitData.proxima_accion).trim()) {
+      target.proxima_accion = String(visitData.proxima_accion).trim();
+    }
+    target.fecha_dato = todayIsoDate();
+    target.archivo_fuente = 'Edición web (@KuyenDev)';
+    target.fecha_actualizacion = nowIso();
+    return deepClone(target);
+  });
+}
+
+export function deletePersonaVisit(personId, visitId) {
+  return applyDraftMutation((snap) => {
+    const target = snap.personas.find((p) => p.id === Number(personId));
+    if (!target) throw new Error('No se encontró la persona.');
+    target.historial_visitas = asArray(target.historial_visitas).filter((v) => v.id !== visitId);
+    target.fecha_actualizacion = nowIso();
+    return deepClone(target);
+  });
+}
+
+export function bulkUpdatePersonas(ids, patch) {
+  const idSet = new Set(asArray(ids).map(Number));
+  if (!idSet.size) throw new Error('Selecciona al menos una persona.');
+
+  return applyDraftMutation((snap) => {
+    let updated = 0;
+    const now = nowIso();
+    const today = todayIsoDate();
+    const locObj =
+      patch.localidad_id !== undefined && patch.localidad_id !== '' && patch.localidad_id !== 'none'
+        ? snap.localidades.find((l) => l.id === Number(patch.localidad_id))
+        : null;
+
+    for (const p of snap.personas) {
+      if (!idSet.has(p.id)) continue;
+      if (patch.estado) p.estado = String(patch.estado);
+      if (patch.localidad_id !== undefined && patch.localidad_id !== '') {
+        if (patch.localidad_id === 'none') {
+          p.localidad_id = null;
+          p.localidad_nombre = 'Sin localidad';
+        } else if (locObj) {
+          p.localidad_id = locObj.id;
+          p.localidad_nombre = locObj.nombre;
+        }
+      }
+      if (patch.sector !== undefined && patch.sector !== null) {
+        p.sector = String(patch.sector).trim();
+      }
+      if (patch.usa_lsch !== undefined && patch.usa_lsch !== '') {
+        p.usa_lsch = patch.usa_lsch === 'null' ? null : asTriBool(patch.usa_lsch);
+      }
+      if (patch.necesita_interpretacion !== undefined && patch.necesita_interpretacion !== '') {
+        p.necesita_interpretacion =
+          patch.necesita_interpretacion === 'null' ? null : asTriBool(patch.necesita_interpretacion);
+      }
+      if (patch.addTag) {
+        p.etiquetas = parseTagsInput([...asArray(p.etiquetas), patch.addTag]);
+      }
+      p.fecha_dato = today;
+      p.archivo_fuente = 'Edición web (@KuyenDev)';
+      p.fecha_actualizacion = now;
+      updated += 1;
+    }
+    return updated;
+  });
+}
+
+export function bulkDeletePersonas(ids) {
+  const idSet = new Set(asArray(ids).map(Number));
+  if (!idSet.size) throw new Error('Selecciona al menos una persona.');
+  return applyDraftMutation((snap) => {
+    const now = nowIso();
+    const kept = [];
+    let removedCount = 0;
+    snap.meta.eliminados = asArray(snap.meta.eliminados);
+    for (const p of snap.personas) {
+      if (idSet.has(p.id)) {
+        removedCount += 1;
+        snap.meta.eliminados.push({
+          codigo_interno: p.codigo_interno,
+          nombre: p.nombre,
+          apellido: p.apellido,
+          eliminado_en: now,
+        });
+      } else {
+        kept.push(p);
+      }
+    }
+    snap.personas = kept;
+    return removedCount;
+  });
+}
+
+export function mergePersonas(keepId, removeId) {
+  return applyDraftMutation((snap) => {
+    const keep = snap.personas.find((p) => p.id === Number(keepId));
+    const remIdx = snap.personas.findIndex((p) => p.id === Number(removeId));
+    if (!keep || remIdx === -1 || keep.id === Number(removeId)) {
+      throw new Error('Selecciona dos fichas distintas válidas para fusionar.');
+    }
+    const [rem] = snap.personas.splice(remIdx, 1);
+    const fillFields = [
+      'apellido',
+      'sector',
+      'direccion',
+      'mapa_url',
+      'fecha_incorporacion',
+      'medio_comunicacion',
+      'nivel_lsch',
+      'observaciones_comunicacion',
+      'proxima_accion',
+      'telefono',
+      'referencia_acceso',
+      'disponibilidad',
+      'nota_consentimiento',
+    ];
+    for (const f of fillFields) {
+      if (!keep[f] && rem[f]) keep[f] = rem[f];
+    }
+    if (keep.localidad_id === null && rem.localidad_id !== null) {
+      keep.localidad_id = rem.localidad_id;
+      keep.localidad_nombre = rem.localidad_nombre;
+    }
+    if (!hasCoords(keep) && hasCoords(rem)) {
+      keep.latitud = rem.latitud;
+      keep.longitud = rem.longitud;
+      keep.mapa_url = rem.mapa_url || buildGoogleMapsUrl(rem);
+    }
+    for (const tri of ['usa_lsch', 'prefiere_escrita', 'necesita_interpretacion']) {
+      if (keep[tri] === null && rem[tri] !== null) keep[tri] = rem[tri];
+    }
+    if (rem.observaciones && !normalizeText(keep.observaciones).includes(normalizeText(rem.observaciones))) {
+      keep.observaciones = [keep.observaciones, rem.observaciones].filter(Boolean).join(' · ');
+    }
+    if (rem.fecha_ultima_visita && (!keep.fecha_ultima_visita || rem.fecha_ultima_visita > keep.fecha_ultima_visita)) {
+      keep.fecha_ultima_visita = rem.fecha_ultima_visita;
+    }
+    keep.etiquetas = parseTagsInput([...asArray(keep.etiquetas), ...asArray(rem.etiquetas)]);
+    keep.historial_visitas = normalizeVisits([...asArray(keep.historial_visitas), ...asArray(rem.historial_visitas)]);
+    keep.fecha_dato = todayIsoDate();
+    keep.archivo_fuente = 'Edición web (@KuyenDev)';
+    keep.fecha_actualizacion = nowIso();
+
+    snap.meta.eliminados = asArray(snap.meta.eliminados);
+    snap.meta.eliminados.push({
+      codigo_interno: rem.codigo_interno,
+      nombre: rem.nombre,
+      apellido: rem.apellido,
+      eliminado_en: nowIso(),
+    });
+    return deepClone(keep);
+  });
+}
+
+export function createLocalidad(input) {
+  const nombre = String(input?.nombre ?? '').trim();
+  if (!nombre) throw new Error('El nombre de la localidad es obligatorio.');
+
+  return applyDraftMutation((snap) => {
+    if (snap.localidades.some((l) => normalizeText(l.nombre) === normalizeText(nombre))) {
+      throw new Error(`Ya existe una localidad llamada "${nombre}".`);
+    }
+    const now = nowIso();
+    const loc = {
+      id: generateNextId(snap.localidades),
+      nombre,
+      region: String(input.region ?? 'Región de Los Lagos').trim() || 'Región de Los Lagos',
+      descripcion: String(input.descripcion ?? '').trim(),
+      latitud: asCoord(input.latitud),
+      longitud: asCoord(input.longitud),
+      activa: input.activa === 0 || input.activa === false ? 0 : 1,
+      fecha_dato: todayIsoDate(),
+      archivo_fuente: 'Edición web (@KuyenDev)',
+      fecha_creacion: now,
+      fecha_actualizacion: now,
+    };
+    snap.localidades.push(loc);
+    return deepClone(loc);
+  });
+}
+
+export function updateLocalidad(locId, patch) {
+  return applyDraftMutation((snap) => {
+    const loc = snap.localidades.find((l) => l.id === Number(locId));
+    if (!loc) throw new Error('No se encontró la localidad.');
+
+    const nextNombre = patch.nombre !== undefined ? String(patch.nombre).trim() : loc.nombre;
+    if (!nextNombre) throw new Error('El nombre de la localidad no puede quedar vacío.');
+    if (
+      snap.localidades.some((l) => l.id !== loc.id && normalizeText(l.nombre) === normalizeText(nextNombre))
+    ) {
+      throw new Error(`Ya existe otra localidad con el nombre "${nextNombre}".`);
+    }
+
+    const renamed = nextNombre !== loc.nombre;
+    loc.nombre = nextNombre;
+    if (patch.region !== undefined) loc.region = String(patch.region).trim();
+    if (patch.descripcion !== undefined) loc.descripcion = String(patch.descripcion).trim();
+    if (patch.latitud !== undefined) loc.latitud = asCoord(patch.latitud);
+    if (patch.longitud !== undefined) loc.longitud = asCoord(patch.longitud);
+    if (patch.activa !== undefined) loc.activa = patch.activa ? 1 : 0;
+    loc.fecha_dato = todayIsoDate();
+    loc.archivo_fuente = 'Edición web (@KuyenDev)';
+    loc.fecha_actualizacion = nowIso();
+
+    if (renamed) {
+      for (const p of snap.personas) {
+        if (p.localidad_id === loc.id) p.localidad_nombre = loc.nombre;
+      }
+      for (const t of snap.territorios) {
+        if (t.localidad_id === loc.id) t.localidad_nombre = loc.nombre;
+      }
+    }
+    return deepClone(loc);
+  });
+}
+
+export function deleteLocalidad(locId, reassignToId = null) {
+  return applyDraftMutation((snap) => {
+    const idx = snap.localidades.findIndex((l) => l.id === Number(locId));
+    if (idx === -1) throw new Error('No se encontró la localidad.');
+    const [removed] = snap.localidades.splice(idx, 1);
+    const targetLoc =
+      reassignToId !== null && reassignToId !== ''
+        ? snap.localidades.find((l) => l.id === Number(reassignToId))
+        : null;
+
+    for (const p of snap.personas) {
+      if (p.localidad_id === removed.id) {
+        p.localidad_id = targetLoc ? targetLoc.id : null;
+        p.localidad_nombre = targetLoc ? targetLoc.nombre : 'Sin localidad';
+        p.fecha_actualizacion = nowIso();
+      }
+    }
+    for (const t of snap.territorios) {
+      if (t.localidad_id === removed.id) {
+        t.localidad_id = targetLoc ? targetLoc.id : null;
+        t.localidad_nombre = targetLoc ? targetLoc.nombre : '';
+        t.fecha_actualizacion = nowIso();
+      }
+    }
+    return deepClone(removed);
+  });
+}
+
+export function renameSectorInLocalidad(localidadId, oldSector, newSector) {
+  const cleanOld = normalizeText(oldSector);
+  const cleanNew = String(newSector ?? '').trim();
+  if (!cleanNew) throw new Error('Ingresa el nuevo nombre del sector.');
+
+  return applyDraftMutation((snap) => {
+    let count = 0;
+    const now = nowIso();
+    const today = todayIsoDate();
+    const locNum = localidadId === null || localidadId === '' ? null : Number(localidadId);
+
+    for (const p of snap.personas) {
+      if (locNum !== null && p.localidad_id !== locNum) continue;
+      if (normalizeText(p.sector) === cleanOld) {
+        p.sector = cleanNew;
+        p.fecha_dato = today;
+        p.archivo_fuente = 'Edición web (@KuyenDev)';
+        p.fecha_actualizacion = now;
+        count += 1;
+      }
+    }
+    for (const t of snap.territorios) {
+      if (locNum !== null && t.localidad_id !== locNum) continue;
+      if (normalizeText(t.sector) === cleanOld) {
+        t.sector = cleanNew;
+        t.fecha_actualizacion = now;
+      }
+    }
+    return count;
+  });
+}
+
+export function createTerritorio(input) {
+  const nombre = String(input?.nombre ?? '').trim();
+  if (!nombre) throw new Error('El nombre de la zona territorial es obligatorio.');
+  const coords = asArray(input?.coordenadas).filter((pt) => Array.isArray(pt) && pt.length >= 2);
+  if (coords.length < 3) throw new Error('Una zona territorial necesita al menos 3 puntos en el mapa.');
+
+  return applyDraftMutation((snap) => {
+    const now = nowIso();
+    const locId =
+      input.localidad_id === '' || input.localidad_id === null || input.localidad_id === undefined
+        ? null
+        : Number(input.localidad_id);
+    const locObj = locId !== null ? snap.localidades.find((l) => l.id === locId) : null;
+
+    const created = {
+      id: generateNextId(snap.territorios),
+      nombre,
+      localidad_id: locObj ? locObj.id : null,
+      localidad_nombre: locObj ? locObj.nombre : String(input.localidad_nombre ?? '').trim(),
+      sector: String(input.sector ?? '').trim(),
+      tipo: String(input.tipo ?? 'limite_territorial').trim() || 'limite_territorial',
+      color: /^#[0-9a-f]{3,8}$/i.test(String(input.color || '').trim()) ? String(input.color).trim() : '#2b5742',
+      descripcion: String(input.descripcion ?? '').trim(),
+      activo: input.activo === 0 || input.activo === false ? 0 : 1,
+      coordenadas: coords.map((pt) => [asCoord(pt[0]), asCoord(pt[1])]),
+      fecha_dato: todayIsoDate(),
+      archivo_fuente: 'Edición web (@KuyenDev)',
+      fecha_creacion: now,
+      fecha_actualizacion: now,
+    };
+
+    snap.meta.eliminados_territorios = asArray(snap.meta.eliminados_territorios).filter(
+      (n) => normalizeText(n) !== normalizeText(nombre)
+    );
+    snap.territorios.push(created);
+    return deepClone(created);
+  });
+}
+
+export function updateTerritorio(terrId, patch) {
+  return applyDraftMutation((snap) => {
+    const zone = snap.territorios.find((t) => t.id === Number(terrId));
+    if (!zone) throw new Error('No se encontró la zona territorial.');
+
+    if (patch.nombre !== undefined) {
+      const next = String(patch.nombre).trim();
+      if (!next) throw new Error('El nombre de la zona no puede quedar vacío.');
+      zone.nombre = next;
+    }
+    if (patch.localidad_id !== undefined) {
+      const locId = patch.localidad_id === '' || patch.localidad_id === null ? null : Number(patch.localidad_id);
+      const locObj = locId !== null ? snap.localidades.find((l) => l.id === locId) : null;
+      zone.localidad_id = locObj ? locObj.id : null;
+      zone.localidad_nombre = locObj ? locObj.nombre : String(patch.localidad_nombre ?? '').trim();
+    }
+    if (patch.sector !== undefined) zone.sector = String(patch.sector).trim();
+    if (patch.color !== undefined && /^#[0-9a-f]{3,8}$/i.test(String(patch.color).trim())) {
+      zone.color = String(patch.color).trim();
+    }
+    if (patch.descripcion !== undefined) zone.descripcion = String(patch.descripcion).trim();
+    if (patch.activo !== undefined) zone.activo = patch.activo ? 1 : 0;
+    if (Array.isArray(patch.coordenadas) && patch.coordenadas.length >= 3) {
+      zone.coordenadas = patch.coordenadas.map((pt) => [asCoord(pt[0]), asCoord(pt[1])]);
+    }
+    zone.fecha_dato = todayIsoDate();
+    zone.archivo_fuente = 'Edición web (@KuyenDev)';
+    zone.fecha_actualizacion = nowIso();
+    return deepClone(zone);
+  });
+}
+
+export function deleteTerritorio(terrId) {
+  return applyDraftMutation((snap) => {
+    const idx = snap.territorios.findIndex((t) => t.id === Number(terrId));
+    if (idx === -1) throw new Error('No se encontró la zona territorial.');
+    const [removed] = snap.territorios.splice(idx, 1);
+    snap.meta.eliminados_territorios = asArray(snap.meta.eliminados_territorios);
+    snap.meta.eliminados_territorios.push(removed.nombre);
+    return deepClone(removed);
+  });
+}
+
+export function saveCategoryGroup(groupKey, items) {
+  if (!['estado_registro', 'medio_comunicacion', 'nivel_lsch'].includes(groupKey)) {
+    throw new Error('Grupo de categorías no reconocido.');
+  }
+  return applyDraftMutation((snap) => {
+    const clean = [];
+    const seen = new Set();
+    for (const [idx, item] of asArray(items).entries()) {
+      const etiqueta = String(item?.etiqueta ?? '').trim();
+      if (!etiqueta) continue;
+      const clave = slugifyKey(item?.clave || etiqueta);
+      if (!clave || seen.has(clave)) continue;
+      seen.add(clave);
+      clean.push({
+        clave,
+        etiqueta,
+        orden: idx + 1,
+        activa: item?.activa === 0 || item?.activa === false ? 0 : 1,
+      });
+    }
+    if (!clean.length) {
+      throw new Error('El grupo debe mantener al menos una categoría.');
+    }
+    snap.categorias[groupKey] = clean;
+    return deepClone(clean);
+  });
+}
+
+export function updateGroupMetadata(patch) {
+  return applyDraftMutation((snap) => {
+    if (patch.grupo !== undefined) {
+      const next = String(patch.grupo).trim();
+      if (!next) throw new Error('El nombre del grupo no puede quedar vacío.');
+      snap.meta.grupo = next;
+    }
+    return deepClone(snap.meta);
+  });
+}
+
+// ============================================================================
+// Mutaciones de Congregaciones, Territorios numerados y Manzanas
+// ============================================================================
+
+export function createCongregacion(input) {
+  const nombre = String(input?.nombre ?? '').trim();
+  if (!nombre) throw new Error('El nombre de la congregación es obligatorio.');
+
+  return applyDraftMutation((snap) => {
+    snap.congregaciones = asArray(snap.congregaciones);
+    const baseSlug = slugifyKey(
+      input.id || nombre.replace(/^congregaci[oó]n\s+/i, '')
+    ).replace(/_/g, '-') || 'congregacion';
+    let id = baseSlug;
+    let counter = 2;
+    while (snap.congregaciones.some((c) => c.id === id)) {
+      id = `${baseSlug}-${counter}`;
+      counter += 1;
+    }
+    const now = nowIso();
+    const rawTerrs = asArray(input.territorios).map((t, idx) => normalizeCongTerritorio(t, idx, id));
+    const created = {
+      id,
+      nombre,
+      localidad: String(input.localidad ?? 'Osorno').trim() || 'Osorno',
+      fuente_url: asSafeHttpUrl(input.fuente_url),
+      mymaps_mid: String(input.mymaps_mid ?? '').trim(),
+      color: /^#[0-9a-f]{3,8}$/i.test(String(input.color || '').trim()) ? String(input.color).trim() : '#2b5742',
+      notas: String(input.notas ?? '').trim(),
+      territorios: rawTerrs,
+      fecha_creacion: now,
+      fecha_actualizacion: now,
+    };
+    snap.congregaciones.push(created);
+    snap.congregaciones.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+    return deepClone(created);
+  });
+}
+
+export function updateCongregacion(congId, patch) {
+  return applyDraftMutation((snap) => {
+    const cong = asArray(snap.congregaciones).find((c) => c.id === congId);
+    if (!cong) throw new Error('No se encontró la congregación.');
+    if (patch.nombre !== undefined) {
+      const next = String(patch.nombre).trim();
+      if (!next) throw new Error('El nombre de la congregación no puede quedar vacío.');
+      cong.nombre = next;
+    }
+    if (patch.localidad !== undefined) cong.localidad = String(patch.localidad).trim() || 'Osorno';
+    if (patch.fuente_url !== undefined) cong.fuente_url = asSafeHttpUrl(patch.fuente_url);
+    if (patch.mymaps_mid !== undefined) cong.mymaps_mid = String(patch.mymaps_mid).trim();
+    if (patch.color !== undefined && /^#[0-9a-f]{3,8}$/i.test(String(patch.color).trim())) {
+      cong.color = String(patch.color).trim();
+    }
+    if (patch.notas !== undefined) cong.notas = String(patch.notas).trim();
+    cong.fecha_actualizacion = nowIso();
+    return deepClone(cong);
+  });
+}
+
+export function deleteCongregacion(congId) {
+  return applyDraftMutation((snap) => {
+    const list = asArray(snap.congregaciones);
+    const idx = list.findIndex((c) => c.id === congId);
+    if (idx === -1) throw new Error('No se encontró la congregación.');
+    const [removed] = list.splice(idx, 1);
+    return deepClone(removed);
+  });
+}
+
+export function importKmlIntoCongregacion(congId, parsedTerritorios) {
+  const incoming = asArray(parsedTerritorios);
+  if (!incoming.length) throw new Error('El archivo KML no contiene polígonos de territorios.');
+  return applyDraftMutation((snap) => {
+    const cong = asArray(snap.congregaciones).find((c) => c.id === congId);
+    if (!cong) throw new Error('No se encontró la congregación destino.');
+    const prevByNum = new Map(cong.territorios.map((t) => [t.numero, t]));
+    let added = 0;
+    let updated = 0;
+    for (const raw of incoming) {
+      const norm = normalizeCongTerritorio(raw, cong.territorios.length, cong.id);
+      const prev = prevByNum.get(norm.numero);
+      if (prev) {
+        prev.nombre = norm.nombre;
+        prev.color = norm.color;
+        if (norm.coordenadas.length >= 3) prev.coordenadas = norm.coordenadas;
+        if (norm.centro) prev.centro = norm.centro;
+        if (norm.imagen_url) prev.imagen_url = norm.imagen_url;
+        if (norm.notas && !prev.notas) prev.notas = norm.notas;
+        if (norm.manzanas.length) {
+          const prevMzByNum = new Map(asArray(prev.manzanas).map((m) => [String(m.numero).toLowerCase(), m]));
+          prev.manzanas = norm.manzanas.map((m) => {
+            const old = prevMzByNum.get(String(m.numero).toLowerCase());
+            return old ? { ...m, completada: old.completada, fecha: old.fecha, notas: old.notas } : m;
+          });
+        }
+        updated += 1;
+      } else {
+        cong.territorios.push(norm);
+        prevByNum.set(norm.numero, norm);
+        added += 1;
+      }
+    }
+    cong.territorios.sort((a, b) => a.numero - b.numero || a.nombre.localeCompare(b.nombre, 'es'));
+    cong.fecha_actualizacion = nowIso();
+    return { added, updated, total: cong.territorios.length };
+  });
+}
+
+export function createCongregacionTerritorio(congId, input) {
+  return applyDraftMutation((snap) => {
+    const cong = asArray(snap.congregaciones).find((c) => c.id === congId);
+    if (!cong) throw new Error('No se encontró la congregación.');
+    const nextNum =
+      input?.numero && Number.isFinite(Number(input.numero))
+        ? Number(input.numero)
+        : cong.territorios.reduce((m, t) => Math.max(m, Number(t.numero || 0)), 0) + 1;
+    const baseId = `${cong.id}-t${String(nextNum).padStart(3, '0')}`;
+    let id = baseId;
+    let suffix = 2;
+    while (cong.territorios.some((t) => t.id === id)) {
+      id = `${baseId}-${suffix}`;
+      suffix += 1;
+    }
+    const created = normalizeCongTerritorio(
+      {
+        ...input,
+        id,
+        numero: nextNum,
+        nombre: String(input?.nombre || '').trim() || `Territorio N° ${nextNum}`,
+      },
+      cong.territorios.length,
+      cong.id
+    );
+    cong.territorios.push(created);
+    cong.territorios.sort((a, b) => a.numero - b.numero || a.nombre.localeCompare(b.nombre, 'es'));
+    cong.fecha_actualizacion = nowIso();
+    return deepClone(created);
+  });
+}
+
+export function updateCongregacionTerritorio(congId, terrId, patch) {
+  return applyDraftMutation((snap) => {
+    const cong = asArray(snap.congregaciones).find((c) => c.id === congId);
+    if (!cong) throw new Error('No se encontró la congregación.');
+    const terr = cong.territorios.find((t) => t.id === terrId);
+    if (!terr) throw new Error('No se encontró el territorio.');
+
+    if (patch.numero !== undefined && Number.isFinite(Number(patch.numero))) terr.numero = Number(patch.numero);
+    if (patch.nombre !== undefined) {
+      const next = String(patch.nombre).trim();
+      if (!next) throw new Error('El nombre del territorio no puede quedar vacío.');
+      terr.nombre = next;
+    }
+    if (patch.sector !== undefined) terr.sector = String(patch.sector).trim();
+    if (patch.color !== undefined && /^#[0-9a-f]{3,8}$/i.test(String(patch.color).trim())) {
+      terr.color = String(patch.color).trim();
+    }
+    if (patch.imagen_url !== undefined) terr.imagen_url = asSafeHttpUrl(patch.imagen_url);
+    if (patch.estado !== undefined && ['pendiente', 'en_progreso', 'completado'].includes(patch.estado)) {
+      terr.estado = patch.estado;
+    }
+    if (patch.encargado !== undefined) terr.encargado = String(patch.encargado).trim();
+    if (patch.fecha_ultimo_trabajo !== undefined) terr.fecha_ultimo_trabajo = String(patch.fecha_ultimo_trabajo).slice(0, 10);
+    if (patch.notas !== undefined) terr.notas = String(patch.notas).trim();
+    if (Array.isArray(patch.manzanas)) {
+      terr.manzanas = patch.manzanas
+        .filter((m) => m && String(m.numero || '').trim())
+        .map((m) => {
+          const out = {
+            numero: String(m.numero).trim(),
+            completada: Boolean(m.completada),
+            fecha: String(m.fecha || '').slice(0, 10),
+            notas: String(m.notas || '').trim(),
+          };
+          if (m.nombre) out.nombre = String(m.nombre).trim();
+          if (Array.isArray(m.centro) && m.centro.length >= 2) out.centro = m.centro;
+          if (Array.isArray(m.coordenadas) && m.coordenadas.length >= 3) out.coordenadas = m.coordenadas;
+          return out;
+        });
+    }
+    cong.territorios.sort((a, b) => a.numero - b.numero || a.nombre.localeCompare(b.nombre, 'es'));
+    cong.fecha_actualizacion = nowIso();
+    return deepClone(terr);
+  });
+}
+
+export function deleteCongregacionTerritorio(congId, terrId) {
+  return applyDraftMutation((snap) => {
+    const cong = asArray(snap.congregaciones).find((c) => c.id === congId);
+    if (!cong) throw new Error('No se encontró la congregación.');
+    const idx = cong.territorios.findIndex((t) => t.id === terrId);
+    if (idx === -1) throw new Error('No se encontró el territorio.');
+    const [removed] = cong.territorios.splice(idx, 1);
+    cong.fecha_actualizacion = nowIso();
+    return deepClone(removed);
+  });
+}
+
+export function setTerritorioManzanas(congId, terrId, specInput) {
+  return applyDraftMutation((snap) => {
+    const cong = asArray(snap.congregaciones).find((c) => c.id === congId);
+    if (!cong) throw new Error('No se encontró la congregación.');
+    const terr = cong.territorios.find((t) => t.id === terrId);
+    if (!terr) throw new Error('No se encontró el territorio.');
+
+    const raw = String(specInput ?? '').trim();
+    let labels = [];
+    if (/^\d+$/.test(raw)) {
+      const count = Math.min(60, Math.max(0, Number(raw)));
+      for (let i = 1; i <= count; i += 1) labels.push(String(i));
+    } else {
+      labels = raw
+        .split(/[,;\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+    }
+
+    const prevMap = new Map(asArray(terr.manzanas).map((m) => [String(m.numero).toLowerCase(), m]));
+    const seen = new Set();
+    const nextList = [];
+    for (const lbl of labels) {
+      const k = lbl.toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const prev = prevMap.get(k);
+      nextList.push(
+        prev
+          ? { ...prev, numero: lbl }
+          : { numero: lbl, completada: false, fecha: '', notas: '' }
+      );
+    }
+
+    terr.manzanas = nextList;
+    if (nextList.length) {
+      const done = nextList.filter((m) => m.completada).length;
+      terr.estado = done === nextList.length ? 'completado' : done > 0 ? 'en_progreso' : 'pendiente';
+    }
+    cong.fecha_actualizacion = nowIso();
+    return deepClone(terr);
+  });
+}
+
+export function toggleTerritorioManzana(congId, terrId, manzanaNumero, notasPatch = undefined) {
+  return applyDraftMutation((snap) => {
+    const cong = asArray(snap.congregaciones).find((c) => c.id === congId);
+    if (!cong) throw new Error('No se encontró la congregación.');
+    const terr = cong.territorios.find((t) => t.id === terrId);
+    if (!terr) throw new Error('No se encontró el territorio.');
+    const target = asArray(terr.manzanas).find((m) => String(m.numero) === String(manzanaNumero));
+    if (!target) throw new Error('No se encontró la manzana indicada.');
+
+    const today = todayIsoDate();
+    if (notasPatch !== undefined) {
+      target.notas = String(notasPatch).trim();
+    } else {
+      target.completada = !target.completada;
+      target.fecha = target.completada ? today : '';
+    }
+
+    const total = terr.manzanas.length;
+    const done = terr.manzanas.filter((m) => m.completada).length;
+    if (total > 0) {
+      terr.estado = done === total ? 'completado' : done > 0 ? 'en_progreso' : 'pendiente';
+    }
+    if (done > 0) {
+      terr.fecha_ultimo_trabajo = today;
+    }
+    cong.fecha_actualizacion = nowIso();
+    return deepClone(terr);
+  });
+}
+
+export function importRecordsIntoDraft(records, { sourceLabel = 'Importación web', updateExisting = true } = {}) {
+  const list = asArray(records);
+  if (!list.length) throw new Error('No se encontraron registros válidos para importar.');
+
+  return applyDraftMutation((snap) => {
+    const now = nowIso();
+    const today = todayIsoDate();
+    let added = 0;
+    let updated = 0;
+    let skipped = 0;
+
+    const ensureLoc = (nameRaw) => {
+      const name = String(nameRaw ?? '').trim();
+      if (!name || normalizeText(name) === 'sin localidad') return null;
+      let loc = snap.localidades.find((l) => normalizeText(l.nombre) === normalizeText(name));
+      if (!loc) {
+        loc = {
+          id: generateNextId(snap.localidades),
+          nombre: name,
+          region: 'Región de Los Lagos',
+          descripcion: '',
+          latitud: null,
+          longitud: null,
+          activa: 1,
+          fecha_dato: today,
+          archivo_fuente: sourceLabel,
+          fecha_creacion: now,
+          fecha_actualizacion: now,
+        };
+        snap.localidades.push(loc);
+      }
+      return loc;
+    };
+
+    for (const rec of list) {
+      const nombre = String(rec.nombre ?? '').trim();
+      if (!nombre) {
+        skipped += 1;
+        continue;
+      }
+      const apellido = String(rec.apellido ?? '').trim();
+      const rawCode = String(rec.codigo_interno ?? '').trim().toUpperCase();
+      const locObj = ensureLoc(rec.localidad_nombre || rec.localidad);
+      const { latitud, longitud, mapa_url } = resolveCoordsAndUrl(rec);
+
+      let existing = rawCode ? snap.personas.find((p) => p.codigo_interno.toUpperCase() === rawCode) : null;
+      if (!existing) {
+        const keyN = normalizeText(nombre);
+        const keyA = normalizeText(apellido);
+        const keyL = normalizeText(locObj?.nombre || '');
+        existing = snap.personas.find(
+          (p) =>
+            normalizeText(p.nombre) === keyN &&
+            normalizeText(p.apellido) === keyA &&
+            (!keyL || normalizeText(p.localidad_nombre) === keyL || p.localidad_id === null)
+        );
+      }
+
+      if (existing) {
+        if (!updateExisting) {
+          skipped += 1;
+          continue;
+        }
+        if (locObj) {
+          existing.localidad_id = locObj.id;
+          existing.localidad_nombre = locObj.nombre;
+        }
+        if (rec.sector) existing.sector = String(rec.sector).trim();
+        if (rec.direccion) existing.direccion = String(rec.direccion).trim();
+        if (latitud !== null && longitud !== null) {
+          existing.latitud = latitud;
+          existing.longitud = longitud;
+          existing.mapa_url = mapa_url;
+        } else if (mapa_url && !existing.mapa_url) {
+          existing.mapa_url = mapa_url;
+        }
+        if (rec.medio_comunicacion) existing.medio_comunicacion = rec.medio_comunicacion;
+        if (rec.usa_lsch !== undefined && rec.usa_lsch !== null) existing.usa_lsch = asTriBool(rec.usa_lsch);
+        if (rec.nivel_lsch) existing.nivel_lsch = rec.nivel_lsch;
+        if (rec.prefiere_escrita !== undefined && rec.prefiere_escrita !== null) {
+          existing.prefiere_escrita = asTriBool(rec.prefiere_escrita);
+        }
+        if (rec.necesita_interpretacion !== undefined && rec.necesita_interpretacion !== null) {
+          existing.necesita_interpretacion = asTriBool(rec.necesita_interpretacion);
+        }
+        if (rec.estado) existing.estado = rec.estado;
+        if (rec.fecha_ultima_visita) existing.fecha_ultima_visita = rec.fecha_ultima_visita;
+        if (rec.proxima_accion) existing.proxima_accion = String(rec.proxima_accion).trim();
+        if (rec.observaciones) existing.observaciones = String(rec.observaciones).trim();
+        if (rec.telefono) existing.telefono = String(rec.telefono).trim();
+        if (rec.referencia_acceso) existing.referencia_acceso = String(rec.referencia_acceso).trim();
+        if (rec.disponibilidad) existing.disponibilidad = String(rec.disponibilidad).trim();
+        if (rec.etiquetas?.length) {
+          existing.etiquetas = parseTagsInput([...asArray(existing.etiquetas), ...rec.etiquetas]);
+        }
+        existing.fecha_dato = today;
+        existing.archivo_fuente = sourceLabel;
+        existing.fecha_actualizacion = now;
+        updated += 1;
+      } else {
+        const codigo = rawCode || generateNextPersonaCode(snap.personas);
+        snap.personas.push({
+          id: generateNextId(snap.personas),
+          codigo_interno: codigo,
+          nombre,
+          apellido,
+          localidad_id: locObj ? locObj.id : null,
+          localidad_nombre: locObj ? locObj.nombre : 'Sin localidad',
+          sector: String(rec.sector ?? '').trim(),
+          direccion: String(rec.direccion ?? '').trim(),
+          latitud,
+          longitud,
+          mapa_url,
+          fecha_incorporacion: String(rec.fecha_incorporacion ?? '').trim() || today,
+          medio_comunicacion: rec.medio_comunicacion || null,
+          usa_lsch: asTriBool(rec.usa_lsch),
+          nivel_lsch: rec.nivel_lsch || null,
+          prefiere_escrita: asTriBool(rec.prefiere_escrita),
+          necesita_interpretacion: asTriBool(rec.necesita_interpretacion),
+          observaciones_comunicacion: String(rec.observaciones_comunicacion ?? '').trim(),
+          estado: rec.estado || 'por_confirmar',
+          fecha_ultima_visita: String(rec.fecha_ultima_visita ?? '').trim(),
+          proxima_accion: String(rec.proxima_accion ?? '').trim(),
+          observaciones: String(rec.observaciones ?? '').trim(),
+          consentimiento_registrado: 1,
+          nota_consentimiento: '',
+          fecha_consentimiento: now,
+          telefono: String(rec.telefono ?? '').trim(),
+          referencia_acceso: String(rec.referencia_acceso ?? '').trim(),
+          disponibilidad: String(rec.disponibilidad ?? '').trim(),
+          etiquetas: parseTagsInput(rec.etiquetas),
+          historial_visitas: [],
+          fecha_dato: today,
+          archivo_fuente: sourceLabel,
+          fecha_creacion: now,
+          fecha_actualizacion: now,
+        });
+        added += 1;
+      }
+    }
+
+    return { added, updated, skipped };
+  });
+}
+
+// ============================================================================
+// Métricas, búsqueda, detección de duplicados y exportación
+// ============================================================================
 
 function triMetric(items, field) {
   let si = 0;
@@ -216,10 +1877,22 @@ function triMetric(items, field) {
     if (item[field] === 1) si += 1;
     else if (item[field] === 0) no += 1;
   }
-  const sin_dato = items.length - si - no;
-  const total_informado = si + no;
-  const porcentaje_si = total_informado > 0 ? Math.round((si / total_informado) * 100) : 0;
-  return { si, no, sin_dato, total_informado, porcentaje_si };
+  const total = items.length;
+  const sin_dato = total - si - no;
+  const con_dato = si + no;
+  const porcentaje_si_informado = con_dato > 0 ? Math.round((si / con_dato) * 100) : 0;
+  const porcentaje_no_informado = con_dato > 0 ? Math.round((no / con_dato) * 100) : 0;
+  return {
+    si,
+    no,
+    sin_dato,
+    con_dato,
+    total,
+    total_informado: con_dato,
+    porcentaje_si: porcentaje_si_informado,
+    porcentaje_si_informado,
+    porcentaje_no_informado,
+  };
 }
 
 function countBy(items, keyGetter) {
@@ -247,6 +1920,7 @@ function compareValues(a, b, order = 'asc') {
 function computeLocalidadDetails(loc, personas) {
   const personasLoc = personas.filter((p) => p.localidad_id === loc.id);
   const confirmadosCount = personasLoc.filter((p) => p.estado === 'confirmado').length;
+  const sinSectorCount = personasLoc.filter((p) => !p.sector.trim()).length;
 
   const sectoresMap = new Map();
   for (const p of personasLoc) {
@@ -262,8 +1936,60 @@ function computeLocalidadDetails(loc, personas) {
     ...loc,
     personas_count: personasLoc.length,
     confirmados_count: confirmadosCount,
+    sin_sector_count: sinSectorCount,
     sectores,
   };
+}
+
+function detectDuplicatePairs(personas) {
+  const pairs = [];
+  for (let i = 0; i < personas.length; i += 1) {
+    const a = personas[i];
+    const nameA = normalizeText(`${a.nombre} ${a.apellido}`);
+    const firstA = normalizeText(a.nombre);
+    for (let j = i + 1; j < personas.length; j += 1) {
+      const b = personas[j];
+      const nameB = normalizeText(`${b.nombre} ${b.apellido}`);
+      const firstB = normalizeText(b.nombre);
+      const reasons = [];
+
+      if (nameA && nameA === nameB) {
+        reasons.push('Nombre completo idéntico');
+      } else if (
+        firstA.length >= 4 &&
+        firstA === firstB &&
+        a.localidad_id === b.localidad_id &&
+        normalizeText(a.sector) &&
+        normalizeText(a.sector) === normalizeText(b.sector)
+      ) {
+        reasons.push('Mismo nombre en igual sector');
+      }
+
+      if (hasCoords(a) && hasCoords(b)) {
+        const distMeters = Math.round(haversineKm(a.latitud, a.longitud, b.latitud, b.longitud) * 1000);
+        if (distMeters <= 25) {
+          reasons.push(`Ubicación muy cercana (${distMeters} m)`);
+        }
+      }
+
+      if (
+        normalizeText(a.direccion).length >= 6 &&
+        normalizeText(a.direccion) === normalizeText(b.direccion) &&
+        a.localidad_id === b.localidad_id
+      ) {
+        reasons.push('Misma dirección');
+      }
+
+      if (reasons.length) {
+        pairs.push({
+          a,
+          b,
+          reasons,
+        });
+      }
+    }
+  }
+  return pairs;
 }
 
 function csvEscape(value) {
@@ -283,6 +2009,10 @@ function buildCsvExport(personas) {
     'localidad',
     'sector',
     'direccion',
+    'referencia_acceso',
+    'telefono',
+    'disponibilidad',
+    'etiquetas',
     'latitud',
     'longitud',
     'mapa_url',
@@ -295,6 +2025,7 @@ function buildCsvExport(personas) {
     'observaciones_comunicacion',
     'estado',
     'fecha_ultima_visita',
+    'visitas_registradas',
     'proxima_accion',
     'observaciones',
     'fecha_actualizacion',
@@ -311,6 +2042,10 @@ function buildCsvExport(personas) {
       p.localidad_nombre,
       p.sector,
       p.direccion,
+      p.referencia_acceso,
+      p.telefono,
+      p.disponibilidad,
+      asArray(p.etiquetas).join('; '),
       p.latitud ?? '',
       p.longitud ?? '',
       p.mapa_url,
@@ -323,6 +2058,7 @@ function buildCsvExport(personas) {
       p.observaciones_comunicacion,
       p.estado,
       p.fecha_ultima_visita,
+      asArray(p.historial_visitas).length,
       p.proxima_accion,
       p.observaciones,
       p.fecha_actualizacion,
@@ -331,6 +2067,80 @@ function buildCsvExport(personas) {
   }
 
   return `\uFEFF${lines.join('\r\n')}`;
+}
+
+function xmlEscape(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function buildKmlExport(personas, territorios, groupName = 'Grupo Señas Osorno') {
+  const lines = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<kml xmlns="http://www.opengis.net/kml/2.2">',
+    '  <Document>',
+    `    <name>${xmlEscape(`SeñasConecta — ${groupName}`)}</name>`,
+    '    <Folder>',
+    '      <name>Personas</name>',
+  ];
+
+  for (const p of personas) {
+    if (!hasCoords(p)) continue;
+    const descParts = [
+      p.direccion ? `Dirección: ${p.direccion}` : '',
+      p.localidad_nombre ? `Localidad: ${p.localidad_nombre}${p.sector ? ` · ${p.sector}` : ''}` : '',
+      p.telefono ? `Teléfono: ${p.telefono}` : '',
+      p.fecha_ultima_visita ? `Última visita: ${p.fecha_ultima_visita}` : '',
+      p.observaciones ? `Notas: ${p.observaciones}` : '',
+    ].filter(Boolean);
+
+    lines.push(
+      '      <Placemark>',
+      `        <name>${xmlEscape(`${fullName(p)} (${p.codigo_interno})`)}</name>`,
+      `        <description>${xmlEscape(descParts.join('\n'))}</description>`,
+      '        <ExtendedData>',
+      `          <Data name="codigo"><value>${xmlEscape(p.codigo_interno)}</value></Data>`,
+      `          <Data name="localidad"><value>${xmlEscape(p.localidad_nombre)}</value></Data>`,
+      `          <Data name="sector"><value>${xmlEscape(p.sector)}</value></Data>`,
+      `          <Data name="direccion"><value>${xmlEscape(p.direccion)}</value></Data>`,
+      `          <Data name="estado"><value>${xmlEscape(p.estado)}</value></Data>`,
+      '        </ExtendedData>',
+      `        <Point><coordinates>${p.longitud},${p.latitud},0</coordinates></Point>`,
+      '      </Placemark>'
+    );
+  }
+  lines.push('    </Folder>');
+
+  const activeTerrs = asArray(territorios).filter((t) => t.activo && asArray(t.coordenadas).length >= 3);
+  if (activeTerrs.length) {
+    lines.push('    <Folder>', '      <name>Límites Territoriales</name>');
+    for (const t of activeTerrs) {
+      const ring = [...t.coordenadas];
+      const first = ring[0];
+      const last = ring[ring.length - 1];
+      if (first[0] !== last[0] || first[1] !== last[1]) {
+        ring.push(first);
+      }
+      const coordStr = ring.map((pt) => `${pt[1]},${pt[0]},0`).join(' ');
+      lines.push(
+        '      <Placemark>',
+        `        <name>${xmlEscape(t.nombre)}</name>`,
+        `        <description>${xmlEscape(t.descripcion)}</description>`,
+        '        <Polygon><outerBoundaryIs><LinearRing>',
+        `          <coordinates>${coordStr}</coordinates>`,
+        '        </LinearRing></outerBoundaryIs></Polygon>',
+        '      </Placemark>'
+      );
+    }
+    lines.push('    </Folder>');
+  }
+
+  lines.push('  </Document>', '</kml>');
+  return lines.join('\n');
 }
 
 function buildSimplifiedExcelSheets(personas, categorias) {
@@ -375,6 +2185,10 @@ function buildFullExcelSheets(personas, localidades) {
     'Localidad',
     'Sector',
     'Direccion',
+    'Referencia acceso',
+    'Telefono',
+    'Disponibilidad',
+    'Etiquetas',
     'Latitud',
     'Longitud',
     'Link Google Maps',
@@ -387,6 +2201,7 @@ function buildFullExcelSheets(personas, localidades) {
     'Observaciones comunicacion',
     'Estado',
     'Ultima visita',
+    'Proxima accion',
     'Observaciones',
     'Fecha del dato',
     'Archivo fuente',
@@ -401,6 +2216,10 @@ function buildFullExcelSheets(personas, localidades) {
       p.localidad_nombre || '',
       p.sector || '',
       p.direccion || '',
+      p.referencia_acceso || '',
+      p.telefono || '',
+      p.disponibilidad || '',
+      asArray(p.etiquetas).join('; '),
       p.latitud ?? '',
       p.longitud ?? '',
       buildGoogleMapsUrl(p),
@@ -413,6 +2232,7 @@ function buildFullExcelSheets(personas, localidades) {
       p.observaciones_comunicacion || '',
       p.estado || '',
       p.fecha_ultima_visita || '',
+      p.proxima_accion || '',
       p.observaciones || '',
       p.fecha_dato || '',
       p.archivo_fuente || '',
@@ -439,24 +2259,42 @@ function buildFullExcelSheets(personas, localidades) {
 
 function filterAndSortPersonas(personas, params) {
   const q = normalizeText(params.get('q'));
-  const locIdRaw = params.get('localidad_id');
-  const locId = locIdRaw ? Number(locIdRaw) : null;
+  const locIdRaw = params.get('localidad_id') || '';
+  const isNoLoc = locIdRaw === 'none';
+  const locId = locIdRaw && !isNoLoc ? Number(locIdRaw) : null;
   const sectorParam = normalizeText(params.get('sector'));
   const estado = params.get('estado') || '';
   const usaLsch = params.get('usa_lsch') || '';
+  const etiquetaParam = normalizeText(params.get('etiqueta'));
+  const sinGps = params.get('sin_gps') === '1';
+  const sinVisitaDiasRaw = params.get('sin_visita_dias');
+  const sinVisitaDias = sinVisitaDiasRaw ? Number(sinVisitaDiasRaw) : null;
+  const idsRaw = params.get('ids') || '';
+  const idFilterSet = idsRaw ? new Set(idsRaw.split(',').map(Number).filter(Number.isFinite)) : null;
   const sort = params.get('sort') || 'fecha_actualizacion';
   const order = params.get('order') === 'asc' ? 'asc' : 'desc';
 
   const filtered = personas.filter((p) => {
+    if (idFilterSet && !idFilterSet.has(p.id)) return false;
+    if (isNoLoc && p.localidad_id !== null) return false;
     if (locId !== null && p.localidad_id !== locId) return false;
     if (sectorParam && normalizeText(p.sector) !== sectorParam) return false;
     if (estado && p.estado !== estado) return false;
     if (usaLsch === '1' && p.usa_lsch !== 1) return false;
     if (usaLsch === '0' && p.usa_lsch !== 0) return false;
     if (usaLsch === 'null' && p.usa_lsch !== null) return false;
+    if (sinGps && hasCoords(p)) return false;
+    if (etiquetaParam && !asArray(p.etiquetas).some((t) => normalizeText(t) === etiquetaParam)) {
+      return false;
+    }
+    if (sinVisitaDias !== null && Number.isFinite(sinVisitaDias)) {
+      if (p.estado === 'inactivo') return false;
+      const elapsed = daysSinceDate(p.fecha_ultima_visita);
+      if (elapsed !== null && elapsed < sinVisitaDias) return false;
+    }
     if (q) {
       const haystack = normalizeText(
-        `${p.codigo_interno} ${p.nombre} ${p.apellido} ${p.localidad_nombre} ${p.sector} ${p.direccion} ${p.proxima_accion} ${p.observaciones} ${p.archivo_fuente}`
+        `${p.codigo_interno} ${p.nombre} ${p.apellido} ${p.localidad_nombre} ${p.sector} ${p.direccion} ${p.referencia_acceso} ${p.telefono} ${p.disponibilidad} ${asArray(p.etiquetas).join(' ')} ${p.proxima_accion} ${p.observaciones} ${p.archivo_fuente}`
       );
       if (!haystack.includes(q)) return false;
     }
@@ -474,15 +2312,15 @@ function filterAndSortPersonas(personas, params) {
       case 'estado':
         return compareValues(a.estado, b.estado, order) || compareValues(a.nombre, b.nombre, 'asc');
       case 'fecha_creacion':
-        return compareValues(a.fecha_creacion, b.fecha_creacion, order) || (b.id - a.id);
+        return compareValues(a.fecha_creacion, b.fecha_creacion, order) || b.id - a.id;
       case 'fecha_dato':
-        return compareValues(a.fecha_dato, b.fecha_dato, order) || (b.id - a.id);
+        return compareValues(a.fecha_dato, b.fecha_dato, order) || b.id - a.id;
       case 'fecha_ultima_visita':
       case 'ultima_visita':
-        return compareValues(a.fecha_ultima_visita, b.fecha_ultima_visita, order) || (b.id - a.id);
+        return compareValues(a.fecha_ultima_visita, b.fecha_ultima_visita, order) || b.id - a.id;
       case 'fecha_actualizacion':
       default:
-        return compareValues(a.fecha_actualizacion, b.fecha_actualizacion, order) || (b.id - a.id);
+        return compareValues(a.fecha_actualizacion, b.fecha_actualizacion, order) || b.id - a.id;
     }
   });
 }
@@ -492,16 +2330,17 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
   const [rawPath, rawQuery = ''] = String(pathWithQuery).split('?');
   const path = rawPath.replace(/\/+$/, '') || '/';
   const params = new URLSearchParams(rawQuery);
-  const { categorias, localidades, personas, meta } = dataset;
+  const { categorias, localidades, personas, territorios, congregaciones, meta } = dataset;
 
   if (path === '/api/configuracion') {
-    return { categorias, localidades, meta };
+    return { categorias, localidades, territorios, congregaciones, meta };
   }
 
   if (path === '/api/dashboard') {
     const localidadesActivas = localidades.filter((l) => l.activa === 1);
     const countsByEstado = new Map();
     const countsByLoc = new Map();
+    let sinLocalidadCount = 0;
     let confirmados = 0;
     let pendientesActualizacion = 0;
     let porConfirmar = 0;
@@ -510,11 +2349,14 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
     let usanLsch = 0;
     let prefierenEscrita = 0;
     let conUbicacion = 0;
+    let sinVisitaReciente = 0;
 
     for (const p of personas) {
       countsByEstado.set(p.estado, (countsByEstado.get(p.estado) || 0) + 1);
       if (p.localidad_id !== null) {
         countsByLoc.set(p.localidad_id, (countsByLoc.get(p.localidad_id) || 0) + 1);
+      } else {
+        sinLocalidadCount += 1;
       }
       if (p.estado === 'confirmado') confirmados += 1;
       if (p.estado === 'pendiente_actualizacion') pendientesActualizacion += 1;
@@ -523,17 +2365,33 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
       if (p.necesita_interpretacion === 1) necesitanInterpretacion += 1;
       if (p.usa_lsch === 1) usanLsch += 1;
       if (p.prefiere_escrita === 1) prefierenEscrita += 1;
-      if (p.latitud !== null && p.longitud !== null) conUbicacion += 1;
+      if (hasCoords(p)) conUbicacion += 1;
+      if (p.estado !== 'inactivo') {
+        const elapsed = daysSinceDate(p.fecha_ultima_visita);
+        if (elapsed === null || elapsed >= 90) sinVisitaReciente += 1;
+      }
     }
 
     const distribucion_localidades = localidades
       .filter((l) => l.activa === 1 || (countsByLoc.get(l.id) || 0) > 0)
       .map((l) => ({
         id: l.id,
+        localidad_id: l.id,
         nombre: l.nombre,
+        localidad_nombre: l.nombre,
         total: countsByLoc.get(l.id) || 0,
       }))
       .sort((a, b) => b.total - a.total || a.nombre.localeCompare(b.nombre, 'es'));
+
+    if (sinLocalidadCount > 0) {
+      distribucion_localidades.push({
+        id: null,
+        localidad_id: null,
+        nombre: 'Sin localidad',
+        localidad_nombre: 'Sin localidad',
+        total: sinLocalidadCount,
+      });
+    }
 
     const estadoOrder = asArray(categorias.estado_registro).map((c) => c.clave);
     const distribucion_estados = Array.from(countsByEstado.entries())
@@ -557,11 +2415,14 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
         total_personas: personas.length,
         total_localidades: localidades.length,
         localidades_activas: localidadesActivas.length,
+        total_territorios: territorios.filter((t) => t.activo).length,
         confirmados,
         pendientes_actualizacion: pendientesActualizacion,
         por_confirmar: porConfirmar,
         requieren_visita: requierenVisita,
         con_ubicacion: conUbicacion,
+        sin_ubicacion: personas.length - conUbicacion,
+        sin_visita_90d: sinVisitaReciente,
         necesitan_interpretacion: necesitanInterpretacion,
         usan_lsch: usanLsch,
         prefieren_escrita: prefierenEscrita,
@@ -624,6 +2485,90 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
     };
   }
 
+  if (path === '/api/territorios') {
+    const includeInactive = params.get('incluir_inactivos') === '1' || params.get('incluir_inactivos') === 'true';
+    const items = territorios
+      .filter((t) => includeInactive || t.activo === 1)
+      .map((t) => {
+        const insideCount = personas.filter(
+          (p) => hasCoords(p) && pointInPolygon(p.latitud, p.longitud, t.coordenadas)
+        ).length;
+        return {
+          ...t,
+          personas_en_poligono: insideCount,
+        };
+      })
+      .sort((a, b) => b.activo - a.activo || a.nombre.localeCompare(b.nombre, 'es'));
+    return { items };
+  }
+
+  if (path === '/api/congregaciones') {
+    const items = asArray(congregaciones).map((cong) => {
+      let pendientes = 0;
+      let en_progreso = 0;
+      let completados = 0;
+      let total_manzanas = 0;
+      let manzanas_completadas = 0;
+      let personas_dentro_total = 0;
+
+      const enrichedTerrs = asArray(cong.territorios).map((t) => {
+        if (t.estado === 'completado') completados += 1;
+        else if (t.estado === 'en_progreso') en_progreso += 1;
+        else pendientes += 1;
+
+        const mList = asArray(t.manzanas);
+        total_manzanas += mList.length;
+        manzanas_completadas += mList.filter((m) => m.completada).length;
+
+        const personas_dentro =
+          Array.isArray(t.coordenadas) && t.coordenadas.length >= 3
+            ? personas
+                .filter((p) => hasCoords(p) && pointInPolygon(p.latitud, p.longitud, t.coordenadas))
+                .map((p) => {
+                  const mzHit = mList.find(
+                    (m) => Array.isArray(m.coordenadas) && m.coordenadas.length >= 3 && pointInPolygon(p.latitud, p.longitud, m.coordenadas)
+                  );
+                  return {
+                    id: p.id,
+                    codigo_interno: p.codigo_interno,
+                    nombre: p.nombre,
+                    apellido: p.apellido,
+                    direccion: p.direccion,
+                    sector: p.sector,
+                    estado: p.estado,
+                    manzana_numero: mzHit ? mzHit.numero : '',
+                  };
+                })
+            : [];
+        personas_dentro_total += personas_dentro.length;
+
+        return {
+          ...t,
+          personas_dentro,
+        };
+      });
+
+      return {
+        ...cong,
+        territorios: enrichedTerrs,
+        resumen: {
+          total_territorios: enrichedTerrs.length,
+          pendientes,
+          en_progreso,
+          completados,
+          total_manzanas,
+          manzanas_completadas,
+          personas_dentro_total,
+        },
+      };
+    });
+    return { items };
+  }
+
+  if (path === '/api/duplicados') {
+    return { items: detectDuplicatePairs(personas) };
+  }
+
   if (path === '/api/estadisticas') {
     const por_localidad = localidades
       .filter((l) => l.activa === 1 || personas.some((p) => p.localidad_id === l.id))
@@ -635,12 +2580,27 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
           total: list.length,
           total_personas: list.length,
           confirmados: list.filter((p) => p.estado === 'confirmado').length,
-          pendientes: list.filter((p) => p.estado === 'pendiente_actualizacion' || p.estado === 'por_confirmar').length,
+          pendientes: list.filter(
+            (p) => p.estado === 'pendiente_actualizacion' || p.estado === 'por_confirmar' || p.estado === 'requiere_visita'
+          ).length,
           usan_lsch: list.filter((p) => p.usa_lsch === 1).length,
           necesitan_interpretacion: list.filter((p) => p.necesita_interpretacion === 1).length,
+          con_gps: list.filter(hasCoords).length,
         };
       })
       .sort((a, b) => b.total - a.total || a.nombre.localeCompare(b.nombre, 'es'));
+
+    const por_sector = countBy(personas, (p) =>
+      p.sector ? `${p.sector}${p.localidad_nombre ? ` (${p.localidad_nombre})` : ''}` : ''
+    ).slice(0, 12);
+
+    const conGps = personas.filter(hasCoords).length;
+    const conSector = personas.filter((p) => Boolean(p.sector)).length;
+    const visitados90d = personas.filter((p) => {
+      const d = daysSinceDate(p.fecha_ultima_visita);
+      return d !== null && d <= 90;
+    }).length;
+    const conTelefono = personas.filter((p) => Boolean(p.telefono)).length;
 
     return {
       total_personas: personas.length,
@@ -658,19 +2618,28 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
         medios: countBy(personas, (p) => p.medio_comunicacion),
         niveles_lsch: countBy(personas, (p) => p.nivel_lsch),
       },
+      cobertura: {
+        con_gps: conGps,
+        sin_gps: personas.length - conGps,
+        con_sector: conSector,
+        visitados_90d: visitados90d,
+        con_telefono: conTelefono,
+        territorios_activos: territorios.filter((t) => t.activo).length,
+      },
+      por_sector,
       por_localidad,
     };
   }
 
   if (path === '/api/respaldos/exportar') {
     const rawFormato = params.get('formato');
-    const formato = ['json', 'csv', 'xlsx', 'xlsx_simple'].includes(rawFormato) ? rawFormato : 'csv';
+    const formato = ['json', 'csv', 'xlsx', 'xlsx_simple', 'kml'].includes(rawFormato) ? rawFormato : 'csv';
     const exportParams = new URLSearchParams(rawQuery);
     if (formato === 'xlsx_simple' && !exportParams.get('sort')) {
       exportParams.set('sort', 'localidad');
       exportParams.set('order', 'asc');
     }
-    const hasFilterOrSort = ['q', 'localidad_id', 'sector', 'estado', 'usa_lsch', 'sort'].some((key) =>
+    const hasFilterOrSort = ['q', 'localidad_id', 'sector', 'estado', 'usa_lsch', 'etiqueta', 'sin_gps', 'sin_visita_dias', 'ids', 'sort'].some((key) =>
       Boolean(exportParams.get(key))
     );
     const exportPersonas = hasFilterOrSort ? filterAndSortPersonas(personas, exportParams) : personas;
@@ -699,15 +2668,38 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
       return { content: bytes, mime, count: exportPersonas.length };
     }
 
+    if (formato === 'kml') {
+      const content = buildKmlExport(exportPersonas, territorios, meta?.grupo || 'Grupo Señas Osorno');
+      const mime = 'application/vnd.google-earth.kml+xml;charset=utf-8';
+      const blob = typeof Blob === 'function' ? new Blob([content], { type: mime }) : { content, type: mime };
+      if (options.rawResponse) {
+        return {
+          ok: true,
+          status: 200,
+          count: exportPersonas.filter(hasCoords).length,
+          async blob() {
+            return blob;
+          },
+          async text() {
+            return content;
+          },
+        };
+      }
+      return { content, mime, count: exportPersonas.filter(hasCoords).length };
+    }
+
     const content =
       formato === 'json'
         ? JSON.stringify(
             {
-              version: '2.0-estatico',
+              version: '3.0-github-admin',
               app: 'senasconecta',
               grupo: meta?.grupo || 'Grupo Señas Osorno',
-              exportado_en: new Date().toISOString(),
+              exportado_en: nowIso(),
+              categorias,
               localidades,
+              territorios,
+              congregaciones,
               personas,
             },
             null,

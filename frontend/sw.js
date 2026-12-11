@@ -2,11 +2,10 @@
  * Service Worker PWA para SeñasConecta:
  * - Precachea el shell de la aplicación y la base JSON para uso inmediato sin conexión.
  * - Aplica Network-First en datos/*.json para mantener la información actualizada cuando hay red.
- * - Aplica Stale-While-Revalidate en archivos del shell y biblioteca Leaflet.
  * - Mantiene rutas relativas compatibles con subcarpetas de GitHub Pages (/senasconecta/).
  */
 
-const CACHE_VERSION = 'v3';
+const CACHE_VERSION = 'v5';
 const APP_CACHE = `senasconecta-shell-${CACHE_VERSION}`;
 const DATA_CACHE = `senasconecta-data-${CACHE_VERSION}`;
 const RUNTIME_CACHE = `senasconecta-runtime-${CACHE_VERSION}`;
@@ -25,12 +24,17 @@ const PRECACHE_SHELL_URLS = [
   './assets/apple-touch-icon.png',
   './js/app.js',
   './js/api.js',
+  './js/adminModals.js',
   './js/charts.js',
   './js/components.js',
   './js/dataStore.js',
+  './js/fileImportClient.js',
+  './js/githubSync.js',
+  './js/leafletLoader.js',
   './js/state.js',
   './js/utils.js',
   './js/xlsxExport.js',
+  './js/views/congregaciones.js',
   './js/views/dashboard.js',
   './js/views/personas.js',
   './js/views/territorio.js',
@@ -43,6 +47,8 @@ const PRECACHE_DATA_URLS = [
   './data/categorias.json',
   './data/localidades.json',
   './data/personas.json',
+  './data/territorios.json',
+  './data/congregaciones_territorios.json',
   './data/meta.json',
 ];
 
@@ -154,7 +160,7 @@ if (typeof self !== 'undefined' && typeof self.addEventListener === 'function') 
       return;
     }
 
-    // No cachear tiles externos ni APIs de terceros
+    // No cachear GitHub API, tiles externos ni APIs de terceros
     if (url.origin !== self.location.origin) return;
 
     const scopeUrl = new URL(self.registration?.scope || './', self.location.origin);
@@ -186,4 +192,3 @@ if (typeof self !== 'undefined' && typeof self.addEventListener === 'function') 
     event.respondWith(staleWhileRevalidate(request, APP_CACHE));
   });
 }
-

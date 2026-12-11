@@ -1,5 +1,5 @@
 /**
- * Vista del módulo de Estadísticas territoriales y de comunicación (SeñasConecta).
+ * Vista del módulo de Estadísticas territoriales, cobertura y comunicación (SeñasConecta).
  */
 
 import { apiFetch } from '../api.js';
@@ -25,6 +25,7 @@ export async function renderEstadisticasView(container, { navigateTo }) {
 
   const total = Number(stats.total_personas || 0);
   const est = stats.estados_registro || {};
+  const cob = stats.cobertura || {};
   const pendientesTotales =
     Number(est.pendientes_actualizacion || 0) +
     Number(est.por_confirmar || 0) +
@@ -37,7 +38,7 @@ export async function renderEstadisticasView(container, { navigateTo }) {
         { className: 'card' },
         renderEmptyState(
           'Aún no hay suficientes registros para generar estadísticas',
-          'Cuando integres personas desde tus archivos en datos/, aquí verás el desglose por localidad, estado y necesidades de comunicación sin porcentajes engañosos.',
+          'Cuando integres o agregues personas, aquí verás el desglose por localidad, sectores, cobertura GPS y necesidades de comunicación.',
           el('button', {
             type: 'button',
             className: 'btn btn-outline',
@@ -49,6 +50,8 @@ export async function renderEstadisticasView(container, { navigateTo }) {
     );
     return;
   }
+
+  const pct = (part) => `${Math.round((Number(part || 0) / total) * 1000) / 10}%`;
 
   container.appendChild(
     el(
@@ -66,7 +69,7 @@ export async function renderEstadisticasView(container, { navigateTo }) {
         { className: 'stat-card accent-olive' },
         el('div', { className: 'stat-label', text: 'Registros confirmados' }),
         el('div', { className: 'stat-value', text: String(est.confirmados || 0) }),
-        el('div', { className: 'stat-detail', text: `${Math.round(((est.confirmados || 0) / total) * 1000) / 10}% del total` })
+        el('div', { className: 'stat-detail', text: `${pct(est.confirmados)} del total` })
       ),
       el(
         'article',
@@ -75,7 +78,7 @@ export async function renderEstadisticasView(container, { navigateTo }) {
         el('div', { className: 'stat-value', text: String(pendientesTotales) }),
         el('div', {
           className: 'stat-detail',
-          text: `${est.pendientes_actualizacion || 0} por actualizar · ${est.por_confirmar || 0} por confirmar · ${est.requieren_visita || 0} visita`,
+          text: `${est.pendientes_actualizacion || 0} actualizar · ${est.por_confirmar || 0} confirmar · ${est.requieren_visita || 0} visita`,
         })
       ),
       el(
@@ -91,7 +94,38 @@ export async function renderEstadisticasView(container, { navigateTo }) {
     )
   );
 
-  // Bloque de comunicación (con protección explícita contra datos incompletos)
+  // Cobertura territorial y calidad de fichas
+  container.appendChild(
+    el(
+      'section',
+      { className: 'card', style: { marginBottom: '20px' } },
+      el(
+        'div',
+        { className: 'card-header' },
+        el(
+          'div',
+          {},
+          el('h2', { className: 'card-title', text: 'Cobertura territorial y calidad de fichas' }),
+          el('p', { className: 'card-subtitle', text: 'Indicadores clave para mantener la base territorial completa y actualizada' })
+        )
+      ),
+      el(
+        'div',
+        { className: 'card-body' },
+        el(
+          'div',
+          { className: 'detail-grid' },
+          el('div', { className: 'detail-item' }, el('span', { className: 'detail-label', text: 'Con ubicación GPS' }), el('span', { className: 'detail-val', text: `${cob.con_gps || 0} / ${total} (${pct(cob.con_gps)})` })),
+          el('div', { className: 'detail-item' }, el('span', { className: 'detail-label', text: 'Con sector asignado' }), el('span', { className: 'detail-val', text: `${cob.con_sector || 0} / ${total} (${pct(cob.con_sector)})` })),
+          el('div', { className: 'detail-item' }, el('span', { className: 'detail-label', text: 'Visitados (últimos 90 días)' }), el('span', { className: 'detail-val', text: `${cob.visitados_90d || 0} / ${total} (${pct(cob.visitados_90d)})` })),
+          el('div', { className: 'detail-item' }, el('span', { className: 'detail-label', text: 'Con teléfono / WhatsApp' }), el('span', { className: 'detail-val', text: `${cob.con_telefono || 0} / ${total}` })),
+          el('div', { className: 'detail-item' }, el('span', { className: 'detail-label', text: 'Límites territoriales en mapa' }), el('span', { className: 'detail-val', text: `${cob.territorios_activos || 0} zonas activas` }))
+        )
+      )
+    )
+  );
+
+  // Bloque de comunicación
   const comm = stats.comunicacion || {};
   container.appendChild(
     el(
@@ -157,8 +191,28 @@ export async function renderEstadisticasView(container, { navigateTo }) {
     )
   );
 
-  // Tabla detallada por localidad
+  // Sectores principales y tabla detallada por localidad
   const locRows = (stats.por_localidad || []).filter((l) => Number(l.total) > 0);
+  const topSectoresCard = el(
+    'section',
+    { className: 'card' },
+    el(
+      'div',
+      { className: 'card-header' },
+      el('h2', { className: 'card-title', text: 'Principales sectores registrados' })
+    ),
+    el(
+      'div',
+      { className: 'card-body' },
+      renderHorizontalBarChart(
+        (stats.por_sector || []).map((s) => ({ label: s.clave, total: s.total })),
+        {
+          emptyText: 'Aún no hay sectores registrados en las fichas.',
+          goldHighlight: true,
+        }
+      )
+    )
+  );
 
   const locDetailCard = el(
     'section',
@@ -180,6 +234,7 @@ export async function renderEstadisticasView(container, { navigateTo }) {
             el('th', { scope: 'col', text: 'Total' }),
             el('th', { scope: 'col', text: 'Confirmados' }),
             el('th', { scope: 'col', text: 'Pendientes' }),
+            el('th', { scope: 'col', text: 'Con GPS' }),
             el('th', { scope: 'col', text: 'Req. interp.' })
           )
         ),
@@ -195,15 +250,15 @@ export async function renderEstadisticasView(container, { navigateTo }) {
                   el('td', {}, el('strong', { text: String(l.total) })),
                   el('td', { text: String(l.confirmados || 0) }),
                   el('td', { text: String(l.pendientes || 0) }),
+                  el('td', { text: String(l.con_gps || 0) }),
                   el('td', { text: String(l.necesitan_interpretacion || 0) })
                 )
               )
-            : el('tr', {}, el('td', { colSpan: 5, className: 'field-hint', text: 'Aún no hay localidades con personas asociadas.' }))
+            : el('tr', {}, el('td', { colSpan: 6, className: 'field-hint', text: 'Aún no hay localidades con personas asociadas.' }))
         )
       )
     )
   );
 
-  container.appendChild(locDetailCard);
+  container.appendChild(el('div', { className: 'grid-2' }, topSectoresCard, locDetailCard));
 }
-

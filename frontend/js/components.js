@@ -1,12 +1,16 @@
 /**
- * Componentes accesibles reutilizables: modales, notificaciones, estados y fichas de consulta.
+ * Componentes accesibles reutilizables: modales, notificaciones, estados y fichas de consulta/edición.
  */
 
-import { apiFetch } from './api.js';
+import { apiFetch, refreshReferenceData } from './api.js';
+import { deletePersonaVisit, duplicatePersona } from './dataStore.js';
 import { state } from './state.js';
 import {
   buildGoogleMapsUrl,
+  buildWazeUrl,
+  buildWhatsAppUrl,
   clearNode,
+  copyToClipboard,
   createBadge,
   downloadBlob,
   el,
@@ -40,6 +44,20 @@ const EXPORT_FORMAT_META = {
     ext: 'csv',
     label: 'planilla CSV',
   },
+  kml: {
+    prefix: 'senasconecta_mapa',
+    ext: 'kml',
+    label: 'mapa Google Earth / My Maps (.kml)',
+  },
+};
+
+const VISIT_TYPE_LABELS = {
+  visita_presencial: 'Visita presencial',
+  videollamada_lsch: 'Videollamada LSCh',
+  mensaje_whatsapp: 'Mensaje / WhatsApp',
+  no_encontrado: 'No estaba en casa',
+  revisita_estudio: 'Revisita / Estudio',
+  otro: 'Otro contacto',
 };
 
 export async function downloadExportFile(formato = 'xlsx_simple', filters = {}) {
@@ -47,7 +65,7 @@ export async function downloadExportFile(formato = 'xlsx_simple', filters = {}) 
   try {
     const params = new URLSearchParams();
     params.set('formato', formato);
-    for (const key of ['q', 'localidad_id', 'sector', 'estado', 'usa_lsch', 'sort', 'order']) {
+    for (const key of ['q', 'localidad_id', 'sector', 'estado', 'usa_lsch', 'etiqueta', 'sin_gps', 'sin_visita_dias', 'ids', 'sort', 'order']) {
       const value = filters?.[key];
       if (value !== undefined && value !== null && String(value).trim() !== '') {
         params.set(key, String(value));
@@ -146,10 +164,12 @@ export function openModal({ title, body, footer = null, size = 'md' }) {
     '✕'
   );
 
+  const sizeClass = size === 'sm' ? 'modal-sm' : size === 'lg' ? 'modal-lg' : '';
+
   const dialog = el(
     'div',
     {
-      className: `modal-dialog ${size === 'sm' ? 'modal-sm' : ''}`,
+      className: `modal-dialog ${sizeClass}`.trim(),
       role: 'dialog',
       ariaModal: 'true',
       ariaLabelledby: 'modal-title-heading',
@@ -214,7 +234,7 @@ export function openModal({ title, body, footer = null, size = 'md' }) {
   };
 }
 
-export async function openPersonDetailModal(personId) {
+export async function openPersonDetailModal(personId, onMutated = null) {
   openModal({
     title: 'Ficha de persona',
     body: renderLoading('Cargando ficha completa…'),
@@ -223,7 +243,12 @@ export async function openPersonDetailModal(personId) {
   try {
     const { persona } = await apiFetch(`/api/personas/${personId}`);
     const mapsUrl = buildGoogleMapsUrl(persona);
+    const wazeUrl = buildWazeUrl(persona);
+    const waUrl = buildWhatsAppUrl(persona.telefono);
     const coordsText = hasCoords(persona) ? `${persona.latitud}, ${persona.longitud}` : '—';
+    const isAdmin = Boolean(state.auth?.isAdmin && !state.previewMode);
+
+    const visits = Array.isArray(persona.historial_visitas) ? persona.historial_visitas : [];
 
     const body = el(
       'div',
@@ -244,7 +269,25 @@ export async function openPersonDetailModal(personId) {
                   target: '_blank',
                   rel: 'noopener noreferrer',
                   className: 'btn btn-secondary btn-xs',
-                  text: 'Abrir en Google Maps',
+                  text: 'Google Maps',
+                })
+              : null,
+            wazeUrl
+              ? el('a', {
+                  href: wazeUrl,
+                  target: '_blank',
+                  rel: 'noopener noreferrer',
+                  className: 'btn btn-outline btn-xs',
+                  text: 'Waze',
+                })
+              : null,
+            waUrl
+              ? el('a', {
+                  href: waUrl,
+                  target: '_blank',
+                  rel: 'noopener noreferrer',
+                  className: 'btn btn-secondary btn-xs',
+                  text: 'WhatsApp',
                 })
               : null,
             createBadge(
@@ -253,6 +296,13 @@ export async function openPersonDetailModal(personId) {
             )
           )
         ),
+        Array.isArray(persona.etiquetas) && persona.etiquetas.length
+          ? el(
+              'div',
+              { className: 'chip-group', style: { marginBottom: '12px' } },
+              persona.etiquetas.map((t) => createBadge(t, 'badge-gold'))
+            )
+          : null,
         el(
           'div',
           { className: 'detail-grid' },
@@ -260,6 +310,15 @@ export async function openPersonDetailModal(personId) {
           el('div', { className: 'detail-item' }, el('span', { className: 'detail-label', text: 'Sector o barrio' }), el('span', { className: 'detail-val', text: persona.sector || '—' })),
           el('div', { className: 'detail-item' }, el('span', { className: 'detail-label', text: 'Dirección' }), el('span', { className: 'detail-val', text: persona.direccion || '—' })),
           el('div', { className: 'detail-item' }, el('span', { className: 'detail-label', text: 'Coordenadas' }), el('span', { className: 'detail-val', text: coordsText })),
+          persona.telefono
+            ? el('div', { className: 'detail-item' }, el('span', { className: 'detail-label', text: 'Teléfono / WhatsApp' }), el('span', { className: 'detail-val', text: persona.telefono }))
+            : null,
+          persona.referencia_acceso
+            ? el('div', { className: 'detail-item' }, el('span', { className: 'detail-label', text: 'Referencia de acceso' }), el('span', { className: 'detail-val', text: persona.referencia_acceso }))
+            : null,
+          persona.disponibilidad
+            ? el('div', { className: 'detail-item' }, el('span', { className: 'detail-label', text: 'Disponibilidad' }), el('span', { className: 'detail-val', text: persona.disponibilidad }))
+            : null,
           el('div', { className: 'detail-item' }, el('span', { className: 'detail-label', text: 'Fecha incorporación' }), el('span', { className: 'detail-val', text: formatDate(persona.fecha_incorporacion) }))
         )
       ),
@@ -299,17 +358,141 @@ export async function openPersonDetailModal(personId) {
         persona.observaciones
           ? el('p', { style: { marginTop: '10px', fontSize: '0.9rem' }, text: `Observaciones: ${persona.observaciones}` })
           : null
-      )
+      ),
+      visits.length || isAdmin
+        ? el(
+            'div',
+            { className: 'form-section' },
+            el('h3', { className: 'form-section-title', text: `Historial de visitas (${visits.length})` }),
+            visits.length
+              ? el(
+                  'ul',
+                  { className: 'activity-list' },
+                  visits.map((v) =>
+                    el(
+                      'li',
+                      { className: 'activity-item' },
+                      el(
+                        'div',
+                        {},
+                        el('strong', {
+                          style: { fontSize: '0.88rem' },
+                          text: `${formatDate(v.fecha)} · ${VISIT_TYPE_LABELS[v.tipo] || v.tipo}`,
+                        }),
+                        v.notas ? el('div', { className: 'activity-meta', text: v.notas }) : null,
+                        v.proxima_accion
+                          ? el('div', { className: 'activity-meta', text: `Próxima acción: ${v.proxima_accion}` })
+                          : null
+                      ),
+                      isAdmin
+                        ? el('button', {
+                            type: 'button',
+                            className: 'btn btn-outline btn-xs',
+                            text: 'Quitar',
+                            onClick: async () => {
+                              deletePersonaVisit(persona.id, v.id);
+                              await refreshReferenceData(false);
+                              showToast('Registro de visita eliminado.', 'info');
+                              await openPersonDetailModal(persona.id, onMutated);
+                              if (onMutated) await onMutated();
+                            },
+                          })
+                        : null
+                    )
+                  )
+                )
+              : el('p', { className: 'field-hint', text: 'Sin visitas registradas en el historial aún. Usa "Registrar visita" abajo.' })
+          )
+        : null
     );
 
-    const footer = [
-      el('button', {
-        type: 'button',
-        className: 'btn btn-primary',
-        text: 'Cerrar',
-        onClick: () => closeModal(),
-      }),
-    ];
+    const footer = [];
+    if (isAdmin) {
+      const adminModals = await import('./adminModals.js');
+      footer.push(
+        el('button', {
+          type: 'button',
+          className: 'btn btn-danger btn-sm',
+          style: { marginRight: 'auto' },
+          text: 'Eliminar',
+          onClick: () =>
+            adminModals.openDeletePersonaConfirm(persona, {
+              onDeleted: async () => {
+                if (onMutated) await onMutated();
+              },
+            }),
+        }),
+        el('button', {
+          type: 'button',
+          className: 'btn btn-outline btn-sm',
+          text: 'Copiar resumen',
+          onClick: async () => {
+            const summary = [
+              `${fullName(persona)} (${persona.codigo_interno})`,
+              `Territorio: ${persona.localidad_nombre}${persona.sector ? ` · ${persona.sector}` : ''}`,
+              persona.direccion ? `Dirección: ${persona.direccion}` : '',
+              persona.referencia_acceso ? `Ref: ${persona.referencia_acceso}` : '',
+              persona.telefono ? `Teléfono: ${persona.telefono}` : '',
+              mapsUrl ? `Mapa: ${mapsUrl}` : '',
+              persona.observaciones ? `Notas: ${persona.observaciones}` : '',
+            ]
+              .filter(Boolean)
+              .join('\n');
+            const ok = await copyToClipboard(summary);
+            showToast(ok ? 'Resumen copiado al portapapeles.' : 'No se pudo copiar.', ok ? 'success' : 'error');
+          },
+        }),
+        el('button', {
+          type: 'button',
+          className: 'btn btn-outline btn-sm',
+          text: 'Duplicar',
+          onClick: async () => {
+            const copy = duplicatePersona(persona.id);
+            await refreshReferenceData(false);
+            showToast(`Ficha duplicada como ${copy.codigo_interno}.`, 'success');
+            if (onMutated) await onMutated();
+            adminModals.openPersonFormModal({
+              person: copy,
+              onSaved: onMutated,
+            });
+          },
+        }),
+        el('button', {
+          type: 'button',
+          className: 'btn btn-secondary btn-sm',
+          text: 'Registrar visita',
+          onClick: () =>
+            adminModals.openQuickVisitModal(persona, {
+              onSaved: async () => {
+                if (onMutated) await onMutated();
+                await openPersonDetailModal(persona.id, onMutated);
+              },
+            }),
+        }),
+        el('button', {
+          type: 'button',
+          className: 'btn btn-primary btn-sm',
+          text: 'Editar ficha',
+          onClick: () =>
+            adminModals.openPersonFormModal({
+              person: persona,
+              onSaved: async () => {
+                if (onMutated) await onMutated();
+                await openPersonDetailModal(persona.id, onMutated);
+              },
+            }),
+        })
+      );
+    } else {
+      footer.push(
+        el('button', {
+          type: 'button',
+          className: 'btn btn-primary',
+          text: 'Cerrar',
+          onClick: () => closeModal(),
+        })
+      );
+    }
 
     openModal({
       title: `Ficha — ${fullName(persona)}`,

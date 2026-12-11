@@ -43,6 +43,9 @@ def serve_directory(directory: pathlib.Path):
 
 class FrontendStaticE2ETests(unittest.TestCase):
     def _run_e2e(self, scenario: str, base_url: str, initial_href: str) -> str:
+        gjs_bin = shutil.which('gjs')
+        if not gjs_bin:
+            self.skipTest('gjs no está instalado en este equipo; se omiten los escenarios de harness gjs.')
         env = os.environ.copy()
         env.update(
             {
@@ -51,9 +54,44 @@ class FrontendStaticE2ETests(unittest.TestCase):
                 'INITIAL_HREF': initial_href,
             }
         )
-        proc = subprocess.run(['gjs', '-m', str(RUNNER)], env=env, capture_output=True, text=True, check=False)
+        proc = subprocess.run([gjs_bin, '-m', str(RUNNER)], env=env, capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 0, f'Scenario {scenario} failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}')
         return proc.stdout
+
+    def test_00_http_serving_all_assets_and_json(self):
+        server, port = serve_directory(FRONTEND_DIR)
+        try:
+            url = f'http://127.0.0.1:{port}'
+            for rel in (
+                'index.html',
+                'manifest.webmanifest',
+                'sw.js',
+                'css/styles.css',
+                'js/app.js',
+                'js/githubSync.js',
+                'js/adminModals.js',
+                'js/fileImportClient.js',
+                'js/leafletLoader.js',
+                'js/views/congregaciones.js',
+                'data/categorias.json',
+                'data/localidades.json',
+                'data/personas.json',
+                'data/territorios.json',
+                'data/congregaciones_territorios.json',
+                'data/meta.json',
+                'assets/tarjetas/mirasur/t001.png',
+                'assets/tarjetas/francke/t018.png',
+                'assets/tarjetas/francke/sector_d.jpg',
+                'assets/tarjetas/francke/mapa_general_1_50.png',
+            ):
+                with self.subTest(path=rel):
+                    with urllib.request.urlopen(f'{url}/{rel}', timeout=5) as resp:
+                        self.assertEqual(resp.status, 200)
+                        body = resp.read()
+                        self.assertGreater(len(body), 0)
+        finally:
+            server.shutdown()
+            server.server_close()
 
     def test_01_empty_published_site_via_http(self):
         with tempfile.TemporaryDirectory() as tmp:

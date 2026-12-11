@@ -522,6 +522,54 @@ class ExcelImporterTests(unittest.TestCase):
             self.assertEqual(tomas['fecha_ultima_visita'], '2023-03-30')
             self.assertIn('NO PASAR', tomas['observaciones'])
 
+            territorios = json.loads((data_dir / 'territorios.json').read_text(encoding='utf-8'))
+            self.assertGreaterEqual(len(territorios), 1)
+            self.assertEqual(territorios[0]['nombre'], 'Francke - Osorno')
+            self.assertEqual(territorios[0]['sector'], 'Francke')
+
+    def test_08_tombstones_preserve_web_deletions_and_custom_categories(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            excel_dir = tmp_path / 'datos'
+            data_dir = tmp_path / 'data'
+            excel_dir.mkdir(parents=True, exist_ok=True)
+            data_dir.mkdir(parents=True, exist_ok=True)
+
+            (excel_dir / '2026-06-30_base.csv').write_text(
+                'Codigo,Nombre,Apellido,Localidad,Telefono,Etiquetas\n'
+                'SC-0001,Elena,Mora,Osorno,+56911112222,Estudio bíblico; Prioritario\n'
+                'SC-0002,Pedro,Ríos,Osorno,,\n',
+                encoding='utf-8',
+            )
+            res1 = importar_excel.sync_excel_to_json(excel_dir, data_dir, replace=True)
+            self.assertEqual(res1['personas_agregadas'], 2)
+
+            # Simular borrado web de SC-0002 + categoría personalizada en categorias.json
+            personas = json.loads((data_dir / 'personas.json').read_text(encoding='utf-8'))
+            self.assertEqual(personas[0]['telefono'], '+56911112222')
+            self.assertEqual(personas[0]['etiquetas'], ['Estudio bíblico', 'Prioritario'])
+            personas = [p for p in personas if p['codigo_interno'] != 'SC-0002']
+            (data_dir / 'personas.json').write_text(json.dumps(personas, ensure_ascii=False), encoding='utf-8')
+
+            meta = json.loads((data_dir / 'meta.json').read_text(encoding='utf-8'))
+            meta['eliminados'] = [{'codigo_interno': 'SC-0002', 'nombre': 'Pedro', 'apellido': 'Ríos'}]
+            meta['grupo'] = 'Grupo Señas Osorno Custom'
+            (data_dir / 'meta.json').write_text(json.dumps(meta, ensure_ascii=False), encoding='utf-8')
+
+            cats = json.loads((data_dir / 'categorias.json').read_text(encoding='utf-8'))
+            cats['estado_registro'].append({'clave': 'en_estudio', 'etiqueta': 'En estudio', 'orden': 6, 'activa': 1})
+            (data_dir / 'categorias.json').write_text(json.dumps(cats, ensure_ascii=False), encoding='utf-8')
+
+            # Al volver a ejecutar el importador, SC-0002 NO debe resucitar y las categorías custom se mantienen
+            res2 = importar_excel.sync_excel_to_json(excel_dir, data_dir, replace=False)
+            self.assertEqual(res2['personas_omitidas_eliminadas'], 1)
+            personas_after = json.loads((data_dir / 'personas.json').read_text(encoding='utf-8'))
+            self.assertEqual([p['codigo_interno'] for p in personas_after], ['SC-0001'])
+            cats_after = json.loads((data_dir / 'categorias.json').read_text(encoding='utf-8'))
+            self.assertIn('en_estudio', {c['clave'] for c in cats_after['estado_registro']})
+            meta_after = json.loads((data_dir / 'meta.json').read_text(encoding='utf-8'))
+            self.assertEqual(meta_after['grupo'], 'Grupo Señas Osorno Custom')
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

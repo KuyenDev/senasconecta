@@ -2,9 +2,20 @@
 
 > *"Conectando personas, acercando corazones."*
 
-**SeñasConecta** es una aplicación web **100 % estática** diseñada para acumular y consultar de forma clara la información territorial de personas sordas vinculada al **Grupo Señas Osorno**, sus localidades, sectores, ubicaciones en mapa y preferencias de comunicación en Lengua de Señas Chilena (LSCh).
+**SeñasConecta** es una aplicación web **100 % estática e instalable (PWA)** diseñada para consultar y administrar de forma simple y completa la información territorial de personas sordas vinculada al **Grupo Señas Osorno**, sus localidades, sectores, límites en mapa, visitas y preferencias de comunicación en Lengua de Señas Chilena (LSCh).
 
-Funciona sin servidor, sin base de datos externa y sin inicio de sesión: lee directamente archivos JSON estáticos (`frontend/data/*.json`) integrados desde `datos/`, y se publica automáticamente en **GitHub Pages**.
+Funciona sin servidor y sin base de datos externa directamente en **GitHub Pages**:
+- **Consulta abierta (modo lectura)** para el grupo, incluso sin conexión.
+- **Modo Administrador exclusivo con tu cuenta GitHub (`@KuyenDev`)**: permite crear, editar y eliminar fichas de personas, registrar visitas, gestionar localidades, renombrar/fusionar sectores, mover pines o dibujar zonas en el mapa, importar archivos, detectar duplicados y **publicar todos tus cambios en 1 solo commit atómico directo a GitHub**.
+
+---
+
+## Modo Administrador desde la web (`@KuyenDev`)
+
+1. Abre la aplicación y presiona **Administrar** (barra superior) o **Iniciar sesión con GitHub** (menú lateral).
+2. Genera una sola vez un **Fine-Grained Personal Access Token** en [GitHub → Personal access tokens](https://github.com/settings/personal-access-tokens/new) restringido únicamente al repositorio `KuyenDev/senasconecta` con permiso **`Contents: Read and write`** (opcionalmente `Actions: Read-only` para ver el estado del despliegue).
+3. Pega tu token: la aplicación verifica en vivo que seas **`@KuyenDev`**, sincroniza la última versión de `main` y desbloquea toda la edición.
+4. Haz todos los cambios que necesites (quedan en borrador local con **Deshacer / Rehacer**) y presiona **Publicar en GitHub** para subir todo en un único commit.
 
 ---
 

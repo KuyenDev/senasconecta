@@ -1,7 +1,7 @@
 {
   "app": "senasconecta",
   "grupo": "Grupo Señas Osorno",
-  "ultima_actualizacion": "2026-11-14T01:40:47.000Z",
+  "ultima_actualizacion": "2026-12-10T16:50:22.000Z",
   "fuentes_excel": [
     "2026-06-30_mapa_senas_junio.kml"
   ],
@@ -14,8 +14,11 @@
     }
   ],
   "archivos_requieren_revision": [],
+  "eliminados": [],
+  "eliminados_territorios": [],
   "totales": {
     "localidades": 4,
-    "personas": 72
+    "personas": 72,
+    "territorios": 8
   }
 }

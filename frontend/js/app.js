@@ -1,11 +1,37 @@
 /**
- * Controlador principal de SeñasConecta (versión estática JSON para GitHub Pages).
+ * Controlador principal de SeñasConecta:
+ * - Consulta abierta en modo lectura (GitHub Pages + PWA offline).
+ * - Modo Administrador exclusivo para @KuyenDev vía GitHub PAT con borrador,
+ *   deshacer/rehacer y publicación atómica directa a main.
  */
 
-import { refreshReferenceData, restorePublishedJsonData } from './api.js';
+import {
+  openConfirmModal,
+  openGitHubLoginModal,
+  openPublishReviewModal,
+} from './adminModals.js';
+import {
+  refreshReferenceData,
+  restorePublishedJsonData,
+  syncRemoteDataFromGitHub,
+} from './api.js';
 import { closeModal, openModal, showToast } from './components.js';
+import {
+  discardDraftChanges,
+  getDraftStatus,
+  redoDraftChange,
+  restoreSavedLocalDraftIfAny,
+  subscribeDraftChanges,
+  undoDraftChange,
+} from './dataStore.js';
+import {
+  clearStoredAuthSession,
+  loadStoredAuthSession,
+  verifyGitHubAdminToken,
+} from './githubSync.js';
 import { state } from './state.js';
 import { clearNode, el, formatDateTime } from './utils.js';
+import { renderCongregacionesView } from './views/congregaciones.js';
 import { renderDashboardView } from './views/dashboard.js';
 import { renderEstadisticasView } from './views/estadisticas.js';
 import { renderMapaView } from './views/mapa.js';
@@ -16,32 +42,37 @@ import { renderTerritorioView } from './views/territorio.js';
 const ROUTES = {
   dashboard: {
     title: 'Panel principal',
-    subtitle: 'Grupo Señas Osorno · Resumen territorial y registros acumulados',
+    subtitle: 'Resumen territorial, atención prioritaria y registros acumulados',
     render: renderDashboardView,
   },
   personas: {
     title: 'Registro de personas',
-    subtitle: 'Fichas individuales, ubicación, comunicación y notas acumuladas',
+    subtitle: 'Fichas individuales, ubicación, comunicación LSCh y visitas',
     render: renderPersonasView,
   },
   territorio: {
     title: 'Localidades y sectores',
-    subtitle: 'Organización territorial del Grupo Señas Osorno',
+    subtitle: 'Organización territorial, sectores y límites en el mapa',
     render: renderTerritorioView,
   },
   mapa: {
     title: 'Mapa territorial',
-    subtitle: 'Ubicación de personas, localidades, sectores y enlace a Google Maps',
+    subtitle: 'Ubicación de personas, límites territoriales, GPS y rutas',
     render: renderMapaView,
+  },
+  congregaciones: {
+    title: 'Territorios y manzanas',
+    subtitle: 'Territorios numerados y tarjetas de manzanas por congregación de español',
+    render: renderCongregacionesView,
   },
   estadisticas: {
     title: 'Estadísticas',
-    subtitle: 'Distribución territorial, estado y necesidades de comunicación',
+    subtitle: 'Distribución territorial, cobertura y necesidades de comunicación',
     render: renderEstadisticasView,
   },
   respaldos: {
     title: 'Exportar y datos',
-    subtitle: 'Descarga CSV/JSON, origen de archivos Excel y vista previa local',
+    subtitle: 'Descargas Excel/KML/CSV/JSON, importación, duplicados y GitHub',
     render: renderRespaldosView,
   },
 };
@@ -54,12 +85,35 @@ const btnOpenSidebar = document.getElementById('btn-open-sidebar');
 const btnCloseSidebar = document.getElementById('btn-close-sidebar');
 const btnRefreshView = document.getElementById('btn-refresh-view');
 
+const sidebarGroupName = document.getElementById('sidebar-group-name');
+const sidebarPanelTitle = document.getElementById('sidebar-panel-title');
+const sidebarPanelHint = document.getElementById('sidebar-panel-hint');
+const sidebarAdminIdentity = document.getElementById('sidebar-admin-identity');
+const sidebarAdminAvatar = document.getElementById('sidebar-admin-avatar');
+const sidebarAdminHandle = document.getElementById('sidebar-admin-handle');
+const btnSidebarLogin = document.getElementById('btn-sidebar-login');
+const btnSidebarLogout = document.getElementById('btn-sidebar-logout');
+
 const dataUpdatedHint = document.getElementById('data-updated-hint');
 const datasetPill = document.getElementById('dataset-pill');
 const offlinePill = document.getElementById('offline-pill');
+const adminUserPill = document.getElementById('admin-user-pill');
+const topbarAdminAvatar = document.getElementById('topbar-admin-avatar');
+const topbarAdminHandle = document.getElementById('topbar-admin-handle');
+const btnGithubLogin = document.getElementById('btn-github-login');
+const btnGithubLogout = document.getElementById('btn-github-logout');
+
 const btnInstallApp = document.getElementById('btn-install-app');
 const btnInstallTopbar = document.getElementById('btn-install-topbar');
 const btnUpdateApp = document.getElementById('btn-update-app');
+
+const draftPublishBanner = document.getElementById('draft-publish-banner');
+const draftBannerText = document.getElementById('draft-banner-text');
+const btnDraftUndo = document.getElementById('btn-draft-undo');
+const btnDraftRedo = document.getElementById('btn-draft-redo');
+const btnDraftDiscard = document.getElementById('btn-draft-discard');
+const btnDraftPublish = document.getElementById('btn-draft-publish');
+
 const previewStatusBanner = document.getElementById('preview-status-banner');
 const previewBannerText = document.getElementById('preview-banner-text');
 const btnExitPreview = document.getElementById('btn-exit-preview');
@@ -70,7 +124,61 @@ const mainContent = document.getElementById('main-content');
 
 let dataLoaded = false;
 
+export function updateAuthAndDraftUi() {
+  const isAdmin = Boolean(state.auth?.isAdmin);
+  const user = state.auth?.user || null;
+  const draft = getDraftStatus();
+  state.draft = draft;
+
+  document.body?.classList?.toggle('is-admin-mode', isAdmin);
+
+  adminUserPill?.classList?.toggle('hidden', !isAdmin);
+  btnGithubLogin?.classList?.toggle('hidden', isAdmin);
+  btnGithubLogout?.classList?.toggle('hidden', !isAdmin);
+
+  sidebarAdminIdentity?.classList?.toggle('hidden', !isAdmin);
+  btnSidebarLogin?.classList?.toggle('hidden', isAdmin);
+  btnSidebarLogout?.classList?.toggle('hidden', !isAdmin);
+
+  if (isAdmin && user) {
+    const handle = `@${user.login}`;
+    if (topbarAdminHandle) topbarAdminHandle.textContent = handle;
+    if (sidebarAdminHandle) sidebarAdminHandle.textContent = handle;
+    if (user.avatar_url) {
+      if (topbarAdminAvatar) topbarAdminAvatar.src = user.avatar_url;
+      if (sidebarAdminAvatar) sidebarAdminAvatar.src = user.avatar_url;
+    }
+    if (sidebarPanelTitle) sidebarPanelTitle.textContent = 'Sesión de Administrador';
+    if (sidebarPanelHint) {
+      sidebarPanelHint.textContent =
+        'Puedes crear y editar fichas, localidades, sectores y mapa. Publica tus cambios a GitHub en un clic.';
+    }
+  } else {
+    if (sidebarPanelTitle) sidebarPanelTitle.textContent = 'Base territorial estática';
+    if (sidebarPanelHint) {
+      sidebarPanelHint.textContent =
+        'Consulta abierta para el Grupo Señas Osorno. Para editar fichas, territorio o mapa inicia sesión con tu cuenta GitHub.';
+    }
+  }
+
+  const showDraftBar = isAdmin && draft.hasChanges && !state.previewMode;
+  draftPublishBanner?.classList?.toggle('hidden', !showDraftBar);
+  if (showDraftBar) {
+    if (draftBannerText) {
+      draftBannerText.textContent =
+        draft.changeCount === 1
+          ? '1 cambio pendiente en borrador'
+          : `${draft.changeCount} cambios pendientes en borrador`;
+    }
+    if (btnDraftUndo) btnDraftUndo.disabled = !draft.canUndo;
+    if (btnDraftRedo) btnDraftRedo.disabled = !draft.canRedo;
+  }
+}
+
 export function updateDatasetMetaUi() {
+  const groupName = state.meta?.grupo || 'Grupo Señas Osorno';
+  if (sidebarGroupName) sidebarGroupName.textContent = groupName;
+
   if (dataUpdatedHint) {
     if (state.meta?.ultima_actualizacion) {
       const total = state.meta.totales?.personas ?? 0;
@@ -81,7 +189,10 @@ export function updateDatasetMetaUi() {
   }
 
   if (datasetPill) {
-    datasetPill.textContent = state.previewMode ? 'Vista previa local' : 'Datos JSON';
+    if (state.previewMode) datasetPill.textContent = 'Vista previa local';
+    else if (state.auth?.isAdmin && state.draft?.hasChanges) datasetPill.textContent = 'Borrador local';
+    else if (state.auth?.isAdmin) datasetPill.textContent = 'Modo Editor';
+    else datasetPill.textContent = 'Datos JSON';
   }
 
   if (previewStatusBanner && previewBannerText) {
@@ -93,6 +204,8 @@ export function updateDatasetMetaUi() {
       previewBannerText.textContent = '';
     }
   }
+
+  updateAuthAndDraftUi();
 }
 
 function setSidebarOpen(isOpen) {
@@ -114,8 +227,9 @@ function applyRouteShellState(routeName, pushHash = true) {
   }
 
   const route = ROUTES[key];
+  const groupName = state.meta?.grupo || 'Grupo Señas Osorno';
   pageTitle.textContent = route.title;
-  pageSubtitle.textContent = route.subtitle;
+  pageSubtitle.textContent = `${groupName} · ${route.subtitle}`;
 
   for (const btn of document.querySelectorAll('.nav-item[data-route], .mobile-nav-item')) {
     const isActive = btn.dataset.route === key;
@@ -203,7 +317,15 @@ async function navigateTo(routeName, pushHash = true) {
 
 async function syncDataAndRender(routeName = getRouteFromHash(), pushHash = false, forceReload = false) {
   try {
-    await refreshReferenceData(forceReload);
+    if (forceReload && state.auth?.isAdmin && state.auth?.token && !state.previewMode) {
+      try {
+        await syncRemoteDataFromGitHub(state.auth.token);
+      } catch {
+        await refreshReferenceData(true);
+      }
+    } else {
+      await refreshReferenceData(forceReload);
+    }
     dataLoaded = true;
     updateDatasetMetaUi();
     await navigateTo(routeName, pushHash);
@@ -219,6 +341,68 @@ async function syncDataAndRender(routeName = getRouteFromHash(), pushHash = fals
 function showAppShell() {
   bootScreen.classList.add('hidden');
   appShell.classList.remove('hidden');
+}
+
+function performLogout() {
+  const doLogout = async () => {
+    clearStoredAuthSession();
+    state.auth = {
+      isAdmin: false,
+      token: null,
+      user: null,
+      repo: null,
+      headSha: null,
+      remember: false,
+      lastPublish: null,
+    };
+    discardDraftChanges();
+    await refreshReferenceData(false);
+    updateDatasetMetaUi();
+    await navigateTo(state.currentRoute, false);
+    showToast('Sesión cerrada. Volviste al modo consulta.', 'info');
+  };
+
+  if (getDraftStatus().hasChanges) {
+    openConfirmModal({
+      title: 'Cerrar sesión con cambios sin publicar',
+      message: 'Tienes cambios en tu borrador que aún no se publicaron en GitHub. Si cierras sesión ahora se descartará el borrador local.',
+      confirmLabel: 'Descartar y cerrar sesión',
+      danger: true,
+      onConfirm: doLogout,
+    });
+  } else {
+    doLogout();
+  }
+}
+
+async function tryRestoreStoredSession() {
+  const stored = loadStoredAuthSession();
+  if (!stored?.token) return;
+  try {
+    const verified = await verifyGitHubAdminToken(stored.token);
+    state.auth = {
+      isAdmin: true,
+      token: verified.token,
+      user: verified.user,
+      repo: verified.repo,
+      headSha: verified.headSha,
+      remember: stored.remember,
+      lastPublish: null,
+    };
+    try {
+      await syncRemoteDataFromGitHub(verified.token);
+    } catch {
+      // Continuar con datos locales/cacheados si no hay red
+    }
+    restoreSavedLocalDraftIfAny();
+    await refreshReferenceData(false);
+    updateDatasetMetaUi();
+    await navigateTo(state.currentRoute, false);
+  } catch (err) {
+    if (err.status === 401 || err.code === 'UNAUTHORIZED_USER') {
+      clearStoredAuthSession();
+    }
+  }
 }
 
 function isStandaloneApp() {
@@ -397,14 +581,14 @@ function isEditableElement(target) {
   const node = target?.nodeType === 3 ? target.parentElement : target;
   if (!node) return false;
   const tag = String(node.tagName || '').toUpperCase();
-  return tag === 'INPUT' || tag === 'TEXTAREA' || node.isContentEditable === true;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || node.isContentEditable === true;
 }
 
 function setupInteractionProtection() {
   const handleDragStart = (ev) => {
     const node = ev.target?.nodeType === 3 ? ev.target.parentElement : ev.target;
     const tag = String(node?.tagName || '').toUpperCase();
-    if (tag === 'IMG' || !isEditableElement(node)) {
+    if (tag === 'IMG' || (!state.auth?.isAdmin && !isEditableElement(node))) {
       ev.preventDefault?.();
     }
   };
@@ -416,7 +600,7 @@ function setupInteractionProtection() {
     document.addEventListener(
       eventName,
       (ev) => {
-        if (!isEditableElement(ev.target)) {
+        if (!state.auth?.isAdmin && !isEditableElement(ev.target)) {
           ev.preventDefault?.();
         }
       },
@@ -425,7 +609,7 @@ function setupInteractionProtection() {
   }
 
   document.addEventListener('selectionchange', () => {
-    if (isEditableElement(document.activeElement)) return;
+    if (state.auth?.isAdmin || isEditableElement(document.activeElement)) return;
     const sel = typeof window !== 'undefined' ? window.getSelection?.() : null;
     if (sel && !sel.isCollapsed && !isEditableElement(sel.anchorNode)) {
       sel.removeAllRanges();
@@ -434,10 +618,35 @@ function setupInteractionProtection() {
 
   document.addEventListener(
     'keydown',
-    (ev) => {
+    async (ev) => {
       if (!(ev.ctrlKey || ev.metaKey)) return;
       const key = String(ev.key || '').toLowerCase();
-      if ((key === 'c' || key === 'x' || key === 'a') && !isEditableElement(ev.target)) {
+
+      // Atajos de deshacer / rehacer en modo Administrador
+      if (state.auth?.isAdmin && !isEditableElement(ev.target)) {
+        if (key === 'z' && !ev.shiftKey) {
+          if (undoDraftChange()) {
+            ev.preventDefault?.();
+            await refreshReferenceData(false);
+            updateDatasetMetaUi();
+            await navigateTo(state.currentRoute, false);
+            showToast('Cambio deshecho.', 'info');
+          }
+          return;
+        }
+        if (key === 'y' || (key === 'z' && ev.shiftKey)) {
+          if (redoDraftChange()) {
+            ev.preventDefault?.();
+            await refreshReferenceData(false);
+            updateDatasetMetaUi();
+            await navigateTo(state.currentRoute, false);
+            showToast('Cambio rehecho.', 'info');
+          }
+          return;
+        }
+      }
+
+      if (!state.auth?.isAdmin && (key === 'c' || key === 'x' || key === 'a') && !isEditableElement(ev.target)) {
         ev.preventDefault?.();
       }
     },
@@ -460,6 +669,64 @@ function bindEvents() {
   btnCloseSidebar.addEventListener('click', () => setSidebarOpen(false));
   sidebarBackdrop.addEventListener('click', () => setSidebarOpen(false));
 
+  const openLoginFlow = () => {
+    setSidebarOpen(false);
+    openGitHubLoginModal({
+      onSuccess: async () => {
+        updateDatasetMetaUi();
+        await navigateTo(state.currentRoute, false);
+      },
+    });
+  };
+
+  btnGithubLogin?.addEventListener('click', openLoginFlow);
+  btnSidebarLogin?.addEventListener('click', openLoginFlow);
+  btnGithubLogout?.addEventListener('click', performLogout);
+  btnSidebarLogout?.addEventListener('click', performLogout);
+
+  btnDraftUndo?.addEventListener('click', async () => {
+    if (undoDraftChange()) {
+      await refreshReferenceData(false);
+      updateDatasetMetaUi();
+      await navigateTo(state.currentRoute, false);
+      showToast('Último cambio deshecho.', 'info');
+    }
+  });
+
+  btnDraftRedo?.addEventListener('click', async () => {
+    if (redoDraftChange()) {
+      await refreshReferenceData(false);
+      updateDatasetMetaUi();
+      await navigateTo(state.currentRoute, false);
+      showToast('Cambio rehecho.', 'info');
+    }
+  });
+
+  btnDraftDiscard?.addEventListener('click', () => {
+    openConfirmModal({
+      title: 'Descartar borrador local',
+      message: '¿Seguro que deseas descartar todos los cambios pendientes y volver al último estado publicado en GitHub?',
+      confirmLabel: 'Descartar cambios',
+      danger: true,
+      onConfirm: async () => {
+        discardDraftChanges();
+        await refreshReferenceData(false);
+        updateDatasetMetaUi();
+        await navigateTo(state.currentRoute, false);
+        showToast('Borrador descartado.', 'info');
+      },
+    });
+  });
+
+  btnDraftPublish?.addEventListener('click', () => {
+    openPublishReviewModal({
+      onPublished: async () => {
+        updateDatasetMetaUi();
+        await navigateTo(state.currentRoute, false);
+      },
+    });
+  });
+
   btnRefreshView.addEventListener('click', async () => {
     const ok = await syncDataAndRender(state.currentRoute, false, !state.previewMode);
     if (ok) {
@@ -474,6 +741,17 @@ function bindEvents() {
     await navigateTo(state.currentRoute, false);
     showToast('Volviste a los datos publicados en JSON.', 'info');
   });
+
+  subscribeDraftChanges(() => {
+    updateDatasetMetaUi();
+  });
+
+  window.addEventListener('beforeunload', (ev) => {
+    if (state.auth?.isAdmin && getDraftStatus().hasChanges) {
+      ev.preventDefault();
+      ev.returnValue = '';
+    }
+  });
 }
 
 async function bootstrap() {
@@ -483,6 +761,7 @@ async function bootstrap() {
   setupPwaFeatures();
   showAppShell();
   await syncDataAndRender(getRouteFromHash(), false, false);
+  await tryRestoreStoredSession();
 }
 
 bootstrap().catch((err) => {

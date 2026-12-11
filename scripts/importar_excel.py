@@ -107,6 +107,10 @@ PERSON_TEMPLATE_HEADERS = [
     'Latitud',
     'Longitud',
     'Link Google Maps',
+    'Telefono',
+    'Referencia acceso',
+    'Disponibilidad',
+    'Etiquetas',
 ]
 
 LOCALIDAD_TEMPLATE_HEADERS = [
@@ -116,6 +120,17 @@ LOCALIDAD_TEMPLATE_HEADERS = [
     'Latitud',
     'Longitud',
     'Activa',
+]
+
+TERRITORY_PALETTE = [
+    '#2b5742',
+    '#b98e3d',
+    '#3a6b7c',
+    '#7a4d6b',
+    '#5c7855',
+    '#9a5233',
+    '#2f5d50',
+    '#6e5a2c',
 ]
 
 SUPPORTED_DATA_EXTS = {'.xlsx', '.ods', '.csv', '.tsv', '.json', '.docx', '.odt', '.txt', '.md', '.kml', '.kmz'}
@@ -193,6 +208,18 @@ KEY_ALIASES = {
     'fecha_entrega': 'fecha_entrega',
     'fecha_archivo': 'fecha_entrega',
     'fecha_dato': 'fecha_entrega',
+    'telefono': 'telefono',
+    'whatsapp': 'telefono',
+    'celular': 'telefono',
+    'fono': 'telefono',
+    'contacto': 'telefono',
+    'referencia_acceso': 'referencia_acceso',
+    'referencia': 'referencia_acceso',
+    'indicaciones': 'referencia_acceso',
+    'disponibilidad': 'disponibilidad',
+    'horario': 'disponibilidad',
+    'etiquetas': 'etiquetas',
+    'tags': 'etiquetas',
 }
 
 
@@ -1053,6 +1080,109 @@ def read_kml_bytes_to_sheets(raw: bytes, default_name: str = 'Personas') -> list
     return [('Personas', rows)] if len(rows) > 1 else []
 
 
+def read_kml_territories(raw: bytes) -> list[dict]:
+    """Extrae polígonos de límites territoriales desde un archivo KML."""
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        return []
+
+    doc_el = next((el for el in root.iter() if _tag_name(el) == 'Document'), root)
+
+    def _find_child(parent: ET.Element, tag: str) -> ET.Element | None:
+        return next((c for c in parent if _tag_name(c) == tag), None)
+
+    def _child_text(parent: ET.Element, tag: str) -> str:
+        ch = _find_child(parent, tag)
+        return ''.join(ch.itertext()).strip() if ch is not None else ''
+
+    folders = [c for c in doc_el if _tag_name(c) == 'Folder']
+    containers: list[tuple[str, ET.Element]] = (
+        [(_child_text(f, 'name') or 'Territorios', f) for f in folders]
+        if folders
+        else [('Territorios', doc_el)]
+    )
+
+    zones: list[dict] = []
+    seen_names: dict[str, int] = {}
+
+    for folder_name, container in containers:
+        fn_norm = norm_key(folder_name)
+        is_boundary_folder = ('limite' in fn_norm or 'territorio' in fn_norm or 'congre' in fn_norm)
+        is_survey_folder = 'encuesta' in fn_norm
+        if is_survey_folder or (folders and not is_boundary_folder):
+            continue
+
+        for pm in container.iter():
+            if _tag_name(pm) != 'Placemark':
+                continue
+            pm_name = _child_text(pm, 'name').strip()
+            if not pm_name:
+                continue
+            if re.fullmatch(r'\d{1,2}[-/]\d{1,2}(?:[-/]\d{2,4})?', pm_name):
+                continue
+            has_poly = any(_tag_name(el) == 'Polygon' for el in pm.iter())
+            if not has_poly:
+                continue
+
+            coord_el = next((el for el in pm.iter() if _tag_name(el) == 'coordinates'), None)
+            if coord_el is None or not coord_el.text:
+                continue
+
+            ring: list[list[float]] = []
+            for tok in coord_el.text.strip().split():
+                parts = tok.split(',')
+                if len(parts) >= 2:
+                    p_lat = parse_float_or_none(parts[1])
+                    p_lng = parse_float_or_none(parts[0])
+                    v_lat, v_lng = valid_lat_lng(p_lat, p_lng)
+                    if v_lat is not None and v_lng is not None:
+                        ring.append([round(v_lat, 6), round(v_lng, 6)])
+
+            if len(ring) < 3:
+                continue
+
+            # Distinguir polígonos duplicados con mismo nombre (ej. "Mirasur - Osorno (S)")
+            base_norm = norm_key(pm_name)
+            seen_names[base_norm] = seen_names.get(base_norm, 0) + 1
+            display_name = pm_name if seen_names[base_norm] == 1 else f'{pm_name} ({seen_names[base_norm]})'
+
+            loc_name = ''
+            sector_name = ''
+            if '-' in pm_name:
+                left, right = [part.strip() for part in pm_name.split('-', 1)]
+                loc_name = re.sub(r'\s*\([^)]*\)\s*', '', right).strip()
+                sector_name = re.sub(r'\s*\([^)]*\)\s*', '', left).strip()
+            else:
+                loc_name = re.sub(r'\s*\([^)]*\)\s*', '', pm_name).strip()
+
+            raw_desc = _child_text(pm, 'description')
+            clean_desc = html.unescape(re.sub(r'<[^>]+>', ' ', raw_desc))
+            clean_desc = re.sub(r'\bformattedDate\s*:.*$', '', clean_desc, flags=re.IGNORECASE)
+            clean_desc = re.sub(r'^descripci[oó]n\s*:\s*', '', clean_desc.strip(), flags=re.IGNORECASE)
+            clean_desc = re.sub(r'\bBorderNorth\s*:', 'Norte:', clean_desc)
+            clean_desc = re.sub(r'\bBorderEast\s*:', 'Este:', clean_desc)
+            clean_desc = re.sub(r'\bBorderSouth\s*:', 'Sur:', clean_desc)
+            clean_desc = re.sub(r'\bBorderWest\s*:', 'Oeste:', clean_desc)
+            clean_desc = re.sub(r'\bLanguage\s*:[^T]*Type\s*:[^L]*LastUpdated\s*:\s*\S+\s*', '', clean_desc)
+            clean_desc = re.sub(r'\s+', ' ', clean_desc).strip()
+
+            zones.append(
+                {
+                    'nombre': display_name,
+                    'localidad_nombre': loc_name,
+                    'sector': sector_name,
+                    'tipo': 'limite_territorial',
+                    'color': TERRITORY_PALETTE[len(zones) % len(TERRITORY_PALETTE)],
+                    'descripcion': clean_desc or f'Límite territorial importado ({folder_name})',
+                    'activo': 1,
+                    'coordenadas': ring,
+                }
+            )
+
+    return zones
+
+
 def read_any_source_sheets(path: pathlib.Path) -> list[tuple[str, list[list[str]]]]:
     ext = path.suffix.lower()
     if ext == '.xlsx':
@@ -1318,6 +1448,47 @@ def load_json_list(path: pathlib.Path, fallback: list[dict]) -> list[dict]:
         return [dict(item) for item in fallback]
 
 
+def load_json_dict(path: pathlib.Path, fallback: dict) -> dict:
+    if not path.exists():
+        return json.loads(json.dumps(fallback))
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        return data if isinstance(data, dict) else json.loads(json.dumps(fallback))
+    except Exception:
+        return json.loads(json.dumps(fallback))
+
+
+def merge_categories(existing: dict) -> dict:
+    merged = json.loads(json.dumps(existing)) if isinstance(existing, dict) else {}
+    for group_key, defaults in SEED_CATEGORIAS.items():
+        current = merged.get(group_key)
+        if not isinstance(current, list) or not current:
+            merged[group_key] = [dict(item) for item in defaults]
+        else:
+            existing_keys = {str(item.get('clave', '')) for item in current if isinstance(item, dict)}
+            for item in defaults:
+                if item['clave'] not in existing_keys:
+                    current.append(dict(item))
+    return merged
+
+
+def parse_tags_list(val: object) -> list[str]:
+    if isinstance(val, list):
+        raw_items = [str(v).strip() for v in val]
+    else:
+        raw_items = [part.strip() for part in re.split(r'[;,|]+', str(val or ''))]
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in raw_items:
+        if not item:
+            continue
+        k = norm_key(item)
+        if k not in seen:
+            seen.add(k)
+            out.append(item)
+    return out
+
+
 def create_excel_template(excel_dir: pathlib.Path = EXCEL_DIR) -> pathlib.Path:
     excel_dir.mkdir(parents=True, exist_ok=True)
     target = excel_dir / 'plantilla_senasconecta.xlsx'
@@ -1346,9 +1517,40 @@ def sync_excel_to_json(
         else load_json_list(data_dir / 'localidades.json', SEED_LOCALIDADES)
     )
     personas = [] if replace else load_json_list(data_dir / 'personas.json', [])
+    territorios = [] if replace else load_json_list(data_dir / 'territorios.json', [])
+    existing_meta = {} if replace else load_json_dict(data_dir / 'meta.json', {})
+    categorias = (
+        json.loads(json.dumps(SEED_CATEGORIAS))
+        if replace
+        else merge_categories(load_json_dict(data_dir / 'categorias.json', SEED_CATEGORIAS))
+    )
+
+    eliminados_raw = existing_meta.get('eliminados') if isinstance(existing_meta.get('eliminados'), list) else []
+    deleted_codes: set[str] = set()
+    deleted_name_keys: set[tuple[str, str]] = set()
+    for item in eliminados_raw:
+        if isinstance(item, str) and item.strip():
+            deleted_codes.add(item.strip().upper())
+        elif isinstance(item, dict):
+            c = str(item.get('codigo_interno') or '').strip().upper()
+            if c:
+                deleted_codes.add(c)
+            n = norm_key(item.get('nombre'))
+            a = norm_key(item.get('apellido'))
+            if n:
+                deleted_name_keys.add((n, a))
+
+    eliminados_territorios_raw = (
+        existing_meta.get('eliminados_territorios')
+        if isinstance(existing_meta.get('eliminados_territorios'), list)
+        else []
+    )
+    deleted_territorio_names = {norm_key(t) for t in eliminados_territorios_raw if str(t).strip()}
 
     loc_by_norm = {norm_key(l['nombre']): l for l in localidades if l.get('nombre')}
     next_loc_id = max((int(l.get('id', 0)) for l in localidades), default=0) + 1
+    terr_by_norm = {norm_key(t['nombre']): t for t in territorios if t.get('nombre')}
+    next_terr_id = max((int(t.get('id', 0)) for t in territorios), default=0) + 1
 
     persona_by_code = {str(p['codigo_interno']).upper(): p for p in personas if p.get('codigo_interno')}
     personas_by_name_loc: dict[tuple[str, str, str], list[dict]] = {}
@@ -1368,9 +1570,12 @@ def sync_excel_to_json(
         'archivos_requieren_revision': [],
         'localidades_agregadas': 0,
         'localidades_actualizadas': 0,
+        'territorios_agregados': 0,
+        'territorios_actualizados': 0,
         'personas_agregadas': 0,
         'personas_actualizadas': 0,
         'personas_protegidas_mas_reciente': 0,
+        'personas_omitidas_eliminadas': 0,
     }
 
     def ensure_localidad(nombre_raw: str, file_date: str | None = None, rel_source: str = '') -> dict | None:
@@ -1410,6 +1615,7 @@ def sync_excel_to_json(
         and not p.name.startswith('.')
         and p.name != 'README.md'
         and '__pycache__' not in p.parts
+        and 'congregaciones' not in p.parts
     ]
 
     process_entries: list[tuple[str, float, str, pathlib.Path, str]] = []
@@ -1440,6 +1646,54 @@ def sync_excel_to_json(
         file_date, date_origin = date_meta.split('|', 1)
         stats['archivos'].append(rel_name)
         sheet_batches = read_any_source_sheets(src_path)
+
+        # Extraer polígonos territoriales de archivos KML/KMZ
+        if src_path.suffix.lower() in ('.kml', '.kmz'):
+            raw_kml = _read_kml_raw_bytes(src_path)
+            if raw_kml:
+                for zone in read_kml_territories(raw_kml):
+                    z_norm = norm_key(zone['nombre'])
+                    if z_norm in deleted_territorio_names:
+                        continue
+                    loc_ref = loc_by_norm.get(norm_key(zone.get('localidad_nombre'))) if zone.get('localidad_nombre') else None
+                    existing_z = terr_by_norm.get(z_norm)
+                    if existing_z:
+                        prev_z_date = str(existing_z.get('fecha_dato') or '')
+                        if prev_z_date and file_date < prev_z_date:
+                            continue
+                        existing_z['coordenadas'] = zone['coordenadas']
+                        if loc_ref:
+                            existing_z['localidad_id'] = loc_ref['id']
+                            existing_z['localidad_nombre'] = loc_ref['nombre']
+                        elif zone.get('localidad_nombre') and not existing_z.get('localidad_nombre'):
+                            existing_z['localidad_nombre'] = zone['localidad_nombre']
+                        if zone.get('sector') and not existing_z.get('sector'):
+                            existing_z['sector'] = zone['sector']
+                        existing_z['fecha_dato'] = file_date
+                        existing_z['archivo_fuente'] = rel_name
+                        existing_z['fecha_actualizacion'] = now
+                        stats['territorios_actualizados'] += 1
+                    else:
+                        new_z = {
+                            'id': next_terr_id,
+                            'nombre': zone['nombre'],
+                            'localidad_id': loc_ref['id'] if loc_ref else None,
+                            'localidad_nombre': loc_ref['nombre'] if loc_ref else zone.get('localidad_nombre', ''),
+                            'sector': zone.get('sector', ''),
+                            'tipo': zone.get('tipo', 'limite_territorial'),
+                            'color': zone.get('color', TERRITORY_PALETTE[0]),
+                            'descripcion': zone.get('descripcion', ''),
+                            'activo': 1,
+                            'coordenadas': zone['coordenadas'],
+                            'fecha_dato': file_date,
+                            'archivo_fuente': rel_name,
+                            'fecha_creacion': now,
+                            'fecha_actualizacion': now,
+                        }
+                        next_terr_id += 1
+                        territorios.append(new_z)
+                        terr_by_norm[z_norm] = new_z
+                        stats['territorios_agregados'] += 1
         if not sheet_batches and src_path.suffix.lower() in ('.kml', '.kmz') and _is_kml_network_link(src_path):
             stats['archivos_requieren_revision'].append(
                 {
@@ -1549,6 +1803,12 @@ def sync_excel_to_json(
 
                 raw_code = pick(row, 'codigo_interno', 'codigo', 'cod', 'id_interno').upper()
                 existing = persona_by_code.get(raw_code) if raw_code else None
+                if not existing and (
+                    (raw_code and raw_code in deleted_codes)
+                    or ((norm_key(nombre), norm_key(apellido)) in deleted_name_keys)
+                ):
+                    stats['personas_omitidas_eliminadas'] += 1
+                    continue
                 if not existing:
                     k_main = (norm_key(nombre), norm_key(apellido), norm_key(resolved_loc_name or loc_name))
                     candidates = list(personas_by_name_loc.get(k_main, []))
@@ -1617,6 +1877,10 @@ def sync_excel_to_json(
                     'observaciones': pick(row, 'observaciones', 'notas', 'comentarios'),
                     'consentimiento_registrado': consent,
                     'nota_consentimiento': pick(row, 'nota_consentimiento'),
+                    'telefono': pick(row, 'telefono', 'whatsapp', 'celular', 'fono', 'contacto'),
+                    'referencia_acceso': pick(row, 'referencia_acceso', 'referencia', 'indicaciones'),
+                    'disponibilidad': pick(row, 'disponibilidad', 'horario'),
+                    'etiquetas': parse_tags_list(pick(row, 'etiquetas', 'tags')),
                 }
 
                 if existing:
@@ -1627,7 +1891,11 @@ def sync_excel_to_json(
                         norm_key(existing.get('localidad_nombre')),
                     )
                     for k, val in incoming.items():
-                        if val is not None and val != '':
+                        if k == 'etiquetas':
+                            if val:
+                                existing_tags = parse_tags_list(existing.get('etiquetas'))
+                                existing['etiquetas'] = parse_tags_list([*existing_tags, *val])
+                        elif val is not None and val != '':
                             existing[k] = val
                     if existing.get('consentimiento_registrado') is None:
                         existing['consentimiento_registrado'] = 1
@@ -1686,6 +1954,11 @@ def sync_excel_to_json(
                         'consentimiento_registrado': 0 if consent == 0 else 1,
                         'nota_consentimiento': incoming['nota_consentimiento'],
                         'fecha_consentimiento': now if consent != 0 else None,
+                        'telefono': incoming['telefono'],
+                        'referencia_acceso': incoming['referencia_acceso'],
+                        'disponibilidad': incoming['disponibilidad'],
+                        'etiquetas': incoming['etiquetas'],
+                        'historial_visitas': [],
                         'fecha_dato': effective_date,
                         'archivo_fuente': rel_name,
                         'fecha_creacion': now,
@@ -1704,20 +1977,24 @@ def sync_excel_to_json(
     fuentes_desc = sorted(stats['fuentes'], key=lambda f: (f['fecha_entrega'], f['archivo']), reverse=True)
     meta = {
         'app': 'senasconecta',
-        'grupo': 'Grupo Señas Osorno',
+        'grupo': str(existing_meta.get('grupo') or 'Grupo Señas Osorno').strip() or 'Grupo Señas Osorno',
         'ultima_actualizacion': now,
         'fuentes_excel': [f['archivo'] for f in fuentes_desc] if fuentes_desc else stats['archivos'],
         'fuentes': fuentes_desc,
         'archivos_requieren_revision': stats['archivos_requieren_revision'],
+        'eliminados': eliminados_raw,
+        'eliminados_territorios': eliminados_territorios_raw,
         'totales': {
             'localidades': len(localidades),
             'personas': len(personas),
+            'territorios': len(territorios),
         },
     }
 
-    (data_dir / 'categorias.json').write_text(json.dumps(SEED_CATEGORIAS, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    (data_dir / 'categorias.json').write_text(json.dumps(categorias, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     (data_dir / 'localidades.json').write_text(json.dumps(localidades, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     (data_dir / 'personas.json').write_text(json.dumps(personas, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    (data_dir / 'territorios.json').write_text(json.dumps(territorios, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     (data_dir / 'meta.json').write_text(json.dumps(meta, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 
     return stats
