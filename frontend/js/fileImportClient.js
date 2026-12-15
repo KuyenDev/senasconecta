@@ -377,17 +377,17 @@ export async function parseImportFile(file) {
 }
 
 const CONG_DEFAULT_COLORS = [
-  '#2b5742',
-  '#b98e3d',
-  '#3a6b7c',
-  '#7a4d6b',
-  '#5c7855',
-  '#9a5233',
-  '#2f5d50',
-  '#b84a39',
+  '#123a69',
+  '#245a8d',
+  '#4e8d70',
+  '#2e7d9b',
+  '#1f593f',
+  '#3574a8',
+  '#3e7c63',
+  '#527799',
 ];
 
-function kmlColorToHex(rawColor, fallback = '#2b5742') {
+function kmlColorToHex(rawColor, fallback = '#245a8d') {
   const clean = String(rawColor || '').replace(/[^0-9a-f]/gi, '');
   if (clean.length === 8) {
     return `#${clean.slice(6, 8)}${clean.slice(4, 6)}${clean.slice(2, 4)}`.toLowerCase();

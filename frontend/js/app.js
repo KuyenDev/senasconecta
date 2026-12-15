@@ -58,7 +58,7 @@ function createLazyRoute(loader, exportName) {
 const ROUTES = {
   dashboard: {
     title: 'Inicio',
-    subtitle: 'Cerca en su lengua',
+    subtitle: 'Territorio · Comunicación · Predicación',
     render: createLazyRoute(() => import('./views/dashboard.js'), 'renderDashboardView'),
   },
   predicacion: {
@@ -105,6 +105,11 @@ const sidebarBackdrop = document.getElementById('sidebar-backdrop');
 const btnOpenSidebar = document.getElementById('btn-open-sidebar');
 const btnCloseSidebar = document.getElementById('btn-close-sidebar');
 const btnRefreshView = document.getElementById('btn-refresh-view');
+const btnThemeToggle = document.getElementById('btn-theme-toggle');
+const iconThemeMoon = document.getElementById('icon-theme-moon');
+const iconThemeSun = document.getElementById('icon-theme-sun');
+const themeToggleLabel = document.getElementById('theme-toggle-label');
+const THEME_STORAGE_KEY = 'senas_osorno_theme';
 
 const sidebarGroupName = document.getElementById('sidebar-group-name');
 const sidebarPanelTitle = document.getElementById('sidebar-panel-title');
@@ -327,8 +332,8 @@ function renderDataLoadError(routeName, err) {
                   margin: 0,
                   padding: '12px 14px',
                   borderRadius: '10px',
-                  background: '#f3f1ea',
-                  border: '1px solid #ded8c8',
+                  background: '#eef5fa',
+                  border: '1px solid #c8dceb',
                   overflowX: 'auto',
                   fontSize: '0.92rem',
                 },
@@ -533,7 +538,7 @@ function showIosInstallGuideModal() {
     { style: { display: 'grid', gap: '12px' } },
     el('p', {
       className: 'text-muted',
-      text: 'En iPhone o iPad puedes instalar EnSeñas como aplicación directa desde Safari para abrirla en pantalla completa y usarla sin conexión:',
+      text: 'En iPhone o iPad puedes instalar Señas Osorno como aplicación directa desde Safari para abrirla en pantalla completa y usarla sin conexión:',
     }),
     el(
       'ol',
@@ -598,7 +603,7 @@ function setupPwaFeatures() {
   window.addEventListener('appinstalled', () => {
     deferredInstallPrompt = null;
     setInstallButtonsVisible(false);
-    showToast('EnSeñas instalada en tu dispositivo.', 'success');
+    showToast('Señas Osorno instalada en tu dispositivo.', 'success');
   });
 
   async function handleInstallClick() {
@@ -869,7 +874,58 @@ function bindEvents() {
   });
 }
 
+function getPreferredTheme() {
+  try {
+    const saved = typeof window !== 'undefined' ? window.localStorage?.getItem(THEME_STORAGE_KEY) : null;
+    if (saved === 'dark' || saved === 'light') return saved;
+  } catch {
+    // Ignorar acceso restringido a localStorage
+  }
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    if (window.matchMedia('(prefers-color-scheme: dark)').matches) return 'dark';
+  }
+  return 'light';
+}
+
+function applyTheme(mode, persist = false) {
+  const isDark = mode === 'dark';
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
+    const metaTheme = document.querySelector?.('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', isDark ? '#0b1624' : '#123A69');
+    }
+  }
+  iconThemeMoon?.classList?.toggle('hidden', isDark);
+  iconThemeSun?.classList?.toggle('hidden', !isDark);
+  if (themeToggleLabel) {
+    themeToggleLabel.textContent = isDark ? 'Claro' : 'Oscuro';
+  }
+  if (btnThemeToggle) {
+    const label = isDark ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro';
+    btnThemeToggle.setAttribute('aria-pressed', isDark ? 'true' : 'false');
+    btnThemeToggle.setAttribute('aria-label', label);
+    btnThemeToggle.setAttribute('title', label);
+  }
+  if (persist) {
+    try {
+      window.localStorage?.setItem(THEME_STORAGE_KEY, isDark ? 'dark' : 'light');
+    } catch {
+      // Ignorar cuota de localStorage
+    }
+  }
+}
+
+function setupThemeToggle() {
+  applyTheme(getPreferredTheme(), false);
+  btnThemeToggle?.addEventListener('click', () => {
+    const current = document.documentElement?.dataset?.theme === 'dark' ? 'dark' : 'light';
+    applyTheme(current === 'dark' ? 'light' : 'dark', true);
+  });
+}
+
 async function bootstrap() {
+  setupThemeToggle();
   bindEvents();
   setupInteractionProtection();
   setupConnectivityListeners();

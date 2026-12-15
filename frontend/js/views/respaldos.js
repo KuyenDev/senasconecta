@@ -713,7 +713,7 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
     errorBox.classList.add('hidden');
     const file = fileInput.files?.[0];
     if (!file) {
-      errorBox.textContent = 'Selecciona primero un archivo .json exportado por EnSeñas.';
+      errorBox.textContent = 'Selecciona primero un archivo .json exportado por Señas Osorno.';
       errorBox.classList.remove('hidden');
       return;
     }

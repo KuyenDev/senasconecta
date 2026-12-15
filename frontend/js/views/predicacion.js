@@ -907,12 +907,12 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
           el(
             'div',
             { className: 'map-legend', style: { marginTop: 0 } },
-            el('span', { className: 'map-legend-item' }, el('span', { className: 'map-legend-dot', style: { background: '#28543f' } }), 'Límite territorio'),
+            el('span', { className: 'map-legend-item' }, el('span', { className: 'map-legend-dot', style: { background: '#245a8d' } }), 'Límite territorio'),
             vecManzanas
-              ? el('span', { className: 'map-legend-item' }, el('span', { className: 'map-legend-dot', style: { background: '#c2933e' } }), 'Manzana con sordos')
+              ? el('span', { className: 'map-legend-item' }, el('span', { className: 'map-legend-dot', style: { background: '#3392d2' } }), 'Manzana con sordos')
               : null,
             vecManzanas
-              ? el('span', { className: 'map-legend-item' }, el('span', { className: 'map-legend-dot', style: { background: '#2a6e44' } }), 'Manzana revisada')
+              ? el('span', { className: 'map-legend-item' }, el('span', { className: 'map-legend-dot', style: { background: '#4e8d70' } }), 'Manzana revisada')
               : null
           ),
           el('span', {
@@ -1240,9 +1240,9 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       let outerBounds = null;
       if (Array.isArray(terr.coordenadas) && terr.coordenadas.length >= 3) {
         const outer = L.polygon(terr.coordenadas, {
-          color: '#28543f',
-          fillColor: '#28543f',
-          fillOpacity: vecManzanas ? 0.06 : 0.16,
+          color: '#245a8d',
+          fillColor: '#245a8d',
+          fillOpacity: vecManzanas ? 0.06 : 0.14,
           weight: 3,
         }).addTo(territoryPolyLayer);
         outerBounds = outer.getBounds();
@@ -1255,9 +1255,9 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
         const isSel = String(activeManzanaNum) === String(m.numero);
         const hasDeaf = mzPeople.length > 0;
 
-        const strokeColor = isSel ? '#163024' : hasDeaf ? '#c2933e' : m.completada ? '#195434' : '#28543f';
-        const fillColor = m.completada ? '#2a6e44' : hasDeaf ? '#c2933e' : '#8fb39a';
-        const fillOpacity = isSel ? 0.42 : m.completada ? 0.36 : hasDeaf ? 0.28 : 0.16;
+        const strokeColor = isSel ? '#123a69' : hasDeaf ? '#245a8d' : m.completada ? '#1f593f' : '#4e8d70';
+        const fillColor = isSel ? '#245a8d' : m.completada ? '#4e8d70' : hasDeaf ? '#5ba4d6' : '#b6d8c8';
+        const fillOpacity = isSel ? 0.36 : m.completada ? 0.36 : hasDeaf ? 0.3 : 0.18;
 
         const mzPoly = L.polygon(m.coordenadas, {
           color: strokeColor,

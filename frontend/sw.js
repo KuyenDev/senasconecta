@@ -8,7 +8,7 @@
  * - Precarga por lotes (concurrencia controlada) para no saturar teléfonos modestos al instalar.
  */
 
-const CACHE_VERSION = 'v11';
+const CACHE_VERSION = 'v13';
 const APP_CACHE = `senasconecta-shell-${CACHE_VERSION}`;
 const DATA_CACHE = `senasconecta-data-${CACHE_VERSION}`;
 const MEDIA_CACHE = `senasconecta-media-${CACHE_VERSION}`;
@@ -27,8 +27,8 @@ const PRECACHE_SHELL_URLS = [
   './css/styles.css',
   './assets/favicon.svg',
   './assets/logo.svg',
-  './assets/fonts/lora-latin.woff2',
-  './assets/fonts/plus-jakarta-sans-latin.woff2',
+  './assets/logo-oficial.png',
+  './assets/fonts/source-sans-3-latin.woff2',
   './assets/icon-192.png',
   './assets/icon-512.png',
   './assets/apple-touch-icon.png',

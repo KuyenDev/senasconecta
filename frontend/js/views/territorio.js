@@ -425,7 +425,7 @@ export async function renderTerritorioView(container, { navigateTo }) {
                         el(
                           'div',
                           { style: { display: 'flex', alignItems: 'center', gap: '8px' } },
-                          el('span', { className: 'map-legend-dot', style: { background: t.color || '#2b5742' } }),
+                          el('span', { className: 'map-legend-dot', style: { background: t.color || '#245a8d' } }),
                           el('strong', { text: t.nombre })
                         ),
                         t.descripcion

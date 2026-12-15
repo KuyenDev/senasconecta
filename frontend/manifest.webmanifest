@@ -1,8 +1,8 @@
 {
   "id": "./",
-  "name": "EnSeñas — Grupo Señas Osorno",
-  "short_name": "EnSeñas",
-  "description": "Guía territorial instalable del Grupo Señas Osorno para acompañar y comunicarse en Lengua de Señas Chilena (LSCh).",
+  "name": "Señas Osorno",
+  "short_name": "Señas Osorno",
+  "description": "Territorio · Comunicación · Predicación — Guía territorial instalable en Lengua de Señas Chilena (LSCh).",
   "lang": "es-CL",
   "dir": "ltr",
   "start_url": "./index.html#dashboard",
@@ -10,8 +10,8 @@
   "display": "standalone",
   "display_override": ["standalone", "minimal-ui"],
   "orientation": "any",
-  "background_color": "#f8f5ee",
-  "theme_color": "#163024",
+  "background_color": "#f7fafc",
+  "theme_color": "#123A69",
   "categories": ["productivity", "utilities"],
   "icons": [
     {

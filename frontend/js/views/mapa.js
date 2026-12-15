@@ -45,11 +45,11 @@ function loadAdminModals() {
 }
 
 const STATUS_MARKER_STYLE = {
-  confirmado: { fill: '#2a6e44', label: 'Confirmado' },
-  pendiente_actualizacion: { fill: '#c28d2e', label: 'Pendiente / Por confirmar' },
-  por_confirmar: { fill: '#c28d2e', label: 'Pendiente / Por confirmar' },
-  requiere_visita: { fill: '#b84a39', label: 'Requiere visita' },
-  inactivo: { fill: '#6b7570', label: 'Inactivo / Trasladado' },
+  confirmado: { fill: '#4e8d70', label: 'Confirmado' },
+  pendiente_actualizacion: { fill: '#c88d26', label: 'Pendiente / Por confirmar' },
+  por_confirmar: { fill: '#c88d26', label: 'Pendiente / Por confirmar' },
+  requiere_visita: { fill: '#c24141', label: 'Requiere visita' },
+  inactivo: { fill: '#647789', label: 'Inactivo / Trasladado' },
 };
 
 async function fetchAllPersonas() {
@@ -345,10 +345,10 @@ export async function renderMapaView(container, { navigateTo }) {
   const legend = el(
     'div',
     { className: 'map-legend', style: { marginTop: 0 }, ariaLabel: 'Leyenda de colores de marcadores' },
-    el('span', { className: 'map-legend-item' }, el('span', { className: 'map-legend-dot', style: { background: '#2a6e44' } }), 'Confirmado'),
-    el('span', { className: 'map-legend-item' }, el('span', { className: 'map-legend-dot', style: { background: '#c28d2e' } }), 'Por confirmar'),
-    el('span', { className: 'map-legend-item' }, el('span', { className: 'map-legend-dot', style: { background: '#b84a39' } }), 'Visitar'),
-    el('span', { className: 'map-legend-item' }, el('span', { className: 'map-legend-dot', style: { background: '#6b7570' } }), 'Inactivo')
+    el('span', { className: 'map-legend-item' }, el('span', { className: 'map-legend-dot', style: { background: '#4e8d70' } }), 'Confirmado'),
+    el('span', { className: 'map-legend-item' }, el('span', { className: 'map-legend-dot', style: { background: '#c88d26' } }), 'Por confirmar'),
+    el('span', { className: 'map-legend-item' }, el('span', { className: 'map-legend-dot', style: { background: '#c24141' } }), 'Visitar'),
+    el('span', { className: 'map-legend-item' }, el('span', { className: 'map-legend-dot', style: { background: '#647789' } }), 'Inactivo')
   );
 
   const btnEnableMapLabel = el('span', { text: 'Activar mapa' });
@@ -524,22 +524,22 @@ export async function renderMapaView(container, { navigateTo }) {
     for (const pt of drawPoints) {
       L.circleMarker(pt, {
         radius: 6,
-        color: '#163024',
-        fillColor: '#dfc38a',
+        color: '#123a69',
+        fillColor: '#dcecf5',
         fillOpacity: 1,
         weight: 2,
       }).addTo(drawLayer);
     }
     if (drawPoints.length >= 3) {
       L.polygon(drawPoints, {
-        color: '#2b5742',
-        fillColor: '#2b5742',
-        fillOpacity: 0.2,
+        color: '#245a8d',
+        fillColor: '#245a8d',
+        fillOpacity: 0.18,
         dashArray: '6 4',
         weight: 2.5,
       }).addTo(drawLayer);
     } else if (drawPoints.length === 2) {
-      L.polyline(drawPoints, { color: '#2b5742', dashArray: '6 4', weight: 2.5 }).addTo(drawLayer);
+      L.polyline(drawPoints, { color: '#245a8d', dashArray: '6 4', weight: 2.5 }).addTo(drawLayer);
     }
   }
 
@@ -641,8 +641,8 @@ export async function renderMapaView(container, { navigateTo }) {
       if (selectedLocId && zone.localidad_id && String(zone.localidad_id) !== selectedLocId) continue;
 
       const poly = L.polygon(zone.coordenadas, {
-        color: zone.color || '#2b5742',
-        fillColor: zone.color || '#2b5742',
+        color: zone.color || '#245a8d',
+        fillColor: zone.color || '#245a8d',
         fillOpacity: focusId === zone.id ? 0.24 : 0.09,
         weight: focusId === zone.id ? 3 : 2,
       });
@@ -787,9 +787,9 @@ export async function renderMapaView(container, { navigateTo }) {
 
       const circle = L.circleMarker([lat, lng], {
         radius: 16,
-        color: '#163024',
-        fillColor: '#496343',
-        fillOpacity: peopleWithCoords.length ? 0.14 : 0.45,
+        color: '#123a69',
+        fillColor: '#245a8d',
+        fillOpacity: peopleWithCoords.length ? 0.14 : 0.42,
         weight: 1.5,
       });
 
@@ -1198,7 +1198,7 @@ export async function renderMapaView(container, { navigateTo }) {
             : el('p', { className: 'field-hint', text: 'Aún no hay sectores registrados en esta localidad.' }),
           el(
             'div',
-            { style: { marginTop: 'auto', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', paddingTop: '8px', borderTop: '1px solid #eee8d8' } },
+            { style: { marginTop: 'auto', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', paddingTop: '8px', borderTop: '1px solid rgba(18, 58, 105, 0.1)' } },
             el('span', {
               className: 'field-hint',
               text: hasCoord ? `Centro ref.: ${loc.latitud}, ${loc.longitud}` : 'Sin centro referencial',

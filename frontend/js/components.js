@@ -25,27 +25,27 @@ import {
 
 const EXPORT_FORMAT_META = {
   xlsx_simple: {
-    prefix: 'ensenas_directorio_simple',
+    prefix: 'senas_osorno_directorio',
     ext: 'xlsx',
     label: 'Excel simplificado (.xlsx)',
   },
   xlsx: {
-    prefix: 'ensenas_completo',
+    prefix: 'senas_osorno_completo',
     ext: 'xlsx',
     label: 'Excel completo (.xlsx)',
   },
   json: {
-    prefix: 'ensenas_respaldo',
+    prefix: 'senas_osorno_respaldo',
     ext: 'json',
     label: 'respaldo JSON',
   },
   csv: {
-    prefix: 'ensenas_personas',
+    prefix: 'senas_osorno_personas',
     ext: 'csv',
     label: 'planilla CSV',
   },
   kml: {
-    prefix: 'ensenas_mapa',
+    prefix: 'senas_osorno_mapa',
     ext: 'kml',
     label: 'mapa Google Earth / My Maps (.kml)',
   },

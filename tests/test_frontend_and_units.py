@@ -168,7 +168,7 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
         self.assertEqual(manifest.get('display'), 'standalone')
         self.assertEqual(manifest.get('scope'), './')
         self.assertTrue(str(manifest.get('start_url', '')).startswith('./'))
-        self.assertEqual(manifest.get('theme_color'), '#163024')
+        self.assertEqual(manifest.get('theme_color'), '#123A69')
 
         expected_png_dims = {
             './assets/icon-192.png': (192, 192),

@@ -143,7 +143,7 @@ function normalizeTerritorio(t, idx, locById) {
     localidad_nombre: String(t.localidad_nombre ?? locObj?.nombre ?? '').trim(),
     sector: String(t.sector ?? '').trim(),
     tipo: String(t.tipo ?? 'limite_territorial').trim() || 'limite_territorial',
-    color: /^#[0-9a-f]{3,8}$/i.test(String(t.color || '').trim()) ? String(t.color).trim() : '#2b5742',
+    color: /^#[0-9a-f]{3,8}$/i.test(String(t.color || '').trim()) ? String(t.color).trim() : '#245a8d',
     descripcion: String(t.descripcion ?? '').trim(),
     activo: t.activo === undefined ? 1 : Number(t.activo) ? 1 : 0,
     coordenadas: ring,
@@ -225,7 +225,7 @@ function normalizeCongTerritorio(t, idx, congId) {
     etiqueta: String(t.etiqueta ?? num).trim() || String(num),
     nombre: String(t.nombre ?? `Territorio N° ${num}`).trim() || `Territorio N° ${num}`,
     sector: String(t.sector ?? '').trim(),
-    color: /^#[0-9a-f]{3,8}$/i.test(String(t.color || '').trim()) ? String(t.color).trim() : '#2b5742',
+    color: /^#[0-9a-f]{3,8}$/i.test(String(t.color || '').trim()) ? String(t.color).trim() : '#245a8d',
     imagen_local: safeImgLocal,
     imagen_url: asSafeHttpUrl(t.imagen_url),
     centro,
@@ -261,7 +261,7 @@ function normalizeCongregacion(c, idx) {
     localidad: String(c.localidad ?? 'Osorno').trim() || 'Osorno',
     fuente_url: asSafeHttpUrl(c.fuente_url),
     mymaps_mid: String(c.mymaps_mid ?? '').trim(),
-    color: /^#[0-9a-f]{3,8}$/i.test(String(c.color || '').trim()) ? String(c.color).trim() : '#2b5742',
+    color: /^#[0-9a-f]{3,8}$/i.test(String(c.color || '').trim()) ? String(c.color).trim() : '#245a8d',
     notas: String(c.notas ?? '').trim(),
     mapas_referencia,
     territorios,
@@ -918,7 +918,7 @@ export async function getActiveDataset(forceReload = false) {
 
 export async function activatePreviewSnapshot(rawBackup, fileName = 'respaldo.json') {
   if (!rawBackup || typeof rawBackup !== 'object' || Array.isArray(rawBackup)) {
-    throw new Error('El archivo JSON debe ser un objeto válido exportado por SeñasConecta.');
+    throw new Error('El archivo JSON debe ser un objeto válido exportado por Señas Osorno.');
   }
   if (!Array.isArray(rawBackup.personas) && !Array.isArray(rawBackup.localidades)) {
     throw new Error('El archivo JSON no contiene listas de "personas" ni "localidades".');
@@ -1522,7 +1522,7 @@ export function createTerritorio(input) {
       localidad_nombre: locObj ? locObj.nombre : String(input.localidad_nombre ?? '').trim(),
       sector: String(input.sector ?? '').trim(),
       tipo: String(input.tipo ?? 'limite_territorial').trim() || 'limite_territorial',
-      color: /^#[0-9a-f]{3,8}$/i.test(String(input.color || '').trim()) ? String(input.color).trim() : '#2b5742',
+      color: /^#[0-9a-f]{3,8}$/i.test(String(input.color || '').trim()) ? String(input.color).trim() : '#245a8d',
       descripcion: String(input.descripcion ?? '').trim(),
       activo: input.activo === 0 || input.activo === false ? 0 : 1,
       coordenadas: coords.map((pt) => [asCoord(pt[0]), asCoord(pt[1])]),
@@ -1649,7 +1649,7 @@ export function createCongregacion(input) {
       localidad: String(input.localidad ?? 'Osorno').trim() || 'Osorno',
       fuente_url: asSafeHttpUrl(input.fuente_url),
       mymaps_mid: String(input.mymaps_mid ?? '').trim(),
-      color: /^#[0-9a-f]{3,8}$/i.test(String(input.color || '').trim()) ? String(input.color).trim() : '#2b5742',
+      color: /^#[0-9a-f]{3,8}$/i.test(String(input.color || '').trim()) ? String(input.color).trim() : '#245a8d',
       notas: String(input.notas ?? '').trim(),
       territorios: rawTerrs,
       fecha_creacion: now,
@@ -2395,7 +2395,7 @@ function buildKmlExport(personas, territorios, groupName = 'Grupo Señas Osorno'
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<kml xmlns="http://www.opengis.net/kml/2.2">',
     '  <Document>',
-    `    <name>${xmlEscape(`SeñasConecta — ${groupName}`)}</name>`,
+    `    <name>${xmlEscape(`Señas Osorno — ${groupName}`)}</name>`,
     '    <Folder>',
     '      <name>Personas</name>',
   ];
@@ -3109,7 +3109,7 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
       return {
         ...s,
         congregacion_nombre: cong?.nombre || '',
-        congregacion_color: cong?.color || '#28543f',
+        congregacion_color: cong?.color || '#245a8d',
         congregacion_localidad: cong?.localidad || 'Osorno',
         territorio: terr,
       };

@@ -64,14 +64,14 @@ const SUGGESTED_TAGS = [
 ];
 
 const TERRITORY_COLORS = [
-  '#2b5742',
-  '#b98e3d',
-  '#3a6b7c',
-  '#7a4d6b',
-  '#5c7855',
-  '#9a5233',
-  '#2f5d50',
-  '#b84a39',
+  '#123a69',
+  '#245a8d',
+  '#4e8d70',
+  '#2e7d9b',
+  '#1f593f',
+  '#3574a8',
+  '#3e7c63',
+  '#527799',
 ];
 
 const VISIT_TYPES = [
@@ -339,7 +339,7 @@ function buildDefaultCommitMessage(summary) {
   if (summary.categoriasChanged) parts.push('categorías');
   if (summary.metaChanged) parts.push('configuración');
   return parts.length
-    ? `Actualizar EnSeñas: ${parts.join(', ')}`
+    ? `Actualizar Señas Osorno: ${parts.join(', ')}`
     : `Actualizar datos territoriales (${todayIsoDate()})`;
 }
 
@@ -1703,7 +1703,7 @@ export function openPrintTerritorySheet({ title, subtitle = '', personas = [] })
         el('img', { src: './assets/logo.svg', alt: '', width: 32, height: 32, style: { borderRadius: '8px' }, draggable: 'false' }),
         el('div', {}, el('h3', { style: { margin: 0 }, text: title }), subtitle ? el('p', { className: 'field-hint', style: { margin: '2px 0 0' }, text: subtitle }) : null)
       ),
-      el('div', { className: 'field-hint', text: `EnSeñas · ${state.meta?.grupo || 'Grupo Señas Osorno'} · ${formatDate(todayIsoDate())} · ${sorted.length} ficha(s)` })
+      el('div', { className: 'field-hint', text: `Señas Osorno · ${formatDate(todayIsoDate())} · ${sorted.length} ficha(s)` })
     ),
     sorted.length
       ? el(

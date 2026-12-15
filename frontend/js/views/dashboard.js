@@ -535,7 +535,7 @@ export async function renderDashboardView(container, { navigateTo }) {
         'div',
         { className: 'home-brand-kicker' },
         el('span', { className: 'home-brand-dot', ariaHidden: 'true' }),
-        el('span', { text: `${state.meta?.grupo || 'Grupo Señas Osorno'} · Cerca en su lengua` })
+        el('span', { text: 'Señas Osorno · Territorio · Comunicación · Predicación' })
       ),
       el('div', { className: 'home-hero' }, searchForm, heroActions),
       nextOutingBanner,

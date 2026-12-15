@@ -64,7 +64,7 @@ const TERR_STATUS_META = {
   completado: { label: 'Completado', badge: 'badge-success' },
 };
 
-const CONG_COLORS = ['#28543f', '#c2933e', '#2f6070', '#7a4d6b', '#5f7f6a', '#9a5233', '#2a6e44', '#b84a39'];
+const CONG_COLORS = ['#123a69', '#245a8d', '#4e8d70', '#2e7d9b', '#1f593f', '#3574a8', '#3e7c63', '#527799'];
 
 function resolveCardImageSrc(terr) {
   return terr.imagen_local || terr.imagen_url || '';
@@ -155,9 +155,9 @@ function renderVectorTerritorySvg(terr) {
   if (ring.length >= 3) {
     const outer = document.createElementNS(SVG_NS, 'polygon');
     outer.setAttribute('points', ring.map((pt) => project(pt).join(',')).join(' '));
-    outer.setAttribute('fill', terr.color || '#2b5742');
+    outer.setAttribute('fill', terr.color || '#245a8d');
     outer.setAttribute('fill-opacity', '0.14');
-    outer.setAttribute('stroke', terr.color || '#2b5742');
+    outer.setAttribute('stroke', terr.color || '#245a8d');
     outer.setAttribute('stroke-width', '2');
     svg.appendChild(outer);
   }
@@ -166,9 +166,9 @@ function renderVectorTerritorySvg(terr) {
     if (!Array.isArray(m.coordenadas) || m.coordenadas.length < 3) continue;
     const poly = document.createElementNS(SVG_NS, 'polygon');
     poly.setAttribute('points', m.coordenadas.map((pt) => project(pt).join(',')).join(' '));
-    poly.setAttribute('fill', m.completada ? '#2a6e44' : '#ffffff');
-    poly.setAttribute('fill-opacity', m.completada ? '0.45' : '0.88');
-    poly.setAttribute('stroke', m.completada ? '#195434' : '#163024');
+    poly.setAttribute('fill', m.completada ? '#4e8d70' : '#dcecf5');
+    poly.setAttribute('fill-opacity', m.completada ? '0.45' : '0.68');
+    poly.setAttribute('stroke', m.completada ? '#1f593f' : '#123a69');
     poly.setAttribute('stroke-width', '1.2');
     svg.appendChild(poly);
 
@@ -180,7 +180,7 @@ function renderVectorTerritorySvg(terr) {
       lbl.setAttribute('text-anchor', 'middle');
       lbl.setAttribute('font-size', '9');
       lbl.setAttribute('font-weight', '700');
-      lbl.setAttribute('fill', '#10241b');
+      lbl.setAttribute('fill', '#19324d');
       lbl.textContent = String(m.numero);
       svg.appendChild(lbl);
     }
@@ -1044,8 +1044,8 @@ export async function renderCongregacionesView(container) {
           L.control.layers({ Calles: osm, Satélite: sat }, null, { position: 'topright' }).addTo(miniMap);
 
           const outer = L.polygon(terr.coordenadas, {
-            color: terr.color || '#2b5742',
-            fillColor: terr.color || '#2b5742',
+            color: terr.color || '#245a8d',
+            fillColor: terr.color || '#245a8d',
             fillOpacity: hasVectorManzanas(terr) ? 0.08 : 0.22,
             weight: 3,
           }).addTo(miniMap);
@@ -1053,9 +1053,9 @@ export async function renderCongregacionesView(container) {
           for (const m of manzanas) {
             if (!Array.isArray(m.coordenadas) || m.coordenadas.length < 3) continue;
             const mzPoly = L.polygon(m.coordenadas, {
-              color: m.completada ? '#1c5838' : '#163024',
-              fillColor: m.completada ? '#2e6f40' : '#b98e3d',
-              fillOpacity: m.completada ? 0.42 : 0.16,
+              color: m.completada ? '#1f593f' : '#123a69',
+              fillColor: m.completada ? '#4e8d70' : '#92c5e6',
+              fillOpacity: m.completada ? 0.42 : 0.22,
               weight: 1.8,
             }).addTo(miniMap);
             mzPoly.bindTooltip(
@@ -1225,7 +1225,7 @@ export async function renderCongregacionesView(container) {
               renderAllActiveCong();
             },
           },
-          el('span', { className: 'map-legend-dot', style: { background: c.color || '#2b5742' } }),
+          el('span', { className: 'map-legend-dot', style: { background: c.color || '#245a8d' } }),
           el('span', { text: c.nombre }),
           createBadge(String(c.resumen?.total_territorios ?? c.territorios.length), active ? 'badge-gold' : 'badge-neutral')
         )
@@ -1438,7 +1438,7 @@ export async function renderCongregacionesView(container) {
               : el('div', { className: 'cong-card-thumb-empty', text: `N° ${t.numero}` }),
           el('span', {
             className: 'cong-card-num-badge',
-            style: { borderLeftColor: t.color || '#2b5742' },
+            style: { borderLeftColor: t.color || '#245a8d' },
             text: terrBadgeText(t),
           }),
           deafCount > 0
@@ -1503,9 +1503,9 @@ export async function renderCongregacionesView(container) {
           continue;
         }
         const mzPoly = L.polygon(m.coordenadas, {
-          color: m.completada ? '#1c5838' : '#334155',
-          fillColor: m.completada ? '#2e6f40' : '#ffffff',
-          fillOpacity: m.completada ? 0.42 : 0.18,
+          color: m.completada ? '#1f593f' : '#245a8d',
+          fillColor: m.completada ? '#4e8d70' : '#dcecf5',
+          fillOpacity: m.completada ? 0.42 : 0.22,
           weight: 1.2,
           dashArray: m.completada ? null : '3 2',
         });
@@ -1539,8 +1539,8 @@ export async function renderCongregacionesView(container) {
 
       const fillOpacity = t.estado === 'completado' ? 0.36 : t.estado === 'en_progreso' ? 0.28 : 0.16;
       const poly = L.polygon(t.coordenadas, {
-        color: t.color || '#2b5742',
-        fillColor: t.color || '#2b5742',
+        color: t.color || '#245a8d',
+        fillColor: t.color || '#245a8d',
         fillOpacity,
         weight: t.personas_dentro?.length ? 2.6 : 1.8,
       });
@@ -1572,7 +1572,7 @@ export async function renderCongregacionesView(container) {
         const marker = L.circleMarker([p.latitud, p.longitud], {
           radius: 7,
           color: '#ffffff',
-          fillColor: '#163024',
+          fillColor: '#123a69',
           fillOpacity: 0.95,
           weight: 2,
         });
