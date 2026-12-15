@@ -877,12 +877,9 @@ function bindEvents() {
 function getPreferredTheme() {
   try {
     const saved = typeof window !== 'undefined' ? window.localStorage?.getItem(THEME_STORAGE_KEY) : null;
-    if (saved === 'dark' || saved === 'light') return saved;
+    if (saved === 'dark') return 'dark';
   } catch {
     // Ignorar acceso restringido a localStorage
-  }
-  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-    if (window.matchMedia('(prefers-color-scheme: dark)').matches) return 'dark';
   }
   return 'light';
 }
