@@ -1,5 +1,5 @@
 /**
- * Service Worker PWA optimizado para EnSeñas · Grupo Señas Osorno:
+ * Service Worker PWA optimizado para Señas Osorno:
  * - Estrategias diferenciadas por tipo de recurso para carga instantánea en móviles y 3G:
  *   · Cache-First: fuentes .woff2, iconos de la app y Leaflet CDN versionado (con SRI).
  *   · Stale-While-Revalidate: shell JS/CSS/SVG (apertura instantánea + actualización en segundo plano).
@@ -8,7 +8,7 @@
  * - Precarga por lotes (concurrencia controlada) para no saturar teléfonos modestos al instalar.
  */
 
-const CACHE_VERSION = 'v13';
+const CACHE_VERSION = 'v14';
 const APP_CACHE = `senasconecta-shell-${CACHE_VERSION}`;
 const DATA_CACHE = `senasconecta-data-${CACHE_VERSION}`;
 const MEDIA_CACHE = `senasconecta-media-${CACHE_VERSION}`;
