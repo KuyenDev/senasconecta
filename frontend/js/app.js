@@ -30,49 +30,55 @@ import {
   verifyGitHubAdminToken,
 } from './githubSync.js';
 import { state } from './state.js';
-import { clearNode, el, formatDateTime } from './utils.js';
+import { clearNode, el, formatDate } from './utils.js';
 import { renderCongregacionesView } from './views/congregaciones.js';
 import { renderDashboardView } from './views/dashboard.js';
 import { renderEstadisticasView } from './views/estadisticas.js';
 import { renderMapaView } from './views/mapa.js';
 import { renderPersonasView } from './views/personas.js';
+import { renderPredicacionView } from './views/predicacion.js';
 import { renderRespaldosView } from './views/respaldos.js';
 import { renderTerritorioView } from './views/territorio.js';
 
 const ROUTES = {
   dashboard: {
-    title: 'Panel principal',
-    subtitle: 'Resumen territorial, atención prioritaria y registros acumulados',
+    title: 'Inicio',
+    subtitle: 'Cerca en su lengua',
     render: renderDashboardView,
   },
+  predicacion: {
+    title: 'Predicación',
+    subtitle: 'Salidas, territorios y manzanas',
+    render: renderPredicacionView,
+  },
   personas: {
-    title: 'Registro de personas',
-    subtitle: 'Fichas individuales, ubicación, comunicación LSCh y visitas',
+    title: 'Personas',
+    subtitle: 'Fichas y comunicación LSCh',
     render: renderPersonasView,
   },
   territorio: {
-    title: 'Localidades y sectores',
-    subtitle: 'Organización territorial, sectores y límites en el mapa',
+    title: 'Territorio',
+    subtitle: 'Localidades, sectores y límites',
     render: renderTerritorioView,
   },
   mapa: {
-    title: 'Mapa territorial',
-    subtitle: 'Ubicación de personas, límites territoriales, GPS y rutas',
+    title: 'Mapa',
+    subtitle: 'Personas y rutas GPS',
     render: renderMapaView,
   },
   congregaciones: {
-    title: 'Territorios y manzanas',
-    subtitle: 'Territorios numerados y tarjetas de manzanas por congregación de español',
+    title: 'Manzanas',
+    subtitle: 'Territorios por congregación',
     render: renderCongregacionesView,
   },
   estadisticas: {
     title: 'Estadísticas',
-    subtitle: 'Distribución territorial, cobertura y necesidades de comunicación',
+    subtitle: 'Cobertura y comunicación',
     render: renderEstadisticasView,
   },
   respaldos: {
-    title: 'Exportar y datos',
-    subtitle: 'Descargas Excel/KML/CSV/JSON, importación, duplicados y GitHub',
+    title: 'Datos',
+    subtitle: 'Exportar, importar y respaldos',
     render: renderRespaldosView,
   },
 };
@@ -162,17 +168,11 @@ export function updateAuthAndDraftUi() {
       if (topbarAdminAvatar) topbarAdminAvatar.src = user.avatar_url;
       if (sidebarAdminAvatar) sidebarAdminAvatar.src = user.avatar_url;
     }
-    if (sidebarPanelTitle) sidebarPanelTitle.textContent = 'Sesión de Administrador';
-    if (sidebarPanelHint) {
-      sidebarPanelHint.textContent =
-        'Puedes crear y editar fichas, localidades, sectores y mapa. Publica tus cambios a GitHub en un clic.';
-    }
+    if (sidebarPanelTitle) sidebarPanelTitle.textContent = 'Modo Editor';
+    if (sidebarPanelHint) sidebarPanelHint.textContent = 'Cambios en borrador · GitHub';
   } else {
-    if (sidebarPanelTitle) sidebarPanelTitle.textContent = 'Base territorial estática';
-    if (sidebarPanelHint) {
-      sidebarPanelHint.textContent =
-        'Consulta abierta para el Grupo Señas Osorno. Para editar fichas, territorio o mapa inicia sesión con tu cuenta GitHub.';
-    }
+    if (sidebarPanelTitle) sidebarPanelTitle.textContent = 'Modo consulta';
+    if (sidebarPanelHint) sidebarPanelHint.textContent = 'Grupo Señas Osorno';
   }
 
   const showDraftBar = isAdmin && draft.hasChanges && !state.previewMode;
@@ -196,17 +196,26 @@ export function updateDatasetMetaUi() {
   if (dataUpdatedHint) {
     if (state.meta?.ultima_actualizacion) {
       const total = state.meta.totales?.personas ?? 0;
-      dataUpdatedHint.textContent = `Actualizado: ${formatDateTime(state.meta.ultima_actualizacion)} · ${total} persona(s)`;
+      dataUpdatedHint.textContent = `${total} fichas · ${formatDate(state.meta.ultima_actualizacion)}`;
     } else {
-      dataUpdatedHint.textContent = 'Base JSON lista';
+      dataUpdatedHint.textContent = 'Base lista';
     }
   }
 
   if (datasetPill) {
-    if (state.previewMode) datasetPill.textContent = 'Vista previa local';
-    else if (state.auth?.isAdmin && state.draft?.hasChanges) datasetPill.textContent = 'Borrador local';
-    else if (state.auth?.isAdmin) datasetPill.textContent = 'Modo Editor';
-    else datasetPill.textContent = 'Datos JSON';
+    if (state.previewMode) {
+      datasetPill.textContent = 'Vista previa';
+      datasetPill.classList.remove('hidden');
+    } else if (state.auth?.isAdmin && state.draft?.hasChanges) {
+      datasetPill.textContent = 'Borrador';
+      datasetPill.classList.remove('hidden');
+    } else if (state.auth?.isAdmin) {
+      datasetPill.textContent = 'Editor';
+      datasetPill.classList.remove('hidden');
+    } else {
+      datasetPill.textContent = 'Consulta';
+      datasetPill.classList.add('hidden');
+    }
   }
 
   if (previewStatusBanner && previewBannerText) {
@@ -462,7 +471,7 @@ function showIosInstallGuideModal() {
     { style: { display: 'grid', gap: '12px' } },
     el('p', {
       className: 'text-muted',
-      text: 'En iPhone o iPad puedes instalar SeñasConecta como aplicación directa desde Safari para abrirla en pantalla completa y usarla sin conexión:',
+      text: 'En iPhone o iPad puedes instalar EnSeñas como aplicación directa desde Safari para abrirla en pantalla completa y usarla sin conexión:',
     }),
     el(
       'ol',
@@ -527,7 +536,7 @@ function setupPwaFeatures() {
   window.addEventListener('appinstalled', () => {
     deferredInstallPrompt = null;
     setInstallButtonsVisible(false);
-    showToast('SeñasConecta instalada en tu dispositivo.', 'success');
+    showToast('EnSeñas instalada en tu dispositivo.', 'success');
   });
 
   async function handleInstallClick() {

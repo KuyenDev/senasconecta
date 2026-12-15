@@ -30,6 +30,7 @@ import {
   fetchRecentCommits,
   GITHUB_CONFIG,
 } from '../githubSync.js';
+import { icon } from '../icons.js';
 import { state } from '../state.js';
 import {
   clearNode,
@@ -67,70 +68,70 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
     el(
       'div',
       { className: 'card-header' },
-      el(
-        'div',
-        {},
-        el('h2', { className: 'card-title', text: 'Exportar datos' }),
-        el('p', {
-          className: 'card-subtitle',
-          text: 'Descarga directorios listos para compartir, planillas completas, mapa KML o respaldo JSON.',
-        })
-      )
+      el('h2', { className: 'card-title', text: 'Exportar' })
     ),
     el(
       'div',
-      { className: 'card-body', style: { display: 'grid', gap: '14px' } },
+      { className: 'card-body', style: { display: 'grid', gap: '12px' } },
       el(
         'div',
-        { style: { display: 'flex', gap: '10px', flexWrap: 'wrap' } },
+        { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-primary btn-sm',
+            onClick: () => downloadExportFile('xlsx_simple'),
+          },
+          icon('download', { size: 15 }),
+          el('span', { text: 'Excel simple' })
+        ),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-secondary btn-sm',
+            onClick: () => downloadExportFile('xlsx'),
+          },
+          icon('download', { size: 15 }),
+          el('span', { text: 'Excel completo' })
+        ),
         el('button', {
           type: 'button',
-          className: 'btn btn-primary',
-          text: 'Descargar Excel simplificado (.xlsx)',
-          onClick: () => downloadExportFile('xlsx_simple'),
-        }),
-        el('button', {
-          type: 'button',
-          className: 'btn btn-secondary',
-          text: 'Descargar Excel completo (.xlsx)',
-          onClick: () => downloadExportFile('xlsx'),
-        }),
-        el('button', {
-          type: 'button',
-          className: 'btn btn-outline',
-          text: 'Descargar CSV',
+          className: 'btn btn-outline btn-sm',
+          text: 'CSV',
           onClick: () => downloadExportFile('csv'),
         }),
         el('button', {
           type: 'button',
-          className: 'btn btn-outline',
-          text: 'Descargar mapa KML',
+          className: 'btn btn-outline btn-sm',
+          text: 'Mapa KML',
           onClick: () => downloadExportFile('kml'),
         }),
         el('button', {
           type: 'button',
-          className: 'btn btn-outline',
-          text: 'Descargar base JSON',
+          className: 'btn btn-outline btn-sm',
+          text: 'Respaldo JSON',
           onClick: () => downloadExportFile('json'),
         }),
-        el('button', {
-          type: 'button',
-          className: 'btn btn-outline',
-          text: 'Imprimir directorio',
-          onClick: async () => {
-            const all = await apiFetch('/api/personas?page=1&limit=1000&sort=localidad&order=asc');
-            openPrintTerritorySheet({
-              title: 'Directorio completo del territorio',
-              subtitle: meta.grupo || 'Grupo Señas Osorno',
-              personas: all.items || [],
-            });
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-outline btn-sm',
+            onClick: async () => {
+              const all = await apiFetch('/api/personas?page=1&limit=1000&sort=localidad&order=asc');
+              openPrintTerritorySheet({
+                title: 'Directorio completo del territorio',
+                subtitle: meta.grupo || 'Grupo Señas Osorno',
+                personas: all.items || [],
+              });
+            },
           },
-        })
-      ),
-      el('p', {
-        className: 'field-hint',
-        text: 'El Excel simplificado incluye datos básicos y enlace de Google Maps. El mapa KML exporta todos los marcadores y polígonos territoriales para abrir en Google Earth o Google My Maps.',
-      })
+          icon('printer', { size: 15 }),
+          el('span', { text: 'Imprimir' })
+        )
+      )
     )
   );
 
@@ -141,33 +142,27 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
     el(
       'div',
       { className: 'card-header' },
-      el(
-        'div',
-        {},
-        el('h2', { className: 'card-title', text: 'Estado de los datos JSON' }),
-        el('p', {
-          className: 'card-subtitle',
-          text: 'Resumen de la base territorial actual y fuentes integradas.',
-        })
-      )
+      el('h2', { className: 'card-title', text: 'Estado de la base' })
     ),
     el(
       'div',
       { className: 'card-body', style: { display: 'grid', gap: '12px' } },
       el(
         'div',
-        { className: 'detail-grid' },
-        el('div', { className: 'detail-item' }, el('span', { className: 'detail-label', text: 'Grupo' }), el('span', { className: 'detail-val', text: meta.grupo || 'Grupo Señas Osorno' })),
-        el('div', { className: 'detail-item' }, el('span', { className: 'detail-label', text: 'Última actualización' }), el('span', { className: 'detail-val', text: meta.ultima_actualizacion ? formatDateTime(meta.ultima_actualizacion) : '—' })),
-        el('div', { className: 'detail-item' }, el('span', { className: 'detail-label', text: 'Localidades' }), el('span', { className: 'detail-val', text: String(totales.localidades ?? state.localidades.length) })),
-        el('div', { className: 'detail-item' }, el('span', { className: 'detail-label', text: 'Personas registradas' }), el('span', { className: 'detail-val', text: String(totales.personas ?? 0) })),
-        el('div', { className: 'detail-item' }, el('span', { className: 'detail-label', text: 'Zonas en mapa' }), el('span', { className: 'detail-val', text: String(totales.territorios ?? state.territorios.length) }))
+        { className: 'detail-kv-grid' },
+        el('div', {}, el('span', { className: 'detail-label', text: 'Grupo' }), el('span', { className: 'detail-val', text: meta.grupo || 'Grupo Señas Osorno' })),
+        el('div', {}, el('span', { className: 'detail-label', text: 'Actualización' }), el('span', { className: 'detail-val', text: meta.ultima_actualizacion ? formatDateTime(meta.ultima_actualizacion) : '—' })),
+        el('div', {}, el('span', { className: 'detail-label', text: 'Personas' }), el('span', { className: 'detail-val', text: String(totales.personas ?? 0) })),
+        el('div', {}, el('span', { className: 'detail-label', text: 'Localidades' }), el('span', { className: 'detail-val', text: String(totales.localidades ?? state.localidades.length) })),
+        el('div', {}, el('span', { className: 'detail-label', text: 'Zonas' }), el('span', { className: 'detail-val', text: String(totales.territorios ?? state.territorios.length) }))
       ),
       el(
-        'div',
-        { style: { fontSize: '0.88rem', color: 'var(--text-secondary)' } },
-        el('strong', { text: 'Fuentes integradas: ' }),
-        el('span', {
+        'details',
+        { className: 'clean-disclosure' },
+        el('summary', {}, el('span', { text: 'Fuentes integradas' }), icon('chevronDown', { size: 15 })),
+        el('p', {
+          className: 'field-hint',
+          style: { margin: 0 },
           text:
             Array.isArray(meta.fuentes) && meta.fuentes.length
               ? meta.fuentes.map((f) => `${f.archivo} (${formatDate(f.fecha_entrega)})`).join(', ')
@@ -180,16 +175,9 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
         ? el(
             'div',
             { className: 'alert alert-warning', style: { marginBottom: 0 } },
-            `Archivos pendientes de revisión asistida: ${meta.archivos_requieren_revision.map((f) => `${f.archivo} (${formatDate(f.fecha_entrega)})`).join(', ')}.`
+            `Pendientes de revisión: ${meta.archivos_requieren_revision.map((f) => `${f.archivo} (${formatDate(f.fecha_entrega)})`).join(', ')}.`
           )
-        : null,
-      el(
-        'div',
-        { className: 'alert alert-info', style: { marginBottom: 0 } },
-        isAdmin
-          ? 'Estás conectado como @KuyenDev: cualquier edición, importación o limpieza que realices aquí queda en tu borrador y se sube en 1 solo commit al presionar "Publicar en GitHub".'
-          : 'Puedes actualizar datos iniciando sesión con la cuenta GitHub del administrador (@KuyenDev) o integrando planillas desde la carpeta datos/.'
-      )
+        : null
     )
   );
 
@@ -725,7 +713,7 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
     errorBox.classList.add('hidden');
     const file = fileInput.files?.[0];
     if (!file) {
-      errorBox.textContent = 'Selecciona primero un archivo .json exportado por SeñasConecta.';
+      errorBox.textContent = 'Selecciona primero un archivo .json exportado por EnSeñas.';
       errorBox.classList.remove('hidden');
       return;
     }

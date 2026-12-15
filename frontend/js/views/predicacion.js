@@ -1,0 +1,1611 @@
+/**
+ * Vista de Predicación (EnSeñas · Grupo Señas Osorno):
+ * - Salidas programadas en tarjetas minimalistas (próxima salida destacada + otras salidas + historial).
+ * - Vista enfocada del territorio asignado con mapa interactivo de manzanas, GPS en vivo,
+ *   tarjeta oficial ampliable y ficha visual de cada manzana con acceso autorizado a personas sordas.
+ * - Administración exclusiva para @KuyenDev: crear, editar, marcar realizada, cancelar y eliminar salidas,
+ *   seleccionando siempre congregaciones y territorios reales ya cargados.
+ */
+
+import { openConfirmModal } from '../adminModals.js';
+import { apiFetch, refreshReferenceData } from '../api.js';
+import {
+  buildCommChips,
+  closeModal,
+  createStatusChip,
+  openModal,
+  openPersonDetailModal,
+  renderEmptyState,
+  renderLoading,
+  showToast,
+} from '../components.js';
+import {
+  createSalida,
+  deleteSalida,
+  setTerritorioManzanas,
+  toggleTerritorioManzana,
+  updateSalida,
+} from '../dataStore.js';
+import { icon } from '../icons.js';
+import { loadLeafletAssets } from '../leafletLoader.js';
+import { state } from '../state.js';
+import {
+  clearNode,
+  distancePointToPolygonMeters,
+  el,
+  formatDate,
+  fullName,
+  pointInPolygon,
+} from '../utils.js';
+
+const SALIDA_STATUS_META = {
+  programada: { label: 'Programada', badgeClass: 'badge-info', iconName: 'calendar' },
+  realizada: { label: 'Realizada', badgeClass: 'badge-success', iconName: 'checkCircle' },
+  cancelada: { label: 'Cancelada', badgeClass: 'badge-neutral', iconName: 'clock' },
+};
+
+const WEEKDAYS_ES = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+const MONTHS_ES = [
+  'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
+  'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre',
+];
+
+function parseIsoParts(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || '').slice(0, 10));
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function formatOutingHeading(iso) {
+  const d = parseIsoParts(iso);
+  if (!d) return 'Predicación';
+  return `Predicación — ${WEEKDAYS_ES[d.getDay()]}`;
+}
+
+function formatOutingDateLong(iso) {
+  const d = parseIsoParts(iso);
+  if (!d) return formatDate(iso);
+  return `${d.getDate()} de ${MONTHS_ES[d.getMonth()]}`;
+}
+
+function formatOutingDayShort(iso) {
+  const d = parseIsoParts(iso);
+  if (!d) return formatDate(iso);
+  return `${WEEKDAYS_ES[d.getDay()]} ${d.getDate()} ${MONTHS_ES[d.getMonth()].slice(0, 3)}`;
+}
+
+function nextSaturdayIso() {
+  const now = new Date();
+  const day = now.getDay();
+  const delta = (6 - day + 7) % 7;
+  const target = new Date(now.getFullYear(), now.getMonth(), now.getDate() + delta);
+  const y = target.getFullYear();
+  const m = String(target.getMonth() + 1).padStart(2, '0');
+  const d = String(target.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function hasVectorManzanas(terr) {
+  return Array.isArray(terr?.manzanas) && terr.manzanas.some((m) => Array.isArray(m.coordenadas) && m.coordenadas.length >= 3);
+}
+
+function resolveCardImageSrc(terr) {
+  return terr?.imagen_local || terr?.imagen_url || '';
+}
+
+function buildMeetingMapsUrl(salida) {
+  if (salida.punto_mapa_url) return salida.punto_mapa_url;
+  if (typeof salida.punto_lat === 'number' && typeof salida.punto_lng === 'number') {
+    return `https://www.google.com/maps/search/?api=1&query=${salida.punto_lat},${salida.punto_lng}`;
+  }
+  if (salida.punto_encuentro) {
+    const q = `${salida.punto_encuentro}, ${salida.congregacion_localidad || 'Osorno'}, Chile`;
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}`;
+  }
+  return '';
+}
+
+function buildTerritoryMapsUrl(terr) {
+  if (Array.isArray(terr?.centro) && terr.centro.length >= 2) {
+    return `https://www.google.com/maps/search/?api=1&query=${terr.centro[0]},${terr.centro[1]}`;
+  }
+  return '';
+}
+
+function buildTerritoryWazeUrl(terr) {
+  if (Array.isArray(terr?.centro) && terr.centro.length >= 2) {
+    return `https://waze.com/ul?ll=${terr.centro[0]},${terr.centro[1]}&navigate=yes`;
+  }
+  return '';
+}
+
+function createOutingStatusChip(estado) {
+  const meta = SALIDA_STATUS_META[estado] || SALIDA_STATUS_META.programada;
+  return el(
+    'span',
+    { className: `status-chip ${meta.badgeClass}` },
+    icon(meta.iconName, { size: 12 }),
+    el('span', { text: meta.label })
+  );
+}
+
+function latestUpdateIso(peopleList) {
+  let latest = '';
+  for (const p of peopleList || []) {
+    const cand = String(p.fecha_actualizacion || p.fecha_ultima_visita || '').slice(0, 10);
+    if (cand && cand > latest) latest = cand;
+  }
+  return latest;
+}
+
+function createChoiceChips(options, initialValue, onChange) {
+  let current = initialValue;
+  const wrap = el('div', { className: 'choice-chips', role: 'radiogroup' });
+  const buttons = [];
+  for (const opt of options) {
+    const btn = el(
+      'button',
+      {
+        type: 'button',
+        className: `choice-chip ${opt.value === current ? 'is-active' : ''}`.trim(),
+        role: 'radio',
+        ariaChecked: String(opt.value === current),
+        onClick: () => {
+          current = opt.value;
+          for (const b of buttons) {
+            const active = b.val === current;
+            b.node.classList.toggle('is-active', active);
+            b.node.setAttribute('aria-checked', String(active));
+          }
+          if (onChange) onChange(current);
+        },
+      },
+      opt.iconName ? icon(opt.iconName, { size: 14 }) : null,
+      el('span', { text: opt.label })
+    );
+    buttons.push({ val: opt.value, node: btn });
+    wrap.appendChild(btn);
+  }
+  return { node: wrap, getValue: () => current };
+}
+
+export async function renderPredicacionView(container, { navigateTo } = {}) {
+  const isAdmin = Boolean(state.auth?.isAdmin && !state.previewMode);
+  const preset = state.predicacionPreset || null;
+  state.predicacionPreset = null;
+
+  clearNode(container);
+  container.appendChild(renderLoading('Cargando salidas de predicación…'));
+
+  let salidasData = { items: [], programadas: [], historial: [], proxima: null };
+  let congregaciones = [];
+
+  async function loadAllData() {
+    const [salRes, congRes] = await Promise.all([
+      apiFetch('/api/salidas'),
+      apiFetch('/api/congregaciones'),
+    ]);
+    salidasData = salRes;
+    congregaciones = congRes.items || [];
+  }
+
+  try {
+    await loadAllData();
+  } catch (err) {
+    clearNode(container);
+    container.appendChild(el('div', { className: 'alert alert-error', text: err.message }));
+    return;
+  }
+
+  let activeTab = 'proximas'; // 'proximas' | 'historial'
+  let activeTerritorySalidaId = preset?.salidaId || null;
+  let activeManzanaNum = null;
+  let showDeafList = false;
+
+  // Referencias del mapa de territorio (limpiadas al salir o volver)
+  let territoryMap = null;
+  let territoryPolyLayer = null;
+  let territoryMzLayer = null;
+  let territoryGpsLayer = null;
+  let territoryExpanded = false;
+  let userLocation = null;
+
+  function destroyTerritoryMap() {
+    document.removeEventListener('keydown', handleTerritoryEscape);
+    document.body?.classList?.remove('map-expanded-open');
+    territoryExpanded = false;
+    if (territoryMap) {
+      try {
+        territoryMap.remove();
+      } catch {
+        // Ignorar
+      }
+      territoryMap = null;
+      territoryPolyLayer = null;
+      territoryMzLayer = null;
+      territoryGpsLayer = null;
+    }
+  }
+
+  function isAnyModalOpen() {
+    const root = document.getElementById('modal-root');
+    return Boolean(root && !root.classList.contains('hidden'));
+  }
+
+  let territoryMapCardRef = null;
+  let territoryExpandLabelRef = null;
+  let territoryExpandBtnRef = null;
+
+  function handleTerritoryEscape(ev) {
+    if (!territoryMapCardRef?.isConnected) {
+      document.removeEventListener('keydown', handleTerritoryEscape);
+      document.body?.classList?.remove('map-expanded-open');
+      return;
+    }
+    if (ev.key === 'Escape' && territoryExpanded && !isAnyModalOpen()) {
+      ev.preventDefault?.();
+      setTerritoryMapExpanded(false);
+    }
+  }
+
+  function setTerritoryMapExpanded(next) {
+    territoryExpanded = Boolean(next);
+    territoryMapCardRef?.classList?.toggle('map-card-expanded', territoryExpanded);
+    document.body?.classList?.toggle('map-expanded-open', territoryExpanded);
+    if (territoryExpandLabelRef) {
+      territoryExpandLabelRef.textContent = territoryExpanded ? 'Contraer' : 'Ampliar';
+    }
+    if (territoryExpandBtnRef) {
+      territoryExpandBtnRef.classList.toggle('btn-primary', territoryExpanded);
+      territoryExpandBtnRef.classList.toggle('btn-outline', !territoryExpanded);
+    }
+    if (territoryExpanded) {
+      document.addEventListener('keydown', handleTerritoryEscape);
+    } else {
+      document.removeEventListener('keydown', handleTerritoryEscape);
+    }
+    if (territoryMap) {
+      setTimeout(() => territoryMap?.invalidateSize({ pan: false }), 80);
+      setTimeout(() => territoryMap?.invalidateSize({ pan: false }), 220);
+    }
+  }
+
+  async function refreshAndRender() {
+    await loadAllData();
+    renderCurrentScreen();
+  }
+
+  // ==========================================================================
+  // Modales: Imagen tarjeta completa, Detalle de Salida y Formulario Admin
+  // ==========================================================================
+
+  function openFullscreenCard(salida) {
+    const terr = salida.territorio;
+    const src = resolveCardImageSrc(terr);
+    if (!src) return;
+    openModal({
+      title: `${terr.nombre} — ${salida.congregacion_nombre}`,
+      size: 'lg',
+      body: el(
+        'div',
+        { style: { textAlign: 'center' } },
+        el('img', {
+          src,
+          alt: `Tarjeta oficial ${terr.nombre}`,
+          className: 'territory-card-full-img',
+          draggable: 'false',
+        })
+      ),
+      footer: [
+        el('button', { type: 'button', className: 'btn btn-primary btn-sm', text: 'Cerrar', onClick: closeModal }),
+      ],
+    });
+  }
+
+  function openSalidaDetailModal(salida) {
+    const terr = salida.territorio;
+    const meetingUrl = buildMeetingMapsUrl(salida);
+    const deafCount = terr?.personas_dentro?.length || 0;
+    const mzTotal = terr?.manzanas?.length || 0;
+    const mzDone = (terr?.manzanas || []).filter((m) => m.completada).length;
+
+    const body = el(
+      'div',
+      { className: 'detail-stack' },
+      el(
+        'div',
+        { className: 'detail-hero' },
+        el(
+          'div',
+          {},
+          el('div', { className: 'detail-name', text: formatOutingHeading(salida.fecha) }),
+          el(
+            'div',
+            { className: 'detail-subline' },
+            el('span', { text: `${formatOutingDateLong(salida.fecha)} · ${salida.hora}` }),
+            createOutingStatusChip(salida.estado)
+          )
+        ),
+        meetingUrl
+          ? el(
+              'a',
+              {
+                href: meetingUrl,
+                target: '_blank',
+                rel: 'noopener noreferrer',
+                className: 'btn btn-secondary btn-xs',
+              },
+              icon('navigation', { size: 13 }),
+              el('span', { text: 'Cómo llegar' })
+            )
+          : null
+      ),
+      el(
+        'div',
+        { className: 'detail-kv-grid' },
+        el('div', {}, el('span', { className: 'detail-label', text: 'Punto de encuentro' }), el('span', { className: 'detail-val', text: salida.punto_encuentro })),
+        el('div', {}, el('span', { className: 'detail-label', text: 'Territorio asignado' }), el('span', { className: 'detail-val', text: terr ? `${terr.nombre} — ${salida.congregacion_nombre}` : 'Territorio no disponible' })),
+        terr?.sector ? el('div', {}, el('span', { className: 'detail-label', text: 'Sector' }), el('span', { className: 'detail-val', text: terr.sector })) : null,
+        el('div', {}, el('span', { className: 'detail-label', text: 'Personas sordas en el sector' }), el('span', { className: 'detail-val', text: deafCount ? `${deafCount} registrada(s)` : 'Sin registros en este territorio' })),
+        mzTotal > 0 ? el('div', {}, el('span', { className: 'detail-label', text: 'Manzanas' }), el('span', { className: 'detail-val', text: `${mzDone} de ${mzTotal} revisadas` })) : null,
+        salida.encargado ? el('div', {}, el('span', { className: 'detail-label', text: 'Encargado' }), el('span', { className: 'detail-val', text: salida.encargado })) : null
+      ),
+      salida.notas
+        ? el(
+            'div',
+            { className: 'detail-note-callout' },
+            el('span', { className: 'detail-label', text: 'Notas' }),
+            el('span', { text: salida.notas })
+          )
+        : null
+    );
+
+    const footer = [];
+    if (isAdmin) {
+      footer.push(
+        el('button', {
+          type: 'button',
+          className: 'btn btn-danger btn-sm',
+          style: { marginRight: 'auto' },
+          text: 'Eliminar',
+          onClick: () =>
+            openConfirmModal({
+              title: 'Eliminar salida',
+              message: `¿Deseas eliminar la salida del ${formatOutingDayShort(salida.fecha)} (${salida.punto_encuentro})?`,
+              confirmLabel: 'Eliminar',
+              danger: true,
+              onConfirm: async () => {
+                deleteSalida(salida.id);
+                await refreshReferenceData(false);
+                if (activeTerritorySalidaId === salida.id) activeTerritorySalidaId = null;
+                showToast('Salida eliminada del borrador.', 'info');
+                await refreshAndRender();
+              },
+            }),
+        })
+      );
+      if (salida.estado === 'programada') {
+        footer.push(
+          el('button', {
+            type: 'button',
+            className: 'btn btn-outline btn-sm',
+            text: 'Cancelar salida',
+            onClick: () =>
+              openConfirmModal({
+                title: 'Cancelar salida programada',
+                message: `¿Marcar la salida del ${formatOutingDayShort(salida.fecha)} como cancelada?`,
+                confirmLabel: 'Marcar cancelada',
+                danger: true,
+                onConfirm: async () => {
+                  updateSalida(salida.id, { estado: 'cancelada' });
+                  await refreshReferenceData(false);
+                  showToast('Salida marcada como cancelada.', 'info');
+                  await refreshAndRender();
+                },
+              }),
+          }),
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn-secondary btn-sm',
+              onClick: async () => {
+                updateSalida(salida.id, { estado: 'realizada' });
+                await refreshReferenceData(false);
+                closeModal();
+                showToast('Salida marcada como realizada.', 'success');
+                await refreshAndRender();
+              },
+            },
+            icon('checkCircle', { size: 14 }),
+            el('span', { text: 'Realizada' })
+          )
+        );
+      }
+      footer.push(
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-outline btn-sm',
+            onClick: () => openSalidaFormModal(salida),
+          },
+          icon('edit', { size: 14 }),
+          el('span', { text: 'Editar' })
+        )
+      );
+    }
+
+    if (terr) {
+      footer.push(
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-primary btn-sm',
+            onClick: () => {
+              closeModal();
+              openTerritoryFocus(salida.id);
+            },
+          },
+          icon('map', { size: 14 }),
+          el('span', { text: 'Ver territorio' })
+        )
+      );
+    } else {
+      footer.push(
+        el('button', { type: 'button', className: 'btn btn-primary btn-sm', text: 'Cerrar', onClick: closeModal })
+      );
+    }
+
+    openModal({
+      title: 'Detalle de salida',
+      body,
+      footer,
+    });
+  }
+
+  function openSalidaFormModal(existing = null) {
+    if (!congregaciones.length) {
+      showToast('Primero carga al menos una congregación con territorios en Manzanas.', 'error');
+      return;
+    }
+
+    const isEdit = Boolean(existing);
+    const errorBox = el('div', { className: 'alert alert-error hidden', role: 'alert' });
+
+    const inFecha = el('input', {
+      id: 'sal-fecha',
+      type: 'date',
+      className: 'input',
+      value: existing?.fecha || nextSaturdayIso(),
+      required: true,
+    });
+
+    const inHora = el('input', {
+      id: 'sal-hora',
+      type: 'time',
+      className: 'input',
+      value: existing?.hora || '09:30',
+      required: true,
+    });
+
+    const inPunto = el('input', {
+      id: 'sal-punto',
+      type: 'text',
+      className: 'input',
+      value: existing?.punto_encuentro || '',
+      placeholder: 'Ej. Cementerio de Osorno, Plaza de Armas…',
+      required: true,
+    });
+
+    const selCong = el(
+      'select',
+      { id: 'sal-cong', className: 'select' },
+      congregaciones.map((c) => el('option', { value: c.id, text: `${c.nombre} (${c.territorios.length} terr.)` }))
+    );
+    selCong.value = existing?.congregacion_id && congregaciones.some((c) => c.id === existing.congregacion_id)
+      ? existing.congregacion_id
+      : congregaciones[0].id;
+
+    const selTerr = el('select', { id: 'sal-terr', className: 'select' });
+    const terrPreview = el('div', { className: 'outing-terr-preview' });
+
+    function populateTerritories(preferredTerrId = '') {
+      clearNode(selTerr);
+      const cong = congregaciones.find((c) => c.id === selCong.value) || congregaciones[0];
+      const terrs = cong?.territorios || [];
+      for (const t of terrs) {
+        const mzCount = (t.manzanas || []).length;
+        const deafCount = (t.personas_dentro || []).length;
+        const parts = [t.nombre];
+        if (t.sector) parts.push(t.sector);
+        if (mzCount) parts.push(`${mzCount} mz`);
+        if (deafCount) parts.push(`${deafCount} sordo${deafCount > 1 ? 's' : ''}`);
+        selTerr.appendChild(el('option', { value: t.id, text: parts.join(' · ') }));
+      }
+      if (preferredTerrId && terrs.some((t) => t.id === preferredTerrId)) {
+        selTerr.value = preferredTerrId;
+      } else if (terrs.length) {
+        selTerr.value = terrs[0].id;
+      }
+      updateTerrPreview();
+    }
+
+    function updateTerrPreview() {
+      clearNode(terrPreview);
+      const cong = congregaciones.find((c) => c.id === selCong.value);
+      const terr = cong?.territorios?.find((t) => t.id === selTerr.value);
+      if (!terr) return;
+      const mzTotal = (terr.manzanas || []).length;
+      const deafCount = (terr.personas_dentro || []).length;
+      terrPreview.appendChild(
+        el(
+          'div',
+          { className: 'outing-preview-chips' },
+          el(
+            'span',
+            { className: `comm-chip ${deafCount ? 'is-lsch' : 'is-muted'}` },
+            icon('lsch', { size: 13 }),
+            el('span', { text: deafCount ? `${deafCount} persona(s) sorda(s) registradas` : 'Sin personas sordas registradas' })
+          ),
+          el(
+            'span',
+            { className: 'comm-chip' },
+            icon('grid', { size: 13 }),
+            el('span', { text: mzTotal ? `${mzTotal} manzana(s) cargadas` : resolveCardImageSrc(terr) ? 'Tarjeta oficial de manzanas' : 'Límite geográfico en mapa' })
+          )
+        )
+      );
+    }
+
+    selCong.addEventListener('change', () => populateTerritories(''));
+    selTerr.addEventListener('change', updateTerrPreview);
+    populateTerritories(existing?.territorio_id || '');
+
+    const estadoChips = createChoiceChips(
+      [
+        { value: 'programada', label: 'Programada', iconName: 'calendar' },
+        { value: 'realizada', label: 'Realizada', iconName: 'checkCircle' },
+        { value: 'cancelada', label: 'Cancelada', iconName: 'clock' },
+      ],
+      existing?.estado || 'programada'
+    );
+
+    const inPuntoUrl = el('input', {
+      id: 'sal-punto-url',
+      type: 'url',
+      className: 'input',
+      value: existing?.punto_mapa_url || '',
+      placeholder: 'Link opcional de Google Maps del punto de encuentro',
+    });
+    const inEncargado = el('input', {
+      id: 'sal-encargado',
+      type: 'text',
+      className: 'input',
+      value: existing?.encargado || '',
+      placeholder: 'Ej. Nombre de quien dirige la salida',
+    });
+    const inNotas = el('textarea', {
+      id: 'sal-notas',
+      className: 'textarea',
+      rows: 2,
+      value: existing?.notas || '',
+      placeholder: 'Indicaciones breves opcionales…',
+    });
+
+    const btnSave = el('button', {
+      type: 'button',
+      className: 'btn btn-primary',
+      text: isEdit ? 'Guardar cambios' : 'Programar salida',
+      onClick: async () => {
+        errorBox.classList.add('hidden');
+        try {
+          const payload = {
+            fecha: inFecha.value,
+            hora: inHora.value,
+            punto_encuentro: inPunto.value.trim(),
+            punto_mapa_url: inPuntoUrl.value.trim(),
+            congregacion_id: selCong.value,
+            territorio_id: selTerr.value,
+            estado: estadoChips.getValue(),
+            encargado: inEncargado.value.trim(),
+            notas: inNotas.value.trim(),
+          };
+          if (isEdit) {
+            updateSalida(existing.id, payload);
+            showToast('Salida actualizada en el borrador.', 'success');
+          } else {
+            createSalida(payload);
+            showToast('Salida programada en el borrador.', 'success');
+          }
+          await refreshReferenceData(false);
+          closeModal();
+          await refreshAndRender();
+        } catch (err) {
+          errorBox.textContent = err.message || 'Revisa los datos de la salida.';
+          errorBox.classList.remove('hidden');
+        }
+      },
+    });
+
+    const hasOptional = Boolean(existing?.punto_mapa_url || existing?.encargado || existing?.notas);
+
+    openModal({
+      title: isEdit ? 'Editar salida de predicación' : 'Programar salida de predicación',
+      body: el(
+        'div',
+        { className: 'admin-form-stack' },
+        errorBox,
+        el(
+          'div',
+          { className: 'form-section' },
+          el('h3', { className: 'form-section-title', style: { display: 'flex', alignItems: 'center', gap: '7px' } }, icon('calendar', { size: 15 }), el('span', { text: 'Cuándo y dónde' })),
+          el(
+            'div',
+            { className: 'form-grid-2' },
+            el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-fecha', text: 'Fecha *' }), inFecha),
+            el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-hora', text: 'Hora *' }), inHora)
+          ),
+          el('div', { className: 'field', style: { marginTop: '10px' } }, el('label', { className: 'field-label', for: 'sal-punto', text: 'Punto de encuentro *' }), inPunto)
+        ),
+        el(
+          'div',
+          { className: 'form-section' },
+          el('h3', { className: 'form-section-title', style: { display: 'flex', alignItems: 'center', gap: '7px' } }, icon('map', { size: 15 }), el('span', { text: 'Territorio asignado' })),
+          el(
+            'div',
+            { className: 'form-grid-2' },
+            el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-cong', text: 'Congregación *' }), selCong),
+            el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-terr', text: 'Territorio *' }), selTerr)
+          ),
+          terrPreview
+        ),
+        isEdit
+          ? el(
+              'div',
+              { className: 'form-section' },
+              el('span', { className: 'field-label', text: 'Estado de la salida' }),
+              estadoChips.node
+            )
+          : null,
+        el(
+          'details',
+          { className: 'clean-disclosure', open: hasOptional },
+          el('summary', {}, el('span', { text: 'Detalles opcionales (enlace Maps, encargado, notas)' }), icon('chevronDown', { size: 15 })),
+          el(
+            'div',
+            { style: { display: 'grid', gap: '10px' } },
+            el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-punto-url', text: 'Google Maps del punto de encuentro' }), inPuntoUrl),
+            el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-encargado', text: 'Encargado / grupo' }), inEncargado),
+            el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-notas', text: 'Notas' }), inNotas)
+          )
+        )
+      ),
+      footer: [
+        el('button', { type: 'button', className: 'btn btn-outline', text: 'Cancelar', onClick: closeModal }),
+        btnSave,
+      ],
+    });
+  }
+
+  // ==========================================================================
+  // Pantalla B — Vista Enfocada del Territorio y Manzanas de una Salida
+  // ==========================================================================
+
+  function openTerritoryFocus(salidaId) {
+    activeTerritorySalidaId = salidaId;
+    activeManzanaNum = null;
+    showDeafList = false;
+    renderCurrentScreen();
+  }
+
+  function renderTerritoryFocusScreen(salida) {
+    destroyTerritoryMap();
+    clearNode(container);
+
+    const terr = salida.territorio;
+    if (!terr) {
+      container.appendChild(
+        el(
+          'section',
+          { className: 'card' },
+          renderEmptyState(
+            'Territorio no encontrado',
+            'El territorio asociado a esta salida ya no existe en los datos actuales.',
+            el('button', {
+              type: 'button',
+              className: 'btn btn-primary btn-sm',
+              text: 'Volver a salidas',
+              onClick: () => {
+                activeTerritorySalidaId = null;
+                renderCurrentScreen();
+              },
+            })
+          )
+        )
+      );
+      return;
+    }
+
+    const manzanas = terr.manzanas || [];
+    const vecManzanas = hasVectorManzanas(terr);
+    const deafInside = terr.personas_dentro || [];
+    const imgSrc = resolveCardImageSrc(terr);
+    const mapsUrl = buildTerritoryMapsUrl(terr);
+    const wazeUrl = buildTerritoryWazeUrl(terr);
+    const meetingUrl = buildMeetingMapsUrl(salida);
+
+    // Agrupar personas sordas por manzana (cuando hay polígonos vectoriales)
+    const peopleByMz = new Map();
+    for (const p of deafInside) {
+      const key = String(p.manzana_numero || '');
+      if (!peopleByMz.has(key)) peopleByMz.set(key, []);
+      peopleByMz.get(key).push(p);
+    }
+
+    // 1. Cabecera limpia de contexto de salida + territorio
+    const headerBar = el(
+      'div',
+      { className: 'outing-focus-header' },
+      el(
+        'div',
+        { className: 'outing-focus-top' },
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-outline btn-sm',
+            onClick: () => {
+              destroyTerritoryMap();
+              activeTerritorySalidaId = null;
+              renderCurrentScreen();
+            },
+          },
+          el('span', { text: '← Salidas' })
+        ),
+        el(
+          'div',
+          { className: 'row-actions' },
+          mapsUrl
+            ? el(
+                'a',
+                { href: mapsUrl, target: '_blank', rel: 'noopener noreferrer', className: 'btn btn-secondary btn-xs' },
+                icon('navigation', { size: 13 }),
+                el('span', { text: 'Maps' })
+              )
+            : null,
+          wazeUrl
+            ? el(
+                'a',
+                { href: wazeUrl, target: '_blank', rel: 'noopener noreferrer', className: 'btn btn-outline btn-xs' },
+                icon('compass', { size: 13 }),
+                el('span', { text: 'Waze' })
+              )
+            : null,
+          el('button', {
+            type: 'button',
+            className: 'btn btn-outline btn-xs',
+            text: 'Detalles',
+            onClick: () => openSalidaDetailModal(salida),
+          })
+        )
+      ),
+      el(
+        'div',
+        { className: 'outing-focus-title-row' },
+        el(
+          'div',
+          {},
+          el('h2', { className: 'outing-focus-title', text: `${terr.nombre} — ${salida.congregacion_nombre}` }),
+          el(
+            'div',
+            { className: 'outing-focus-meta' },
+            el('span', { className: 'outing-meta-item' }, icon('calendar', { size: 13 }), el('span', { text: `${formatOutingDayShort(salida.fecha)} · ${salida.hora}` })),
+            el(
+              meetingUrl ? 'a' : 'span',
+              meetingUrl
+                ? { href: meetingUrl, target: '_blank', rel: 'noopener noreferrer', className: 'outing-meta-item outing-meta-link' }
+                : { className: 'outing-meta-item' },
+              icon('pin', { size: 13 }),
+              el('span', { text: salida.punto_encuentro })
+            )
+          )
+        ),
+        createOutingStatusChip(salida.estado)
+      )
+    );
+
+    // 2. Mapa interactivo protagonista del territorio y sus manzanas
+    const mapHost = el('div', { id: 'predicacion-map-host', className: 'map-canvas-box' });
+    const gpsNotice = el('div', { className: 'alert alert-info hidden', style: { margin: '10px 14px' } });
+
+    const btnMyGpsLabel = el('span', { text: 'Mi GPS' });
+    const btnMyGps = el(
+      'button',
+      { type: 'button', className: 'btn btn-outline btn-sm', title: 'Ver tu ubicación GPS dentro del territorio' },
+      icon('compass', { size: 15 }),
+      btnMyGpsLabel
+    );
+
+    const btnExpandLabel = el('span', { text: 'Ampliar' });
+    const btnExpand = el(
+      'button',
+      { type: 'button', className: 'btn btn-outline btn-sm', title: 'Ampliar mapa' },
+      icon('expand', { size: 15 }),
+      btnExpandLabel
+    );
+    territoryExpandLabelRef = btnExpandLabel;
+    territoryExpandBtnRef = btnExpand;
+
+    const btnShowCard = imgSrc
+      ? el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-secondary btn-sm',
+            onClick: () => openFullscreenCard(salida),
+          },
+          icon('grid', { size: 15 }),
+          el('span', { text: 'Tarjeta' })
+        )
+      : null;
+
+    const mapCard = el(
+      'section',
+      { className: 'map-protagonist-card' },
+      el(
+        'div',
+        { className: 'card-header' },
+        el(
+          'div',
+          {},
+          el('h3', { className: 'card-title', text: vecManzanas ? `Mapa de manzanas (${manzanas.length})` : 'Mapa del territorio' }),
+          el('p', {
+            className: 'card-subtitle',
+            text: vecManzanas
+              ? 'Toca cualquier manzana para ver su ficha y personas sordas registradas'
+              : terr.sector || 'Activa tu GPS para ubicarte en terreno',
+          })
+        ),
+        el('div', { className: 'map-header-actions' }, btnMyGps, btnShowCard, btnExpand)
+      ),
+      el(
+        'div',
+        { className: 'card-body', style: { padding: 0 } },
+        gpsNotice,
+        mapHost,
+        el(
+          'div',
+          { className: 'map-footer-bar' },
+          el(
+            'div',
+            { className: 'map-legend', style: { marginTop: 0 } },
+            el('span', { className: 'map-legend-item' }, el('span', { className: 'map-legend-dot', style: { background: '#28543f' } }), 'Límite territorio'),
+            vecManzanas
+              ? el('span', { className: 'map-legend-item' }, el('span', { className: 'map-legend-dot', style: { background: '#c2933e' } }), 'Manzana con sordos')
+              : null,
+            vecManzanas
+              ? el('span', { className: 'map-legend-item' }, el('span', { className: 'map-legend-dot', style: { background: '#2a6e44' } }), 'Manzana revisada')
+              : null
+          ),
+          el('span', {
+            className: 'field-hint',
+            style: { margin: 0 },
+            text: deafInside.length ? `${deafInside.length} persona(s) sorda(s) en este territorio` : 'Sin registros sordos en este territorio',
+          })
+        )
+      )
+    );
+    territoryMapCardRef = mapCard;
+
+    // 3. Ficha visual de Manzana seleccionada (o resumen interactivo del territorio)
+    const manzanaSheetHost = el('div', {});
+    const manzanaGridHost = el('div', { className: 'pred-manzana-grid' });
+
+    function selectManzana(mzNum, focusOnMap = false) {
+      activeManzanaNum = mzNum;
+      renderManzanaChips();
+      renderManzanaSheet();
+      drawTerritoryOverlays(focusOnMap);
+    }
+
+    function renderManzanaChips() {
+      clearNode(manzanaGridHost);
+      for (const m of manzanas) {
+        const mzPeople = peopleByMz.get(String(m.numero)) || [];
+        const isSelected = String(activeManzanaNum) === String(m.numero);
+        manzanaGridHost.appendChild(
+          el(
+            'button',
+            {
+              type: 'button',
+              className: `pred-mz-pill ${isSelected ? 'is-selected' : ''} ${m.completada ? 'is-done' : ''} ${mzPeople.length ? 'has-deaf' : ''}`.trim(),
+              onClick: () => selectManzana(m.numero, true),
+            },
+            el('span', { className: 'pred-mz-num', text: `Mz ${m.numero}` }),
+            mzPeople.length
+              ? el('span', { className: 'pred-mz-deaf-badge', title: `${mzPeople.length} persona(s) sorda(s)` }, icon('lsch', { size: 11 }), el('span', { text: String(mzPeople.length) }))
+              : null,
+            m.completada ? icon('check', { size: 13 }) : null
+          )
+        );
+      }
+    }
+
+    function renderPersonAccessRow(p) {
+      const commChips = buildCommChips(p, state.categorias, { compact: true, hideEmpty: true });
+      return el(
+        'li',
+        { className: 'activity-item' },
+        el(
+          'div',
+          { style: { minWidth: 0 } },
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'activity-title',
+              style: { background: 'none', border: 0, padding: 0, cursor: 'pointer', textAlign: 'left' },
+              onClick: () => openPersonDetailModal(p.id, refreshAndRender),
+            },
+            fullName(p)
+          ),
+          el('div', {
+            className: 'activity-meta',
+            text: [p.direccion, p.fecha_ultima_visita ? `Visita ${formatDate(p.fecha_ultima_visita)}` : ''].filter(Boolean).join(' · ') || 'Ver ficha para más datos',
+          }),
+          commChips.length ? el('div', { className: 'person-comm-chips', style: { marginTop: '4px' } }, commChips) : null
+        ),
+        el(
+          'div',
+          { className: 'row-actions' },
+          createStatusChip(p.estado, state.categorias, { compact: true }),
+          el('button', {
+            type: 'button',
+            className: 'btn btn-outline btn-xs',
+            text: 'Ver ficha',
+            onClick: () => openPersonDetailModal(p.id, refreshAndRender),
+          })
+        )
+      );
+    }
+
+    function renderManzanaSheet() {
+      clearNode(manzanaSheetHost);
+
+      if (activeManzanaNum !== null) {
+        const mz = manzanas.find((m) => String(m.numero) === String(activeManzanaNum));
+        if (mz) {
+          const mzPeople = vecManzanas ? (peopleByMz.get(String(mz.numero)) || []) : [];
+          const updatedDate = latestUpdateIso(mzPeople) || mz.fecha || '';
+          manzanaSheetHost.appendChild(
+            el(
+              'section',
+              { className: 'manzana-detail-sheet' },
+              el(
+                'div',
+                { className: 'manzana-sheet-head' },
+                el(
+                  'div',
+                  {},
+                  el('h3', { className: 'manzana-sheet-title', text: `Manzana ${mz.numero}` }),
+                  el('p', { className: 'activity-meta', text: `${terr.nombre} — ${salida.congregacion_nombre}` })
+                ),
+                el(
+                  'div',
+                  { className: 'row-actions' },
+                  isAdmin
+                    ? el(
+                        'button',
+                        {
+                          type: 'button',
+                          className: `btn btn-xs ${mz.completada ? 'btn-outline' : 'btn-secondary'}`,
+                          onClick: async () => {
+                            toggleTerritorioManzana(salida.congregacion_id, terr.id, mz.numero);
+                            await refreshReferenceData(false);
+                            showToast(`Manzana ${mz.numero} ${mz.completada ? 'desmarcada' : 'marcada como revisada'}.`, 'success');
+                            await refreshAndRender();
+                          },
+                        },
+                        icon('check', { size: 13 }),
+                        el('span', { text: mz.completada ? 'Revisada' : 'Marcar revisada' })
+                      )
+                    : null,
+                  el('button', {
+                    type: 'button',
+                    className: 'btn btn-ghost btn-xs',
+                    text: '✕',
+                    ariaLabel: 'Cerrar ficha de manzana',
+                    onClick: () => {
+                      activeManzanaNum = null;
+                      renderManzanaChips();
+                      renderManzanaSheet();
+                      drawTerritoryOverlays(false);
+                    },
+                  })
+                )
+              ),
+              el(
+                'div',
+                { className: 'manzana-sheet-pills' },
+                el(
+                  'span',
+                  { className: `comm-chip ${mzPeople.length ? 'is-lsch' : 'is-muted'}` },
+                  icon('lsch', { size: 14 }),
+                  el('span', {
+                    text: vecManzanas
+                      ? `Personas sordas registradas: ${mzPeople.length}`
+                      : deafInside.length
+                        ? `${deafInside.length} en el territorio (ver abajo)`
+                        : 'Sin personas sordas registradas',
+                  })
+                ),
+                el(
+                  'span',
+                  { className: `status-chip ${mz.completada ? 'badge-success' : 'badge-warning'}` },
+                  icon(mz.completada ? 'checkCircle' : 'clock', { size: 12 }),
+                  el('span', { text: mz.completada ? `Revisada ${mz.fecha ? formatDate(mz.fecha) : ''}`.trim() : 'Pendiente' })
+                ),
+                updatedDate
+                  ? el('span', { className: 'comm-chip is-muted' }, icon('calendar', { size: 13 }), el('span', { text: `Act. ${formatDate(updatedDate)}` }))
+                  : null
+              ),
+              mzPeople.length
+                ? el('ul', { className: 'activity-list', style: { marginTop: '12px' } }, mzPeople.map(renderPersonAccessRow))
+                : null
+            )
+          );
+          return;
+        }
+      }
+
+      // Si no hay manzana individual seleccionada, mostrar resumen sobrio de presencia sorda del territorio
+      const updatedAll = latestUpdateIso(deafInside);
+      const deafWrap = el(
+        'section',
+        { className: 'manzana-detail-sheet' },
+        el(
+          'div',
+          { className: 'manzana-sheet-head' },
+          el(
+            'div',
+            { className: 'manzana-sheet-pills' },
+            el(
+              'span',
+              { className: `comm-chip ${deafInside.length ? 'is-lsch' : 'is-muted'}` },
+              icon('lsch', { size: 14 }),
+              el('span', { text: `Personas sordas registradas en este territorio: ${deafInside.length}` })
+            ),
+            updatedAll
+              ? el('span', { className: 'comm-chip is-muted' }, icon('calendar', { size: 13 }), el('span', { text: `Act. ${formatDate(updatedAll)}` }))
+              : null
+          ),
+          deafInside.length
+            ? el('button', {
+                type: 'button',
+                className: 'btn btn-secondary btn-xs',
+                text: showDeafList ? 'Ocultar registros' : `Consultar (${deafInside.length})`,
+                onClick: () => {
+                  showDeafList = !showDeafList;
+                  renderManzanaSheet();
+                },
+              })
+            : null
+        ),
+        showDeafList && deafInside.length
+          ? el('ul', { className: 'activity-list', style: { marginTop: '12px' } }, deafInside.map(renderPersonAccessRow))
+          : null
+      );
+      manzanaSheetHost.appendChild(deafWrap);
+    }
+
+    renderManzanaChips();
+    renderManzanaSheet();
+
+    // Panel de manzanas + tarjeta oficial (si aplica)
+    const inMzSpec = el('input', {
+      type: 'text',
+      className: 'input input-sm',
+      value: manzanas.length ? manzanas.map((m) => m.numero).join(', ') : '',
+      placeholder: 'Cantidad (ej. 6) o números (1, 2, 3…)',
+      ariaLabel: 'Definir manzanas del territorio',
+    });
+
+    const manzanasPanel = el(
+      'section',
+      { className: 'card' },
+      el(
+        'div',
+        { className: 'card-header' },
+        el(
+          'div',
+          {},
+          el('h3', { className: 'card-title', text: manzanas.length ? `Manzanas (${manzanas.filter((m) => m.completada).length}/${manzanas.length})` : 'Manzanas del territorio' }),
+          el('p', {
+            className: 'card-subtitle',
+            text: manzanas.length
+              ? 'Toca una manzana para consultar su información'
+              : imgSrc
+                ? 'Consulta la tarjeta oficial de manzanas abajo'
+                : 'Aún no hay manzanas numeradas definidas para este territorio',
+          })
+        ),
+        imgSrc
+          ? el('button', {
+              type: 'button',
+              className: 'btn btn-outline btn-xs',
+              text: 'Ampliar tarjeta',
+              onClick: () => openFullscreenCard(salida),
+            })
+          : null
+      ),
+      el(
+        'div',
+        { className: 'card-body', style: { display: 'grid', gap: '14px' } },
+        manzanas.length ? manzanaGridHost : null,
+        manzanaSheetHost,
+        imgSrc
+          ? el(
+              'div',
+              { className: 'territory-card-viewer' },
+              el('img', {
+                src: imgSrc,
+                alt: `Tarjeta de manzanas ${terr.nombre}`,
+                className: 'territory-card-img',
+                draggable: 'false',
+                onClick: () => openFullscreenCard(salida),
+              })
+            )
+          : null,
+        isAdmin && !vecManzanas
+          ? el(
+              'details',
+              { className: 'clean-disclosure' },
+              el('summary', {}, el('span', { text: 'Definir manzanas numeradas (Editor)' }), icon('chevronDown', { size: 15 })),
+              el(
+                'div',
+                { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
+                inMzSpec,
+                el('button', {
+                  type: 'button',
+                  className: 'btn btn-secondary btn-xs',
+                  text: 'Guardar manzanas',
+                  onClick: async () => {
+                    setTerritorioManzanas(salida.congregacion_id, terr.id, inMzSpec.value);
+                    await refreshReferenceData(false);
+                    showToast('Manzanas guardadas en el borrador.', 'success');
+                    await refreshAndRender();
+                  },
+                })
+              )
+            )
+          : null
+      )
+    );
+
+    container.appendChild(el('div', { className: 'predicacion-stack' }, headerBar, mapCard, manzanasPanel));
+
+    // Inicializar mapa interactivo Leaflet del territorio asignado
+    function drawTerritoryOverlays(focusSelectedMz = false) {
+      if (!territoryMap || !territoryPolyLayer || !territoryMzLayer || !window.L) return;
+      const L = window.L;
+      territoryPolyLayer.clearLayers();
+      territoryMzLayer.clearLayers();
+
+      let outerBounds = null;
+      if (Array.isArray(terr.coordenadas) && terr.coordenadas.length >= 3) {
+        const outer = L.polygon(terr.coordenadas, {
+          color: '#28543f',
+          fillColor: '#28543f',
+          fillOpacity: vecManzanas ? 0.06 : 0.16,
+          weight: 3,
+        }).addTo(territoryPolyLayer);
+        outerBounds = outer.getBounds();
+      }
+
+      let selectedBounds = null;
+      for (const m of manzanas) {
+        if (!Array.isArray(m.coordenadas) || m.coordenadas.length < 3) continue;
+        const mzPeople = peopleByMz.get(String(m.numero)) || [];
+        const isSel = String(activeManzanaNum) === String(m.numero);
+        const hasDeaf = mzPeople.length > 0;
+
+        const strokeColor = isSel ? '#163024' : hasDeaf ? '#c2933e' : m.completada ? '#195434' : '#28543f';
+        const fillColor = m.completada ? '#2a6e44' : hasDeaf ? '#c2933e' : '#8fb39a';
+        const fillOpacity = isSel ? 0.42 : m.completada ? 0.36 : hasDeaf ? 0.28 : 0.16;
+
+        const mzPoly = L.polygon(m.coordenadas, {
+          color: strokeColor,
+          fillColor,
+          fillOpacity,
+          weight: isSel ? 3.2 : hasDeaf ? 2.4 : 1.6,
+        }).addTo(territoryMzLayer);
+
+        const tipText = `Manzana ${m.numero}${hasDeaf ? ` · ${mzPeople.length} sordo${mzPeople.length > 1 ? 's' : ''}` : ''}${m.completada ? ' · Revisada ✓' : ''}`;
+        mzPoly.bindTooltip(tipText, { sticky: true });
+        mzPoly.on('click', () => selectManzana(m.numero, false));
+
+        if (isSel) selectedBounds = mzPoly.getBounds();
+
+        if (Array.isArray(m.centro) && m.centro.length >= 2) {
+          const badgeIcon = L.divIcon({
+            className: `mz-map-label ${m.completada ? 'is-done' : ''} ${hasDeaf ? 'has-deaf' : ''} ${isSel ? 'is-selected' : ''}`.trim(),
+            html: el('span', { text: hasDeaf ? `M${m.numero}·${mzPeople.length}` : `M${m.numero}` }),
+            iconSize: [hasDeaf ? 42 : 28, 20],
+            iconAnchor: [hasDeaf ? 21 : 14, 10],
+          });
+          L.marker(m.centro, { icon: badgeIcon, interactive: true })
+            .on('click', () => selectManzana(m.numero, false))
+            .addTo(territoryMzLayer);
+        }
+      }
+
+      if (focusSelectedMz && selectedBounds?.isValid()) {
+        territoryMap.fitBounds(selectedBounds, { padding: [36, 36], maxZoom: 18 });
+      } else if (!focusSelectedMz && outerBounds?.isValid() && !territoryMap._initialFitted) {
+        territoryMap._initialFitted = true;
+        territoryMap.fitBounds(outerBounds, { padding: [26, 26], maxZoom: 17 });
+      }
+    }
+
+    function renderGpsOnTerritoryMap() {
+      if (!territoryGpsLayer || !window.L || !userLocation) return;
+      const L = window.L;
+      territoryGpsLayer.clearLayers();
+      L.circleMarker([userLocation.lat, userLocation.lng], {
+        radius: 9,
+        color: '#ffffff',
+        fillColor: '#2563eb',
+        fillOpacity: 1,
+        weight: 3,
+      })
+        .bindPopup('Tu ubicación actual')
+        .addTo(territoryGpsLayer);
+
+      // Detectar si el hermano está en una manzana específica del territorio
+      let hitMz = manzanas.find(
+        (m) => Array.isArray(m.coordenadas) && m.coordenadas.length >= 3 && pointInPolygon(userLocation.lat, userLocation.lng, m.coordenadas)
+      );
+      if (!hitMz && vecManzanas) {
+        let bestD = 12;
+        for (const m of manzanas) {
+          if (!Array.isArray(m.coordenadas) || m.coordenadas.length < 3) continue;
+          const d = distancePointToPolygonMeters(userLocation.lat, userLocation.lng, m.coordenadas);
+          if (d <= bestD) {
+            bestD = d;
+            hitMz = m;
+          }
+        }
+      }
+      const inTerr =
+        Array.isArray(terr.coordenadas) &&
+        terr.coordenadas.length >= 3 &&
+        (pointInPolygon(userLocation.lat, userLocation.lng, terr.coordenadas) ||
+          distancePointToPolygonMeters(userLocation.lat, userLocation.lng, terr.coordenadas) <= 15);
+
+      clearNode(gpsNotice);
+      gpsNotice.classList.remove('hidden');
+      if (hitMz) {
+        gpsNotice.appendChild(el('strong', { text: `Estás en Manzana ${hitMz.numero} (${terr.nombre}) ` }));
+        gpsNotice.appendChild(
+          el('button', {
+            type: 'button',
+            className: 'btn btn-primary btn-xs',
+            style: { marginLeft: '8px' },
+            text: 'Ver ficha de manzana',
+            onClick: () => selectManzana(hitMz.numero, true),
+          })
+        );
+      } else if (inTerr) {
+        gpsNotice.appendChild(el('span', { text: `Ubicación activa dentro de ${terr.nombre}.` }));
+      } else {
+        gpsNotice.appendChild(el('span', { text: `GPS activo (actualmente fuera de los límites de ${terr.nombre}).` }));
+      }
+    }
+
+    btnExpand.addEventListener('click', () => setTerritoryMapExpanded(!territoryExpanded));
+
+    btnMyGps.addEventListener('click', () => {
+      if (typeof navigator === 'undefined' || !navigator.geolocation) {
+        showToast('Tu navegador no admite GPS.', 'error');
+        return;
+      }
+      btnMyGps.disabled = true;
+      btnMyGpsLabel.textContent = 'Ubicando…';
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          btnMyGps.disabled = false;
+          btnMyGpsLabel.textContent = 'GPS activo';
+          btnMyGps.classList.remove('btn-outline');
+          btnMyGps.classList.add('btn-primary');
+          userLocation = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+          renderGpsOnTerritoryMap();
+          territoryMap?.setView([userLocation.lat, userLocation.lng], 17);
+        },
+        () => {
+          btnMyGps.disabled = false;
+          btnMyGpsLabel.textContent = 'Mi GPS';
+          showToast('No se pudo obtener tu ubicación GPS.', 'error');
+        },
+        { enableHighAccuracy: true, timeout: 10000 }
+      );
+    });
+
+    const isRealBrowser =
+      typeof HTMLElement === 'function' && mapHost instanceof HTMLElement && typeof window.XMLHttpRequest === 'function';
+    if (isRealBrowser && Array.isArray(terr.coordenadas) && terr.coordenadas.length >= 3) {
+      loadLeafletAssets()
+        .then((L) => {
+          if (!mapHost.isConnected) return;
+          clearNode(mapHost);
+          const center = Array.isArray(terr.centro) ? terr.centro : [-40.5739, -73.1335];
+          territoryMap = L.map(mapHost).setView(center, 16);
+          const osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '&copy; OpenStreetMap',
+            maxZoom: 19,
+          });
+          const sat = L.tileLayer(
+            'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+            { attribution: '&copy; Esri', maxZoom: 19 }
+          );
+          osm.addTo(territoryMap);
+          L.control.layers({ Calles: osm, Satélite: sat }, null, { position: 'topright' }).addTo(territoryMap);
+
+          territoryPolyLayer = L.layerGroup().addTo(territoryMap);
+          territoryMzLayer = L.layerGroup().addTo(territoryMap);
+          territoryGpsLayer = L.layerGroup().addTo(territoryMap);
+
+          drawTerritoryOverlays(false);
+          if (userLocation) renderGpsOnTerritoryMap();
+          setTimeout(() => territoryMap?.invalidateSize({ pan: false }), 120);
+        })
+        .catch(() => {
+          mapHost.classList.add('hidden');
+        });
+    } else {
+      mapHost.classList.add('hidden');
+    }
+  }
+
+  // ==========================================================================
+  // Pantalla A — Listado Visual de Salidas (Próxima destacada + Tarjetas)
+  // ==========================================================================
+
+  function renderOutingCard(salida, { featured = false } = {}) {
+    const terr = salida.territorio;
+    const deafCount = terr?.personas_dentro?.length || 0;
+    const mzCount = (terr?.manzanas || []).length;
+    const meetingUrl = buildMeetingMapsUrl(salida);
+
+    return el(
+      'article',
+      { className: featured ? 'outing-hero-card' : 'outing-card' },
+      el(
+        'div',
+        { className: 'outing-card-top' },
+        el(
+          'div',
+          {},
+          featured ? el('span', { className: 'outing-featured-kicker', text: 'Próxima salida' }) : null,
+          el('h3', { className: 'outing-card-title', text: formatOutingHeading(salida.fecha) }),
+          el('div', { className: 'outing-card-date', text: formatOutingDateLong(salida.fecha) })
+        ),
+        createOutingStatusChip(salida.estado)
+      ),
+      el(
+        'div',
+        { className: 'outing-facts' },
+        el('div', { className: 'outing-fact' }, icon('clock', { size: 15 }), el('strong', { text: salida.hora || '—' })),
+        el('div', { className: 'outing-fact' }, icon('pin', { size: 15 }), el('span', { text: salida.punto_encuentro })),
+        el(
+          'div',
+          { className: 'outing-fact' },
+          icon('map', { size: 15 }),
+          el('span', {
+            text: terr
+              ? `${terr.nombre} — ${salida.congregacion_nombre}`
+              : salida.congregacion_nombre || 'Territorio asignado',
+          })
+        )
+      ),
+      el(
+        'div',
+        { className: 'outing-pills' },
+        el(
+          'span',
+          { className: `comm-chip ${deafCount ? 'is-lsch' : 'is-muted'}` },
+          icon('lsch', { size: 13 }),
+          el('span', { text: deafCount ? `${deafCount} sordo${deafCount > 1 ? 's' : ''} en el sector` : 'Sin registros sordos' })
+        ),
+        mzCount > 0
+          ? el('span', { className: 'comm-chip' }, icon('grid', { size: 13 }), el('span', { text: `${mzCount} manzanas` }))
+          : null
+      ),
+      el(
+        'div',
+        { className: 'outing-card-actions' },
+        terr
+          ? el(
+              'button',
+              {
+                type: 'button',
+                className: `btn ${featured ? 'btn-primary' : 'btn-secondary'} btn-sm`,
+                onClick: () => openTerritoryFocus(salida.id),
+              },
+              icon('map', { size: 15 }),
+              el('span', { text: 'Ver territorio' })
+            )
+          : null,
+        el('button', {
+          type: 'button',
+          className: 'btn btn-outline btn-sm',
+          text: 'Ver detalles',
+          onClick: () => openSalidaDetailModal(salida),
+        }),
+        meetingUrl
+          ? el(
+              'a',
+              {
+                href: meetingUrl,
+                target: '_blank',
+                rel: 'noopener noreferrer',
+                className: 'icon-action-btn',
+                title: 'Cómo llegar al punto de encuentro',
+                ariaLabel: `Abrir ${salida.punto_encuentro} en Maps`,
+              },
+              icon('navigation', { size: 15 })
+            )
+          : null,
+        isAdmin
+          ? el(
+              'button',
+              {
+                type: 'button',
+                className: 'icon-action-btn',
+                title: 'Editar salida',
+                ariaLabel: 'Editar salida',
+                onClick: () => openSalidaFormModal(salida),
+              },
+              icon('edit', { size: 15 })
+            )
+          : null
+      )
+    );
+  }
+
+  function renderOutingsListScreen() {
+    destroyTerritoryMap();
+    clearNode(container);
+
+    const programadas = salidasData.programadas || [];
+    const historial = salidasData.historial || [];
+    const proxima = salidasData.proxima || null;
+
+    const btnTabProx = el('button', {
+      type: 'button',
+      className: `segment-btn ${activeTab === 'proximas' ? 'is-active' : ''}`.trim(),
+      text: `Próximas (${programadas.length})`,
+      onClick: () => {
+        activeTab = 'proximas';
+        renderOutingsListScreen();
+      },
+    });
+    const btnTabHist = el('button', {
+      type: 'button',
+      className: `segment-btn ${activeTab === 'historial' ? 'is-active' : ''}`.trim(),
+      text: `Historial (${historial.length})`,
+      onClick: () => {
+        activeTab = 'historial';
+        renderOutingsListScreen();
+      },
+    });
+
+    const topBar = el(
+      'div',
+      { className: 'predicacion-topbar' },
+      el('div', { className: 'segment-control', role: 'tablist', ariaLabel: 'Filtro de salidas' }, btnTabProx, btnTabHist),
+      isAdmin
+        ? el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn-primary btn-sm',
+              onClick: () => openSalidaFormModal(null),
+            },
+            icon('plus', { size: 15 }),
+            el('span', { text: 'Nueva salida' })
+          )
+        : null
+    );
+
+    const stack = el('div', { className: 'predicacion-stack' }, topBar);
+
+    if (activeTab === 'proximas') {
+      if (!programadas.length) {
+        stack.appendChild(
+          el(
+            'section',
+            { className: 'card' },
+            renderEmptyState(
+              'No hay salidas programadas todavía',
+              isAdmin
+                ? 'Programa la próxima salida indicando fecha, hora, punto de encuentro y territorio.'
+                : 'Cuando se programe la próxima salida aparecerá aquí con su punto de encuentro y territorio.',
+              isAdmin
+                ? el(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'btn btn-primary btn-sm',
+                      onClick: () => openSalidaFormModal(null),
+                    },
+                    icon('plus', { size: 15 }),
+                    el('span', { text: 'Programar salida' })
+                  )
+                : navigateTo
+                  ? el(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'btn btn-secondary btn-sm',
+                        onClick: () => navigateTo('congregaciones'),
+                      },
+                      icon('grid', { size: 15 }),
+                      el('span', { text: 'Ver territorios y manzanas' })
+                    )
+                  : null
+            )
+          )
+        );
+      } else {
+        if (proxima) {
+          stack.appendChild(renderOutingCard(proxima, { featured: true }));
+        }
+        const rest = programadas.filter((s) => s.id !== proxima?.id);
+        if (rest.length) {
+          stack.appendChild(
+            el('div', { className: 'outings-section-label', text: 'Otras salidas programadas' })
+          );
+          stack.appendChild(el('div', { className: 'outings-grid' }, rest.map((s) => renderOutingCard(s))));
+        }
+      }
+    } else {
+      if (!historial.length) {
+        stack.appendChild(
+          el(
+            'section',
+            { className: 'card' },
+            renderEmptyState(
+              'Sin historial de salidas aún',
+              'Las salidas realizadas o canceladas se guardarán aquí.'
+            )
+          )
+        );
+      } else {
+        stack.appendChild(el('div', { className: 'outings-grid' }, historial.map((s) => renderOutingCard(s))));
+      }
+    }
+
+    container.appendChild(stack);
+  }
+
+  function renderCurrentScreen() {
+    if (activeTerritorySalidaId) {
+      const target = (salidasData.items || []).find((s) => s.id === activeTerritorySalidaId);
+      if (target) {
+        renderTerritoryFocusScreen(target);
+        return;
+      }
+      activeTerritorySalidaId = null;
+    }
+    renderOutingsListScreen();
+  }
+
+  renderCurrentScreen();
+
+  return () => {
+    destroyTerritoryMap();
+  };
+}

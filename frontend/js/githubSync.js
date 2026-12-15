@@ -154,7 +154,7 @@ export async function verifyGitHubAdminToken(rawToken) {
 
   if (login.toLowerCase() !== GITHUB_CONFIG.allowedLogin) {
     const authErr = new Error(
-      `Acceso restringido: iniciaste como @${login}, pero solo la cuenta @${GITHUB_CONFIG.owner} está autorizada para administrar SeñasConecta.`
+      `Acceso restringido: iniciaste como @${login}, pero solo la cuenta @${GITHUB_CONFIG.owner} está autorizada para administrar EnSeñas.`
     );
     authErr.code = 'UNAUTHORIZED_USER';
     throw authErr;
@@ -219,7 +219,7 @@ export async function publishFilesToGitHub({
 
   const commitMessage =
     String(message || '').trim() ||
-    `Actualizar datos territoriales desde SeñasConecta (${new Date().toISOString().slice(0, 10)})`;
+    `Actualizar datos territoriales desde EnSeñas (${new Date().toISOString().slice(0, 10)})`;
 
   const repoPath = `/repos/${GITHUB_CONFIG.owner}/${GITHUB_CONFIG.repo}`;
   const refPath = `${repoPath}/git/ref/heads/${GITHUB_CONFIG.branch}`;

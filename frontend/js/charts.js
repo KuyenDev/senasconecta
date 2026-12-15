@@ -67,7 +67,7 @@ export function renderHorizontalBarChart(items, options = {}) {
 }
 
 /**
- * Tarjeta de métrica proporcional que evita porcentajes engañosos cuando hay registros sin dato.
+ * Tarjeta visual de proporción con barra gráfica (evita porcentajes engañosos cuando faltan datos).
  */
 export function renderCommunicationMetricCard(title, metric) {
   const si = Number(metric?.si || 0);
@@ -78,57 +78,38 @@ export function renderCommunicationMetricCard(title, metric) {
 
   const hasEnoughData = conDato > 0;
   const pctSi = hasEnoughData ? metric.porcentaje_si_informado : null;
-  const pctNo = hasEnoughData ? metric.porcentaje_no_informado : null;
+  const wSi = total > 0 ? Math.round((si / total) * 1000) / 10 : 0;
+  const wNo = total > 0 ? Math.round((no / total) * 1000) / 10 : 0;
+  const wEmpty = Math.max(0, Math.round((100 - wSi - wNo) * 10) / 10);
 
   return el(
     'div',
     { className: 'territory-card' },
-    el('h3', { className: 'card-title', text: title }),
+    el(
+      'div',
+      { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '8px' } },
+      el('h3', { className: 'card-title', style: { fontSize: '0.96rem' }, text: title }),
+      hasEnoughData
+        ? el('strong', { style: { fontFamily: 'var(--font-serif)', fontSize: '1.12rem', color: 'var(--forest-900)' }, text: `${pctSi}%` })
+        : el('span', { className: 'field-hint', text: 'Sin dato' })
+    ),
     total === 0
-      ? el('p', { className: 'field-hint', text: 'Aún no hay personas registradas.' })
+      ? el('p', { className: 'field-hint', text: 'Sin registros.' })
       : [
           el(
             'div',
-            { className: 'detail-grid' },
-            el(
-              'div',
-              { className: 'detail-item' },
-              el('span', { className: 'detail-label', text: 'Sí' }),
-              el('span', {
-                className: 'detail-val',
-                text: hasEnoughData ? `${si} (${pctSi}% de informados)` : `${si}`,
-              })
-            ),
-            el(
-              'div',
-              { className: 'detail-item' },
-              el('span', { className: 'detail-label', text: 'No' }),
-              el('span', {
-                className: 'detail-val',
-                text: hasEnoughData ? `${no} (${pctNo}% de informados)` : `${no}`,
-              })
-            ),
-            el(
-              'div',
-              { className: 'detail-item' },
-              el('span', { className: 'detail-label', text: 'Sin especificar' }),
-              el('span', { className: 'detail-val', text: `${sinDato}` })
-            )
+            { className: 'comm-ratio-bar', ariaHidden: 'true' },
+            wSi > 0 ? el('div', { className: 'comm-ratio-si', style: { width: `${wSi}%` } }) : null,
+            wNo > 0 ? el('div', { className: 'comm-ratio-no', style: { width: `${wNo}%` } }) : null,
+            wEmpty > 0 ? el('div', { className: 'comm-ratio-empty', style: { width: `${wEmpty}%` } }) : null
           ),
-          conDato === 0
-            ? el('p', {
-                className: 'field-hint',
-                text: `No se muestran porcentajes porque los ${total} registros aún no tienen este dato informado.`,
-              })
-            : sinDato > 0
-              ? el('p', {
-                  className: 'field-hint',
-                  text: `Porcentajes calculados únicamente sobre ${conDato} de ${total} registros con dato informado (${sinDato} sin dato).`,
-                })
-              : el('p', {
-                  className: 'field-hint',
-                  text: `Cobertura completa: ${conDato} de ${total} registros informados.`,
-                }),
+          el(
+            'div',
+            { className: 'comm-ratio-legend' },
+            el('span', {}, el('strong', { style: { color: 'var(--forest-900)' }, text: String(si) }), ' Sí'),
+            el('span', {}, el('strong', { style: { color: 'var(--gold-700)' }, text: String(no) }), ' No'),
+            el('span', {}, el('strong', { text: String(sinDato) }), ' Sin dato')
+          ),
         ]
   );
 }

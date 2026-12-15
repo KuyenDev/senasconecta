@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 184 48" fill="none" role="img" aria-label="EnSeñas">
+  <g transform="scale(0.75)">
+    <rect width="64" height="64" rx="16" fill="#163024"/>
+    <path d="M12.2 33.4 C14.6 20.6 24.4 13.6 36.2 14.2 C43.2 14.6 48.6 18.0 51.6 23.0 C45.8 20.1 39.6 19.6 33.4 20.9 C25.2 22.6 19.6 27.6 17.5 34.4 C16.9 36.2 15.0 37.0 13.4 36.3 C12.4 35.8 11.9 34.6 12.2 33.4 Z" fill="#F8F5EE"/>
+    <path d="M51.8 30.6 C49.4 43.4 39.6 50.4 27.8 49.8 C20.8 49.4 15.4 46.0 12.4 41.0 C18.2 43.9 24.4 44.4 30.6 43.1 C38.8 41.4 44.4 36.4 46.5 29.6 C47.1 27.8 49.0 27.0 50.6 27.7 C51.6 28.2 52.1 29.4 51.8 30.6 Z" fill="#8FB39A"/>
+    <circle cx="32" cy="32" r="5.6" fill="#DFBE7A"/>
+  </g>
+  <text x="60" y="32" fill="#163024" font-family="Lora, Georgia, serif" font-size="23" font-weight="700" letter-spacing="-0.3">En<tspan fill="#28543F">Señas</tspan></text>
+</svg>

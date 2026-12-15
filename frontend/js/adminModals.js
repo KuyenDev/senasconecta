@@ -35,6 +35,7 @@ import {
   saveAuthSession,
   verifyGitHubAdminToken,
 } from './githubSync.js';
+import { icon } from './icons.js';
 import { loadLeafletAssets } from './leafletLoader.js';
 import { state } from './state.js';
 import {
@@ -81,6 +82,42 @@ const VISIT_TYPES = [
   { value: 'revisita_estudio', label: 'Revisita / Estudio' },
   { value: 'otro', label: 'Otro contacto' },
 ];
+
+function createChoiceChips(options, initialValue, onChange) {
+  let current = initialValue;
+  const wrap = el('div', { className: 'choice-chips', role: 'radiogroup' });
+  const buttons = [];
+
+  for (const opt of options) {
+    const btn = el(
+      'button',
+      {
+        type: 'button',
+        className: `choice-chip ${opt.value === current ? 'is-active' : ''}`.trim(),
+        role: 'radio',
+        ariaChecked: String(opt.value === current),
+        onClick: () => {
+          current = opt.value;
+          for (const b of buttons) {
+            const active = b.val === current;
+            b.node.classList.toggle('is-active', active);
+            b.node.setAttribute('aria-checked', String(active));
+          }
+          if (onChange) onChange(current);
+        },
+      },
+      opt.iconName ? icon(opt.iconName, { size: 14 }) : null,
+      el('span', { text: opt.label })
+    );
+    buttons.push({ val: opt.value, node: btn });
+    wrap.appendChild(btn);
+  }
+
+  return {
+    node: wrap,
+    getValue: () => current,
+  };
+}
 
 export function openConfirmModal({
   title = 'Confirmar acción',
@@ -296,10 +333,13 @@ function buildDefaultCommitMessage(summary) {
   if (summary.congregaciones?.added?.length || summary.congregaciones?.updated?.length || summary.congregaciones?.deleted?.length) {
     parts.push('territorios y manzanas de congregaciones');
   }
+  if (summary.salidas?.added?.length || summary.salidas?.updated?.length || summary.salidas?.deleted?.length) {
+    parts.push('salidas de predicación');
+  }
   if (summary.categoriasChanged) parts.push('categorías');
   if (summary.metaChanged) parts.push('configuración');
   return parts.length
-    ? `Actualizar SeñasConecta: ${parts.join(', ')}`
+    ? `Actualizar EnSeñas: ${parts.join(', ')}`
     : `Actualizar datos territoriales (${todayIsoDate()})`;
 }
 
@@ -423,6 +463,7 @@ export function openPublishReviewModal({ onPublished } = {}) {
     renderDiffSection('Localidades', summary.localidades),
     renderDiffSection('Zonas territoriales', summary.territorios),
     summary.congregaciones ? renderDiffSection('Congregaciones (territorios y manzanas)', summary.congregaciones) : null,
+    summary.salidas ? renderDiffSection('Salidas de predicación', summary.salidas) : null,
     summary.categoriasChanged || summary.metaChanged
       ? el(
           'div',
@@ -739,7 +780,7 @@ export function openPersonFormModal({
     },
   });
 
-  // Campos de comunicación
+  // Campos de comunicación (selectores visuales + nivel condicional)
   const selMedio = el(
     'select',
     { id: 'pf-medio', className: 'select' },
@@ -749,15 +790,6 @@ export function openPersonFormModal({
       .map((c) => el('option', { value: c.clave, text: c.etiqueta }))
   );
   selMedio.value = person?.medio_comunicacion || '';
-
-  const selUsaLsch = el(
-    'select',
-    { id: 'pf-usa-lsch', className: 'select' },
-    el('option', { value: '', text: 'Por confirmar' }),
-    el('option', { value: '1', text: 'Sí utiliza LSCh' }),
-    el('option', { value: '0', text: 'No utiliza LSCh' })
-  );
-  selUsaLsch.value = person?.usa_lsch === 1 ? '1' : person?.usa_lsch === 0 ? '0' : '';
 
   const selNivel = el(
     'select',
@@ -769,41 +801,62 @@ export function openPersonFormModal({
   );
   selNivel.value = person?.nivel_lsch || '';
 
-  const selEscrita = el(
-    'select',
-    { id: 'pf-escrita', className: 'select' },
-    el('option', { value: '', text: 'Por confirmar' }),
-    el('option', { value: '1', text: 'Sí' }),
-    el('option', { value: '0', text: 'No' })
+  const initialLschVal = person?.usa_lsch === 1 ? '1' : person?.usa_lsch === 0 ? '0' : '';
+  const nivelFieldWrap = el(
+    'div',
+    { className: `field ${initialLschVal === '1' || person?.nivel_lsch ? '' : 'hidden'}`.trim() },
+    el('label', { className: 'field-label', for: 'pf-nivel', text: 'Nivel de LSCh' }),
+    selNivel
   );
-  selEscrita.value = person?.prefiere_escrita === 1 ? '1' : person?.prefiere_escrita === 0 ? '0' : '';
 
-  const selInterp = el(
-    'select',
-    { id: 'pf-interp', className: 'select' },
-    el('option', { value: '', text: 'Por confirmar' }),
-    el('option', { value: '1', text: 'Sí necesita interpretación' }),
-    el('option', { value: '0', text: 'No necesita interpretación' })
+  const lschChips = createChoiceChips(
+    [
+      { value: '1', label: 'Sí', iconName: 'lsch' },
+      { value: '0', label: 'No' },
+      { value: '', label: 'Por confirmar' },
+    ],
+    initialLschVal,
+    (val) => {
+      const showNivel = val === '1' || Boolean(selNivel.value);
+      nivelFieldWrap.classList.toggle('hidden', !showNivel);
+      if (val === '0') {
+        selNivel.value = '';
+        nivelFieldWrap.classList.add('hidden');
+      }
+    }
   );
-  selInterp.value = person?.necesita_interpretacion === 1 ? '1' : person?.necesita_interpretacion === 0 ? '0' : '';
+
+  const escritaChips = createChoiceChips(
+    [
+      { value: '1', label: 'Sí', iconName: 'writtenText' },
+      { value: '0', label: 'No' },
+      { value: '', label: 'Por confirmar' },
+    ],
+    person?.prefiere_escrita === 1 ? '1' : person?.prefiere_escrita === 0 ? '0' : ''
+  );
+
+  const interpChips = createChoiceChips(
+    [
+      { value: '1', label: 'Sí', iconName: 'interpreter' },
+      { value: '0', label: 'No' },
+      { value: '', label: 'Por confirmar' },
+    ],
+    person?.necesita_interpretacion === 1 ? '1' : person?.necesita_interpretacion === 0 ? '0' : ''
+  );
 
   const inObsComm = el('textarea', {
     id: 'pf-obs-comm',
     className: 'textarea',
     rows: 2,
     value: person?.observaciones_comunicacion || '',
-    placeholder: 'Ej. Se comunica con señas naturales, necesita apoyo visual o familia traductora…',
+    placeholder: 'Ej. Señas naturales, apoyo visual o familia oyente…',
   });
 
-  // Estado, fechas, etiquetas y notas
-  const selEstado = el(
-    'select',
-    { id: 'pf-estado', className: 'select' },
-    (state.categorias.estado_registro || [])
-      .filter((c) => c.activa !== 0)
-      .map((c) => el('option', { value: c.clave, text: c.etiqueta }))
-  );
-  selEstado.value = person?.estado || 'por_confirmar';
+  // Estado visual por chips + fechas, etiquetas y notas
+  const estadoOptions = (state.categorias.estado_registro || [])
+    .filter((c) => c.activa !== 0)
+    .map((c) => ({ value: c.clave, label: c.etiqueta }));
+  const estadoChips = createChoiceChips(estadoOptions, person?.estado || 'por_confirmar');
 
   const inFechaInc = el('input', {
     id: 'pf-fecha-inc',
@@ -888,12 +941,12 @@ export function openPersonFormModal({
         longitud: inLng.value === '' ? null : Number(inLng.value),
         mapa_url: inMapPaste.value.trim(),
         medio_comunicacion: selMedio.value,
-        usa_lsch: selUsaLsch.value === '' ? null : Number(selUsaLsch.value),
+        usa_lsch: lschChips.getValue() === '' ? null : Number(lschChips.getValue()),
         nivel_lsch: selNivel.value,
-        prefiere_escrita: selEscrita.value === '' ? null : Number(selEscrita.value),
-        necesita_interpretacion: selInterp.value === '' ? null : Number(selInterp.value),
+        prefiere_escrita: escritaChips.getValue() === '' ? null : Number(escritaChips.getValue()),
+        necesita_interpretacion: interpChips.getValue() === '' ? null : Number(interpChips.getValue()),
         observaciones_comunicacion: inObsComm.value.trim(),
-        estado: selEstado.value,
+        estado: estadoChips.getValue(),
         fecha_incorporacion: inFechaInc.value,
         fecha_ultima_visita: inFechaVisita.value,
         proxima_accion: inProxAccion.value.trim(),
@@ -918,6 +971,46 @@ export function openPersonFormModal({
     }
   });
 
+  const hasExtraInfo = Boolean(
+    person &&
+      (person.telefono ||
+        person.disponibilidad ||
+        person.referencia_acceso ||
+        person.observaciones_comunicacion ||
+        person.fecha_ultima_visita)
+  );
+
+  const extraDetailsDisclosure = el(
+    'details',
+    { className: 'clean-disclosure', open: hasExtraInfo },
+    el(
+      'summary',
+      {},
+      el('span', { text: 'Más campos (teléfono, horario, referencia, fechas, código)' }),
+      icon('chevronDown', { size: 15 })
+    ),
+    el(
+      'div',
+      { style: { display: 'grid', gap: '12px' } },
+      el(
+        'div',
+        { className: 'form-grid-2' },
+        el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'pf-telefono', text: 'Teléfono / WhatsApp' }), inTelefono),
+        el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'pf-disponibilidad', text: 'Disponibilidad' }), inDisponibilidad)
+      ),
+      el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'pf-referencia', text: 'Referencia de acceso' }), inReferencia),
+      el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'pf-obs-comm', text: 'Notas de comunicación' }), inObsComm),
+      el(
+        'div',
+        { className: 'form-grid-3' },
+        el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'pf-codigo', text: 'Código interno' }), inCodigo),
+        el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'pf-fecha-visita', text: 'Última visita' }), inFechaVisita),
+        el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'pf-fecha-inc', text: 'Incorporación' }), inFechaInc)
+      ),
+      el('label', { className: 'checkbox-row', for: 'pf-consent' }, chkConsent, el('span', { text: 'Consentimiento de contacto registrado' }))
+    )
+  );
+
   const body = el(
     'div',
     { className: 'admin-form-stack' },
@@ -926,41 +1019,35 @@ export function openPersonFormModal({
     el(
       'div',
       { className: 'form-section' },
-      el('h3', { className: 'form-section-title', text: '1. Identidad, localidad y contacto' }),
+      el('h3', { className: 'form-section-title', style: { display: 'flex', alignItems: 'center', gap: '7px' } }, icon('user', { size: 15 }), el('span', { text: 'Persona y estado' })),
       el(
         'div',
-        { className: 'form-grid-3' },
+        { className: 'form-grid-2' },
         el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'pf-nombre', text: 'Nombre *' }), inNombre),
-        el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'pf-apellido', text: 'Apellido' }), inApellido),
-        el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'pf-codigo', text: 'Código interno' }), inCodigo)
+        el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'pf-apellido', text: 'Apellido' }), inApellido)
       ),
       el(
         'div',
-        { className: 'form-grid-2' },
+        { className: 'form-grid-2', style: { marginTop: '10px' } },
         el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'pf-localidad', text: 'Localidad' }), selLoc),
-        el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'pf-sector', text: 'Sector o barrio' }), inSector)
+        el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'pf-sector', text: 'Sector' }), inSector)
       ),
+      el('div', { className: 'field', style: { marginTop: '10px' } }, el('label', { className: 'field-label', for: 'pf-direccion', text: 'Dirección' }), inDireccion),
       el(
         'div',
-        { className: 'form-grid-2' },
-        el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'pf-direccion', text: 'Dirección / calle' }), inDireccion),
-        el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'pf-telefono', text: 'Teléfono / WhatsApp' }), inTelefono)
-      ),
-      el(
-        'div',
-        { className: 'form-grid-2' },
-        el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'pf-referencia', text: 'Referencia de acceso' }), inReferencia),
-        el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'pf-disponibilidad', text: 'Mejor horario / disponibilidad' }), inDisponibilidad)
+        { className: 'field', style: { marginTop: '10px' } },
+        el('span', { className: 'field-label', text: 'Estado' }),
+        estadoChips.node
       )
     ),
     el(
       'div',
       { className: 'form-section' },
-      el('h3', { className: 'form-section-title', text: '2. Ubicación en mapa y GPS' }),
+      el('h3', { className: 'form-section-title', style: { display: 'flex', alignItems: 'center', gap: '7px' } }, icon('pin', { size: 15 }), el('span', { text: 'Ubicación en mapa' })),
       el(
         'div',
         { className: 'field' },
-        el('label', { className: 'field-label', for: 'pf-map-url', text: 'Enlace Google Maps o coordenadas pegadas' }),
+        el('label', { className: 'field-label', for: 'pf-map-url', text: 'Enlace Google Maps o coordenadas' }),
         inMapPaste
       ),
       el('div', { className: 'row-actions', style: { margin: '8px 0' } }, btnExtractCoords, btnUseGps, btnOpenPicker),
@@ -976,59 +1063,40 @@ export function openPersonFormModal({
     el(
       'div',
       { className: 'form-section' },
-      el('h3', { className: 'form-section-title', text: '3. Comunicación y Lengua de Señas Chilena (LSCh)' }),
+      el('h3', { className: 'form-section-title', style: { display: 'flex', alignItems: 'center', gap: '7px' } }, icon('lsch', { size: 15 }), el('span', { text: 'Comunicación' })),
       el(
         'div',
-        { className: 'form-grid-3' },
-        el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'pf-usa-lsch', text: '¿Utiliza LSCh?' }), selUsaLsch),
-        el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'pf-medio', text: 'Medio preferido' }), selMedio),
-        el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'pf-nivel', text: 'Nivel de LSCh' }), selNivel)
-      ),
-      el(
-        'div',
-        { className: 'form-grid-2' },
-        el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'pf-escrita', text: '¿Prefiere comunicación escrita?' }), selEscrita),
-        el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'pf-interp', text: '¿Necesita interpretación?' }), selInterp)
-      ),
-      el(
-        'div',
-        { className: 'field' },
-        el('label', { className: 'field-label', for: 'pf-obs-comm', text: 'Notas de comunicación' }),
-        inObsComm
+        { style: { display: 'grid', gap: '12px' } },
+        el('div', { className: 'field' }, el('span', { className: 'field-label', text: '¿Utiliza LSCh?' }), lschChips.node),
+        el(
+          'div',
+          { className: 'form-grid-2' },
+          nivelFieldWrap,
+          el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'pf-medio', text: 'Medio preferido' }), selMedio)
+        ),
+        el(
+          'div',
+          { className: 'form-grid-2' },
+          el('div', { className: 'field' }, el('span', { className: 'field-label', text: '¿Prefiere escrita?' }), escritaChips.node),
+          el('div', { className: 'field' }, el('span', { className: 'field-label', text: '¿Necesita interpretación?' }), interpChips.node)
+        )
       )
     ),
     el(
       'div',
       { className: 'form-section' },
-      el('h3', { className: 'form-section-title', text: '4. Estado, visitas y notas' }),
+      el('h3', { className: 'form-section-title', style: { display: 'flex', alignItems: 'center', gap: '7px' } }, icon('chat', { size: 15 }), el('span', { text: 'Notas y etiquetas' })),
+      el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'pf-obs', text: 'Observaciones' }), inObs),
+      el('div', { className: 'field', style: { marginTop: '10px' } }, el('label', { className: 'field-label', for: 'pf-prox-accion', text: 'Próxima acción' }), inProxAccion),
       el(
         'div',
-        { className: 'form-grid-3' },
-        el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'pf-estado', text: 'Estado del registro' }), selEstado),
-        el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'pf-fecha-visita', text: 'Última visita' }), inFechaVisita),
-        el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'pf-fecha-inc', text: 'Fecha incorporación' }), inFechaInc)
-      ),
-      el(
-        'div',
-        { className: 'field' },
-        el('label', { className: 'field-label', for: 'pf-prox-accion', text: 'Próxima acción' }),
-        inProxAccion
-      ),
-      el(
-        'div',
-        { className: 'field' },
-        el('label', { className: 'field-label', for: 'pf-etiquetas', text: 'Etiquetas rápidas' }),
+        { className: 'field', style: { marginTop: '10px' } },
+        el('label', { className: 'field-label', for: 'pf-etiquetas', text: 'Etiquetas' }),
         inEtiquetas,
         tagChipsWrap
-      ),
-      el(
-        'div',
-        { className: 'field' },
-        el('label', { className: 'field-label', for: 'pf-obs', text: 'Observaciones generales' }),
-        inObs
-      ),
-      el('label', { className: 'checkbox-row', for: 'pf-consent' }, chkConsent, el('span', { text: 'Consentimiento de contacto registrado' }))
-    )
+      )
+    ),
+    extraDetailsDisclosure
   );
 
   openModal({
@@ -1065,26 +1133,30 @@ export function openQuickVisitModal(person, { onSaved } = {}) {
     value: todayIsoDate(),
   });
 
-  const selTipo = el(
-    'select',
-    { id: 'qv-tipo', className: 'select' },
-    VISIT_TYPES.map((t) => el('option', { value: t.value, text: t.label }))
+  const tipoChips = createChoiceChips(
+    [
+      { value: 'visita_presencial', label: 'Presencial', iconName: 'pin' },
+      { value: 'videollamada_lsch', label: 'Videollamada', iconName: 'video' },
+      { value: 'mensaje_whatsapp', label: 'WhatsApp', iconName: 'chat' },
+      { value: 'no_encontrado', label: 'No salió', iconName: 'clock' },
+      { value: 'revisita_estudio', label: 'Estudio / Revisita', iconName: 'lsch' },
+      { value: 'otro', label: 'Otro' },
+    ],
+    'visita_presencial'
   );
 
-  const selEstado = el(
-    'select',
-    { id: 'qv-estado', className: 'select' },
+  const estadoChips = createChoiceChips(
     (state.categorias.estado_registro || [])
       .filter((c) => c.activa !== 0)
-      .map((c) => el('option', { value: c.clave, text: c.etiqueta }))
+      .map((c) => ({ value: c.clave, label: c.etiqueta })),
+    person.estado || 'confirmado'
   );
-  selEstado.value = person.estado || 'confirmado';
 
   const inNotas = el('textarea', {
     id: 'qv-notas',
     className: 'textarea',
     rows: 3,
-    placeholder: 'Resumen breve: qué se conversó, si estuvo en casa, persona con quien se habló…',
+    placeholder: 'Resumen breve de la visita…',
   });
 
   const inProx = el('input', {
@@ -1092,7 +1164,7 @@ export function openQuickVisitModal(person, { onSaved } = {}) {
     type: 'text',
     className: 'input',
     value: person.proxima_accion || '',
-    placeholder: 'Ej. Volver próxima semana con video en LSCh',
+    placeholder: 'Ej. Volver el sábado con video en LSCh',
   });
 
   const btnSave = el('button', {
@@ -1103,8 +1175,8 @@ export function openQuickVisitModal(person, { onSaved } = {}) {
       try {
         const updated = addPersonaVisit(person.id, {
           fecha: inFecha.value || todayIsoDate(),
-          tipo: selTipo.value,
-          estado: selEstado.value,
+          tipo: tipoChips.getValue(),
+          estado: estadoChips.getValue(),
           notas: inNotas.value.trim(),
           proxima_accion: inProx.value.trim(),
         });
@@ -1127,13 +1199,9 @@ export function openQuickVisitModal(person, { onSaved } = {}) {
       el('strong', { text: `${fullName(person)} (${person.codigo_interno})` }),
       el('span', { className: 'activity-meta', text: `${person.localidad_nombre}${person.sector ? ` · ${person.sector}` : ''}` })
     ),
-    el(
-      'div',
-      { className: 'form-grid-2' },
-      el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'qv-fecha', text: 'Fecha' }), inFecha),
-      el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'qv-tipo', text: 'Tipo de contacto' }), selTipo)
-    ),
-    el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'qv-estado', text: 'Actualizar estado de la ficha' }), selEstado),
+    el('div', { className: 'field' }, el('span', { className: 'field-label', text: 'Tipo de contacto' }), tipoChips.node),
+    el('div', { className: 'field' }, el('span', { className: 'field-label', text: 'Estado de la ficha' }), estadoChips.node),
+    el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'qv-fecha', text: 'Fecha' }), inFecha),
     el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'qv-notas', text: 'Notas de la visita' }), inNotas),
     el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'qv-prox', text: 'Próxima acción' }), inProx)
   );
@@ -1629,8 +1697,13 @@ export function openPrintTerritorySheet({ title, subtitle = '', personas = [] })
     el(
       'div',
       { className: 'print-sheet-head' },
-      el('div', {}, el('h3', { style: { margin: 0 }, text: title }), subtitle ? el('p', { className: 'field-hint', style: { margin: '2px 0 0' }, text: subtitle }) : null),
-      el('div', { className: 'field-hint', text: `${state.meta?.grupo || 'Grupo Señas Osorno'} · ${formatDate(todayIsoDate())} · ${sorted.length} ficha(s)` })
+      el(
+        'div',
+        { style: { display: 'flex', alignItems: 'center', gap: '10px' } },
+        el('img', { src: './assets/logo.svg', alt: '', width: 32, height: 32, style: { borderRadius: '8px' }, draggable: 'false' }),
+        el('div', {}, el('h3', { style: { margin: 0 }, text: title }), subtitle ? el('p', { className: 'field-hint', style: { margin: '2px 0 0' }, text: subtitle }) : null)
+      ),
+      el('div', { className: 'field-hint', text: `EnSeñas · ${state.meta?.grupo || 'Grupo Señas Osorno'} · ${formatDate(todayIsoDate())} · ${sorted.length} ficha(s)` })
     ),
     sorted.length
       ? el(

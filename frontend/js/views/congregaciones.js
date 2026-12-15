@@ -30,6 +30,7 @@ import {
   updateCongregacionTerritorio,
 } from '../dataStore.js';
 import { parseCongregationKmlText } from '../fileImportClient.js';
+import { icon } from '../icons.js';
 import { loadLeafletAssets } from '../leafletLoader.js';
 import { state } from '../state.js';
 import {
@@ -51,7 +52,7 @@ const TERR_STATUS_META = {
   completado: { label: 'Completado', badge: 'badge-success' },
 };
 
-const CONG_COLORS = ['#2b5742', '#b98e3d', '#3a6b7c', '#7a4d6b', '#5c7855', '#9a5233', '#2f5d50', '#b84a39'];
+const CONG_COLORS = ['#28543f', '#c2933e', '#2f6070', '#7a4d6b', '#5f7f6a', '#9a5233', '#2a6e44', '#b84a39'];
 
 function resolveCardImageSrc(terr) {
   return terr.imagen_local || terr.imagen_url || '';
@@ -153,9 +154,9 @@ function renderVectorTerritorySvg(terr) {
     if (!Array.isArray(m.coordenadas) || m.coordenadas.length < 3) continue;
     const poly = document.createElementNS(SVG_NS, 'polygon');
     poly.setAttribute('points', m.coordenadas.map((pt) => project(pt).join(',')).join(' '));
-    poly.setAttribute('fill', m.completada ? '#2e6f40' : '#ffffff');
+    poly.setAttribute('fill', m.completada ? '#2a6e44' : '#ffffff');
     poly.setAttribute('fill-opacity', m.completada ? '0.45' : '0.88');
-    poly.setAttribute('stroke', m.completada ? '#1c5838' : '#163024');
+    poly.setAttribute('stroke', m.completada ? '#195434' : '#163024');
     poly.setAttribute('stroke-width', '1.2');
     svg.appendChild(poly);
 
@@ -1101,51 +1102,91 @@ export async function renderCongregacionesView(container) {
   // ============================================================================
 
   const congTabsBar = el('div', { className: 'cong-tabs-bar' });
-  const summaryStats = el('section', { className: 'stats-grid', ariaLabel: 'Resumen de la congregación' });
+  const summaryRibbon = el('section', { className: 'cong-summary-ribbon', ariaLabel: 'Resumen de la congregación' });
+  const summaryMetrics = el('div', { className: 'cong-metrics-inline' });
   const mapHost = el('div', { id: 'cong-leaflet-host', className: 'map-canvas-box hidden' });
   const mapStatus = el('div', { className: 'alert alert-warning hidden' });
   const mapSubtitle = el('p', { className: 'card-subtitle' });
-  const gpsNotice = el('div', { className: 'alert alert-info hidden', style: { marginBottom: '10px' } });
+  const gpsNotice = el('div', { className: 'alert alert-info hidden', style: { margin: '10px 14px' } });
   const gridContainer = el('div', { className: 'territory-cards-grid' });
   const gridHeaderTitle = el('h2', { className: 'card-title' });
   const congActionsWrap = el('div', { className: 'row-actions' });
 
-  const btnEnableMap = el('button', {
-    type: 'button',
-    className: 'btn btn-primary btn-sm',
-    text: 'Ver mapa numerado',
-  });
-  const btnToggleManzanas = el('button', {
-    type: 'button',
-    className: 'btn btn-secondary btn-sm hidden',
-    text: 'Manzanas: ON',
-  });
-  const btnToggleDeaf = el('button', {
-    type: 'button',
-    className: 'btn btn-secondary btn-sm',
-    text: 'Sordos en mapa: ON',
-  });
-  const btnFindMyTerr = el('button', {
-    type: 'button',
-    className: 'btn btn-outline btn-sm',
-    text: '¿En qué territorio estoy?',
-  });
-  const btnExpandMap = el('button', {
-    type: 'button',
-    className: 'btn btn-secondary btn-sm',
-    text: 'Extender mapa',
-  });
+  summaryRibbon.appendChild(summaryMetrics);
+  summaryRibbon.appendChild(congActionsWrap);
+
+  const btnEnableMapLabel = el('span', { text: 'Ver mapa' });
+  const btnEnableMap = el(
+    'button',
+    {
+      type: 'button',
+      className: 'btn btn-primary btn-sm',
+      title: 'Centrar o activar el mapa de territorios',
+    },
+    icon('map', { size: 15 }),
+    btnEnableMapLabel
+  );
+
+  const btnToggleManzanasLabel = el('span', { text: 'Manzanas' });
+  const btnToggleManzanas = el(
+    'button',
+    {
+      type: 'button',
+      className: 'btn btn-secondary btn-sm hidden',
+      title: 'Mostrar u ocultar manzanas',
+    },
+    icon('grid', { size: 15 }),
+    btnToggleManzanasLabel
+  );
+
+  const btnToggleDeafLabel = el('span', { text: 'Sordos' });
+  const btnToggleDeaf = el(
+    'button',
+    {
+      type: 'button',
+      className: 'btn btn-secondary btn-sm',
+      title: 'Mostrar u ocultar personas sordas en el mapa',
+    },
+    icon('users', { size: 15 }),
+    btnToggleDeafLabel
+  );
+
+  const btnFindMyTerrLabel = el('span', { text: '¿Dónde estoy?' });
+  const btnFindMyTerr = el(
+    'button',
+    {
+      type: 'button',
+      className: 'btn btn-outline btn-sm',
+      title: 'Detectar en qué territorio y manzana te encuentras por GPS',
+    },
+    icon('compass', { size: 15 }),
+    btnFindMyTerrLabel
+  );
+
+  const btnExpandMapLabel = el('span', { text: 'Ampliar' });
+  const btnExpandMap = el(
+    'button',
+    {
+      type: 'button',
+      className: 'btn btn-outline btn-sm',
+      title: 'Ampliar mapa a pantalla completa',
+    },
+    icon('expand', { size: 15 }),
+    btnExpandMapLabel
+  );
+
   const btnToggleCollapse = el('button', {
     type: 'button',
-    className: 'btn btn-outline btn-sm',
-    text: 'Ocultar mapa',
+    className: 'btn btn-ghost btn-sm',
+    text: 'Ocultar',
   });
 
   const inSearch = el('input', {
     id: 'cong-search',
     type: 'search',
     className: 'input',
-    placeholder: 'Buscar por número (ej. 14), sector, encargado o nombre de persona sorda…',
+    placeholder: 'Buscar N°, sector o persona sorda…',
+    ariaLabel: 'Buscar territorio o manzana',
   });
   const filterPills = el('div', { className: 'quick-filter-bar' });
 
@@ -1187,91 +1228,99 @@ export async function renderCongregacionesView(container) {
   }
 
   function renderSummary(cong) {
-    clearNode(summaryStats);
+    clearNode(summaryMetrics);
     clearNode(congActionsWrap);
     if (!cong) return;
     const r = cong.resumen || {};
 
-    summaryStats.appendChild(
-      el(
-        'article',
-        { className: 'stat-card accent-forest' },
-        el('div', { className: 'stat-label', text: 'Territorios numerados' }),
-        el('div', { className: 'stat-value', text: String(r.total_territorios || 0) }),
-        el('div', { className: 'stat-detail', text: `${cong.localidad} · ${cong.nombre}` })
-      )
+    summaryMetrics.appendChild(
+      el('span', {}, el('strong', { text: String(r.total_territorios || 0) }), ' territorios')
     );
-    summaryStats.appendChild(
-      el(
-        'article',
-        { className: 'stat-card accent-olive' },
-        el('div', { className: 'stat-label', text: 'Completados / En curso' }),
-        el('div', { className: 'stat-value', text: `${r.completados || 0} / ${r.en_progreso || 0}` }),
-        el('div', { className: 'stat-detail', text: `${r.pendientes || 0} pendientes de trabajar` })
-      )
+    summaryMetrics.appendChild(
+      el('span', {}, el('strong', { text: String(r.personas_dentro_total || 0) }), ' sordos')
     );
-    summaryStats.appendChild(
-      el(
-        'article',
-        { className: 'stat-card accent-gold' },
-        el('div', { className: 'stat-label', text: 'Manzanas revisadas' }),
-        el('div', { className: 'stat-value', text: `${r.manzanas_completadas || 0} / ${r.total_manzanas || 0}` }),
-        el('div', { className: 'stat-detail', text: r.total_manzanas ? 'Avance acumulado en manzanas' : 'Define manzanas al abrir una tarjeta' })
-      )
-    );
-    summaryStats.appendChild(
-      el(
-        'article',
-        { className: 'stat-card accent-warn' },
-        el('div', { className: 'stat-label', text: 'Sordos en esta congregación' }),
-        el('div', { className: 'stat-value', text: String(r.personas_dentro_total || 0) }),
-        el('div', { className: 'stat-detail', text: 'Detectados automáticamente por GPS' })
-      )
-    );
+    if (r.total_manzanas > 0) {
+      summaryMetrics.appendChild(
+        el(
+          'span',
+          {},
+          el('strong', { text: `${r.manzanas_completadas || 0}/${r.total_manzanas}` }),
+          ' manzanas'
+        )
+      );
+    }
+    if ((r.completados || 0) > 0 || (r.en_progreso || 0) > 0) {
+      summaryMetrics.appendChild(
+        el(
+          'span',
+          {},
+          el('strong', { text: String(r.completados || 0) }),
+          ` completados · `,
+          el('strong', { text: String(r.en_progreso || 0) }),
+          ' en curso'
+        )
+      );
+    }
 
     for (const refMap of cong.mapas_referencia || []) {
       congActionsWrap.appendChild(
-        el('button', {
-          type: 'button',
-          className: 'btn btn-secondary btn-xs',
-          text: refMap.titulo,
-          onClick: () => openReferenceMapModal(cong, refMap),
-        })
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-secondary btn-xs',
+            onClick: () => openReferenceMapModal(cong, refMap),
+          },
+          icon('map', { size: 13 }),
+          el('span', { text: refMap.titulo })
+        )
       );
     }
     if (cong.fuente_url) {
       congActionsWrap.appendChild(
-        el('a', {
-          href: cong.fuente_url,
-          target: '_blank',
-          rel: 'noopener noreferrer',
-          className: 'btn btn-outline btn-xs',
-          text: 'Abrir en Google My Maps',
-        })
+        el(
+          'a',
+          {
+            href: cong.fuente_url,
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            className: 'btn btn-outline btn-xs',
+          },
+          icon('navigation', { size: 13 }),
+          el('span', { text: 'My Maps' })
+        )
       );
     }
     if (isAdmin) {
       congActionsWrap.appendChild(
-        el('button', {
-          type: 'button',
-          className: 'btn btn-secondary btn-xs',
-          text: '+ Territorio manual',
-          onClick: () => openAddManualTerritoryModal(cong),
-        })
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-secondary btn-xs',
+            onClick: () => openAddManualTerritoryModal(cong),
+          },
+          icon('plus', { size: 13 }),
+          el('span', { text: 'Territorio' })
+        )
       );
       congActionsWrap.appendChild(
-        el('button', {
-          type: 'button',
-          className: 'btn btn-outline btn-xs',
-          text: 'Editar / KML',
-          onClick: () => openCongregacionFormModal(cong),
-        })
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-outline btn-xs',
+            onClick: () => openCongregacionFormModal(cong),
+          },
+          icon('edit', { size: 13 }),
+          el('span', { text: 'KML / Editar' })
+        )
       );
       congActionsWrap.appendChild(
         el('button', {
           type: 'button',
           className: 'btn btn-danger btn-xs',
-          text: 'Eliminar congregación',
+          text: 'Eliminar',
           onClick: () =>
             openConfirmModal({
               title: 'Eliminar congregación',
@@ -1295,7 +1344,7 @@ export async function renderCongregacionesView(container) {
     clearNode(filterPills);
     const opts = [
       { key: '', label: 'Todos' },
-      { key: 'con_sordos', label: 'Con sordos registrados' },
+      { key: 'con_sordos', label: 'Con sordos' },
       { key: 'pendiente', label: 'Pendientes' },
       { key: 'en_progreso', label: 'En progreso' },
       { key: 'completado', label: 'Completados' },
@@ -1322,7 +1371,7 @@ export async function renderCongregacionesView(container) {
     clearNode(gridContainer);
     if (!cong) return;
     const filtered = getFilteredTerritorios(cong);
-    gridHeaderTitle.textContent = `${cong.nombre} — Territorios y tarjetas (${filtered.length} de ${cong.territorios.length})`;
+    gridHeaderTitle.textContent = `Tarjetas (${filtered.length} de ${cong.territorios.length})`;
 
     if (!filtered.length) {
       gridContainer.appendChild(
@@ -1385,15 +1434,17 @@ export async function renderCongregacionesView(container) {
             createBadge(stMeta.label, stMeta.badge)
           ),
           t.sector ? el('div', { className: 'activity-meta', text: t.sector }) : null,
-          el(
-            'div',
-            { className: 'activity-meta' },
-            mzTotal > 0
-              ? `Manzanas: ${mzDone}/${mzTotal} revisadas`
-              : deafCount > 0
-                ? `${deafCount} persona(s) sorda(s) en este sector`
-                : 'Toca para ver tarjeta de manzanas'
-          )
+          mzTotal > 0 || deafCount > 0
+            ? el('div', {
+                className: 'activity-meta',
+                text: [
+                  mzTotal > 0 ? `Mz ${mzDone}/${mzTotal}` : '',
+                  deafCount > 0 ? `${deafCount} sordo${deafCount > 1 ? 's' : ''}` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · '),
+              })
+            : null
         )
       );
       gridContainer.appendChild(card);
@@ -1481,7 +1532,7 @@ export async function renderCongregacionesView(container) {
       }
     }
 
-    mapSubtitle.textContent = `${filtered.length} territorio(s) visibles · Haz clic en cualquier número o polígono para abrir su tarjeta de manzanas`;
+    mapSubtitle.textContent = `${filtered.length} territorio(s) visibles · Toca un número para abrir su ficha`;
 
     if (fit && bounds.length) {
       mapInstance.fitBounds(bounds, { padding: [26, 26], maxZoom: 16 });
@@ -1599,7 +1650,7 @@ export async function renderCongregacionesView(container) {
     }
 
     btnEnableMap.disabled = true;
-    btnEnableMap.textContent = 'Cargando mapa…';
+    btnEnableMapLabel.textContent = 'Cargando…';
     mapStatus.classList.add('hidden');
 
     try {
@@ -1632,12 +1683,12 @@ export async function renderCongregacionesView(container) {
       syncMapSize();
 
       btnEnableMap.disabled = false;
-      btnEnableMap.textContent = 'Centrar territorios';
+      btnEnableMapLabel.textContent = 'Centrar';
       btnEnableMap.classList.remove('btn-primary');
-      btnEnableMap.classList.add('btn-secondary');
+      btnEnableMap.classList.add('btn-outline');
     } catch (err) {
       btnEnableMap.disabled = false;
-      btnEnableMap.textContent = 'Reintentar mapa';
+      btnEnableMapLabel.textContent = 'Reintentar';
       mapStatus.textContent = err.message;
       mapStatus.classList.remove('hidden');
     }
@@ -1653,7 +1704,7 @@ export async function renderCongregacionesView(container) {
       renderMapPolygons(cong, true);
       renderUserGps(cong);
     } else if (cong) {
-      mapSubtitle.textContent = `${cong.territorios.length} territorio(s) listos en ${cong.nombre} · Toca cualquier polígono o tarjeta inferior para ver las manzanas`;
+      mapSubtitle.textContent = `${cong.territorios.length} territorio(s) en ${cong.nombre}`;
     }
   }
 
@@ -1668,14 +1719,14 @@ export async function renderCongregacionesView(container) {
   btnEnableMap.addEventListener('click', activateMap);
   btnToggleManzanas.addEventListener('click', () => {
     showManzanasOverlay = !showManzanasOverlay;
-    btnToggleManzanas.textContent = showManzanasOverlay ? 'Manzanas: ON' : 'Manzanas: OFF';
+    btnToggleManzanasLabel.textContent = showManzanasOverlay ? 'Manzanas' : 'Sin manzanas';
     btnToggleManzanas.classList.toggle('btn-secondary', showManzanasOverlay);
     btnToggleManzanas.classList.toggle('btn-outline', !showManzanasOverlay);
     renderMapPolygons(getActiveCong(), false);
   });
   btnToggleDeaf.addEventListener('click', () => {
     showDeafOverlay = !showDeafOverlay;
-    btnToggleDeaf.textContent = showDeafOverlay ? 'Sordos en mapa: ON' : 'Sordos en mapa: OFF';
+    btnToggleDeafLabel.textContent = showDeafOverlay ? 'Sordos' : 'Sin sordos';
     btnToggleDeaf.classList.toggle('btn-secondary', showDeafOverlay);
     btnToggleDeaf.classList.toggle('btn-outline', !showDeafOverlay);
     renderMapPolygons(getActiveCong(), false);
@@ -1687,11 +1738,11 @@ export async function renderCongregacionesView(container) {
       return;
     }
     btnFindMyTerr.disabled = true;
-    btnFindMyTerr.textContent = 'Ubicando…';
+    btnFindMyTerrLabel.textContent = 'Ubicando…';
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
         btnFindMyTerr.disabled = false;
-        btnFindMyTerr.textContent = '¿En qué territorio estoy?';
+        btnFindMyTerrLabel.textContent = '¿Dónde estoy?';
         userLocation = { lat: pos.coords.latitude, lng: pos.coords.longitude };
         if (!mapInstance && isRealBrowser) await activateMap();
         renderUserGps(getActiveCong());
@@ -1699,7 +1750,7 @@ export async function renderCongregacionesView(container) {
       },
       () => {
         btnFindMyTerr.disabled = false;
-        btnFindMyTerr.textContent = '¿En qué territorio estoy?';
+        btnFindMyTerrLabel.textContent = '¿Dónde estoy?';
         showToast('No se pudo obtener tu ubicación GPS.', 'error');
       },
       { enableHighAccuracy: true, timeout: 10000 }
@@ -1713,20 +1764,20 @@ export async function renderCongregacionesView(container) {
     renderMapPolygons(cong, false);
   });
 
-  const mapBody = el('div', { className: 'card-body' }, gpsNotice, mapStatus, mapHost);
+  const mapBody = el('div', { className: 'card-body', style: { padding: 0 } }, gpsNotice, mapStatus, mapHost);
   const mapCard = el(
     'section',
-    { className: 'card' },
+    { className: 'map-protagonist-card' },
     el(
       'div',
       { className: 'card-header' },
       el(
         'div',
         {},
-        el('h2', { className: 'card-title', text: 'Mapa de territorios numerados por congregación' }),
+        el('h2', { className: 'card-title', text: 'Mapa de territorios' }),
         mapSubtitle
       ),
-      el('div', { className: 'map-header-actions' }, btnEnableMap, btnToggleManzanas, btnToggleDeaf, btnFindMyTerr, btnExpandMap, btnToggleCollapse)
+      el('div', { className: 'map-header-actions' }, btnFindMyTerr, btnToggleDeaf, btnToggleManzanas, btnEnableMap, btnExpandMap, btnToggleCollapse)
     ),
     mapBody
   );
@@ -1741,13 +1792,13 @@ export async function renderCongregacionesView(container) {
     if (isExpanded && isCollapsed) {
       isCollapsed = false;
       mapBody.classList.remove('hidden');
-      btnToggleCollapse.textContent = 'Ocultar mapa';
+      btnToggleCollapse.textContent = 'Ocultar';
     }
     mapCard.classList.toggle('map-card-expanded', isExpanded);
     document.body?.classList?.toggle('map-expanded-open', isExpanded);
-    btnExpandMap.textContent = isExpanded ? 'Contraer mapa' : 'Extender mapa';
+    btnExpandMapLabel.textContent = isExpanded ? 'Contraer' : 'Ampliar';
     btnExpandMap.classList.toggle('btn-primary', isExpanded);
-    btnExpandMap.classList.toggle('btn-secondary', !isExpanded);
+    btnExpandMap.classList.toggle('btn-outline', !isExpanded);
     if (isExpanded) {
       document.addEventListener('keydown', handleExpandEscape);
     } else {
@@ -1776,7 +1827,9 @@ export async function renderCongregacionesView(container) {
       setExpanded(false);
     }
     mapBody.classList.toggle('hidden', isCollapsed);
-    btnToggleCollapse.textContent = isCollapsed ? 'Mostrar mapa' : 'Ocultar mapa';
+    btnToggleCollapse.textContent = isCollapsed ? 'Mostrar' : 'Ocultar';
+    btnToggleCollapse.classList.toggle('btn-primary', isCollapsed);
+    btnToggleCollapse.classList.toggle('btn-ghost', !isCollapsed);
     if (!isCollapsed) syncMapSize();
   });
 
@@ -1786,34 +1839,18 @@ export async function renderCongregacionesView(container) {
     el(
       'div',
       { className: 'card-header' },
-      el(
-        'div',
-        {},
-        gridHeaderTitle,
-        el('p', {
-          className: 'card-subtitle',
-          text: 'Toca cualquier tarjeta para ver sus calles, manzanas numeradas, personas sordas dentro y marcar el avance.',
-        })
-      ),
-      congActionsWrap
+      gridHeaderTitle,
+      filterPills
     ),
     el(
       'div',
       { className: 'card-body', style: { display: 'grid', gap: '14px' } },
-      el('div', { className: 'field' }, inSearch),
-      filterPills,
+      el('div', { className: 'search-input-wrap' }, icon('search', { size: 16 }), inSearch),
       gridContainer
     )
   );
 
-  // Construir layout
-  container.appendChild(
-    el(
-      'div',
-      { className: 'alert alert-info' },
-      'Guía de territorios y manzanas de las congregaciones de español de Osorno: selecciona una congregación, abre cualquier tarjeta para ver sus manzanas numeradas y compárala con los registros de personas sordas.'
-    )
-  );
+  // Construir layout limpio (sin banners repetitivos)
   container.appendChild(congTabsBar);
 
   if (!congregaciones.length) {
@@ -1840,7 +1877,7 @@ export async function renderCongregacionesView(container) {
     return;
   }
 
-  container.appendChild(summaryStats);
+  container.appendChild(summaryRibbon);
   container.appendChild(mapCard);
   container.appendChild(gridCard);
 

@@ -56,71 +56,18 @@ export async function renderEstadisticasView(container, { navigateTo }) {
   container.appendChild(
     el(
       'section',
-      { className: 'stats-grid', ariaLabel: 'Resumen estadístico' },
-      el(
-        'article',
-        { className: 'stat-card accent-forest' },
-        el('div', { className: 'stat-label', text: 'Total de personas' }),
-        el('div', { className: 'stat-value', text: String(total) }),
-        el('div', { className: 'stat-detail', text: 'Base total de registros actuales' })
-      ),
-      el(
-        'article',
-        { className: 'stat-card accent-olive' },
-        el('div', { className: 'stat-label', text: 'Registros confirmados' }),
-        el('div', { className: 'stat-value', text: String(est.confirmados || 0) }),
-        el('div', { className: 'stat-detail', text: `${pct(est.confirmados)} del total` })
-      ),
-      el(
-        'article',
-        { className: 'stat-card accent-warn' },
-        el('div', { className: 'stat-label', text: 'Registros pendientes' }),
-        el('div', { className: 'stat-value', text: String(pendientesTotales) }),
-        el('div', {
-          className: 'stat-detail',
-          text: `${est.pendientes_actualizacion || 0} actualizar · ${est.por_confirmar || 0} confirmar · ${est.requieren_visita || 0} visita`,
-        })
-      ),
-      el(
-        'article',
-        { className: 'stat-card accent-gold' },
-        el('div', { className: 'stat-label', text: 'Necesitan interpretación' }),
-        el('div', { className: 'stat-value', text: String(stats.comunicacion?.necesita_interpretacion?.si || 0) }),
-        el('div', {
-          className: 'stat-detail',
-          text: `${stats.comunicacion?.necesita_interpretacion?.sin_dato || 0} registros sin dato informado`,
-        })
-      )
-    )
-  );
-
-  // Cobertura territorial y calidad de fichas
-  container.appendChild(
-    el(
-      'section',
-      { className: 'card', style: { marginBottom: '20px' } },
+      { className: 'cong-summary-ribbon', ariaLabel: 'Resumen estadístico' },
       el(
         'div',
-        { className: 'card-header' },
-        el(
-          'div',
-          {},
-          el('h2', { className: 'card-title', text: 'Cobertura territorial y calidad de fichas' }),
-          el('p', { className: 'card-subtitle', text: 'Indicadores clave para mantener la base territorial completa y actualizada' })
-        )
-      ),
-      el(
-        'div',
-        { className: 'card-body' },
-        el(
-          'div',
-          { className: 'detail-grid' },
-          el('div', { className: 'detail-item' }, el('span', { className: 'detail-label', text: 'Con ubicación GPS' }), el('span', { className: 'detail-val', text: `${cob.con_gps || 0} / ${total} (${pct(cob.con_gps)})` })),
-          el('div', { className: 'detail-item' }, el('span', { className: 'detail-label', text: 'Con sector asignado' }), el('span', { className: 'detail-val', text: `${cob.con_sector || 0} / ${total} (${pct(cob.con_sector)})` })),
-          el('div', { className: 'detail-item' }, el('span', { className: 'detail-label', text: 'Visitados (últimos 90 días)' }), el('span', { className: 'detail-val', text: `${cob.visitados_90d || 0} / ${total} (${pct(cob.visitados_90d)})` })),
-          el('div', { className: 'detail-item' }, el('span', { className: 'detail-label', text: 'Con teléfono / WhatsApp' }), el('span', { className: 'detail-val', text: `${cob.con_telefono || 0} / ${total}` })),
-          el('div', { className: 'detail-item' }, el('span', { className: 'detail-label', text: 'Límites territoriales en mapa' }), el('span', { className: 'detail-val', text: `${cob.territorios_activos || 0} zonas activas` }))
-        )
+        { className: 'cong-metrics-inline' },
+        el('span', {}, el('strong', { text: String(total) }), ' personas'),
+        el('span', {}, el('strong', { text: `${est.confirmados || 0}` }), ` confirmados (${pct(est.confirmados)})`),
+        el('span', {}, el('strong', { text: String(pendientesTotales) }), ' pendientes'),
+        el('span', {}, el('strong', { text: `${cob.con_gps || 0}` }), ` con GPS (${pct(cob.con_gps)})`),
+        el('span', {}, el('strong', { text: String(cob.visitados_90d || 0) }), ' visitados 90d'),
+        el('span', {}, el('strong', { text: String(cob.con_sector || 0) }), ' con sector'),
+        el('span', {}, el('strong', { text: String(cob.con_telefono || 0) }), ' con teléfono'),
+        el('span', {}, el('strong', { text: String(cob.territorios_activos || 0) }), ' zonas en mapa')
       )
     )
   );
@@ -137,10 +84,10 @@ export async function renderEstadisticasView(container, { navigateTo }) {
         el(
           'div',
           {},
-          el('h2', { className: 'card-title', text: 'Preferencias de comunicación y necesidades de interpretación' }),
+          el('h2', { className: 'card-title', text: 'Comunicación y LSCh' }),
           el('p', {
             className: 'card-subtitle',
-            text: 'Los porcentajes se muestran exclusivamente sobre los registros con dato informado para evitar interpretaciones erróneas.',
+            text: 'Porcentajes calculados solo sobre fichas con dato informado.',
           })
         )
       ),
@@ -150,9 +97,9 @@ export async function renderEstadisticasView(container, { navigateTo }) {
         el(
           'div',
           { className: 'grid-3', style: { marginBottom: '20px' } },
-          renderCommunicationMetricCard('Uso de Lengua de Señas Chilena (LSCh)', comm.usa_lsch),
-          renderCommunicationMetricCard('Preferencia de comunicación escrita', comm.prefiere_escrita),
-          renderCommunicationMetricCard('Necesidad de interpretación', comm.necesita_interpretacion)
+          renderCommunicationMetricCard('Utiliza LSCh', comm.usa_lsch),
+          renderCommunicationMetricCard('Prefiere escrita', comm.prefiere_escrita),
+          renderCommunicationMetricCard('Requiere intérprete', comm.necesita_interpretacion)
         ),
         el(
           'div',

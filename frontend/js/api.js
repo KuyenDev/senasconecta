@@ -19,6 +19,7 @@ export function syncStateFromDataset(dataset) {
   state.localidades = dataset.localidades || [];
   state.territorios = dataset.territorios || [];
   state.congregaciones = dataset.congregaciones || [];
+  state.salidas = dataset.salidas || [];
   state.meta = dataset.meta || null;
   state.previewMode = isPreviewActive();
   state.previewLabel = state.previewMode ? (dataset.meta?.fuentes_excel?.[0] || 'Archivo local') : null;
@@ -32,12 +33,13 @@ export async function refreshReferenceData(forceReload = false) {
 }
 
 export async function syncRemoteDataFromGitHub(token) {
-  const [categorias, localidades, personas, territorios, congregaciones, meta] = await Promise.all([
+  const [categorias, localidades, personas, territorios, congregaciones, salidas, meta] = await Promise.all([
     fetchRawJsonFromGitHub('frontend/data/categorias.json', token),
     fetchRawJsonFromGitHub('frontend/data/localidades.json', token),
     fetchRawJsonFromGitHub('frontend/data/personas.json', token),
     fetchRawJsonFromGitHub('frontend/data/territorios.json', token).catch(() => null),
     fetchRawJsonFromGitHub('frontend/data/congregaciones_territorios.json', token).catch(() => null),
+    fetchRawJsonFromGitHub('frontend/data/salidas.json', token).catch(() => null),
     fetchRawJsonFromGitHub('frontend/data/meta.json', token).catch(() => null),
   ]);
   const snapshot = replacePublishedSnapshotFromRemote({
@@ -46,6 +48,7 @@ export async function syncRemoteDataFromGitHub(token) {
     personas: Array.isArray(personas) ? personas : [],
     territorios: Array.isArray(territorios) ? territorios : state.territorios,
     congregaciones: Array.isArray(congregaciones) ? congregaciones : state.congregaciones,
+    salidas: Array.isArray(salidas) ? salidas : state.salidas,
     meta,
   });
   const active = await getActiveDataset(false);

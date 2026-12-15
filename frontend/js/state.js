@@ -4,10 +4,12 @@ export const state = {
   localidades: [],
   territorios: [],
   congregaciones: [],
+  salidas: [],
   meta: null,
   personasFilterPreset: null,
   mapActionPreset: null,
   congregacionesPreset: null,
+  predicacionPreset: null,
   previewMode: false,
   previewLabel: null,
   // Sesión de administrador GitHub (@KuyenDev)

@@ -12,8 +12,15 @@ import {
   openTerritorioFormModal,
 } from '../adminModals.js';
 import { apiFetch, refreshReferenceData } from '../api.js';
-import { openPersonDetailModal, renderLoading, showToast } from '../components.js';
+import {
+  buildCommChips,
+  createStatusChip,
+  openPersonDetailModal,
+  renderLoading,
+  showToast,
+} from '../components.js';
 import { normalizeText, suggestTerritoryForPoint, updatePersona } from '../dataStore.js';
+import { icon } from '../icons.js';
 import { loadLeafletAssets } from '../leafletLoader.js';
 import { state } from '../state.js';
 import {
@@ -25,18 +32,16 @@ import {
   formatDistanceKm,
   fullName,
   getCategoryLabel,
-  getStatusBadgeClass,
   hasCoords,
   haversineKm,
-  triBoolLabel,
 } from '../utils.js';
 
 const STATUS_MARKER_STYLE = {
-  confirmado: { fill: '#2e6f40', label: 'Confirmado' },
-  pendiente_actualizacion: { fill: '#c6932d', label: 'Pendiente / Por confirmar' },
-  por_confirmar: { fill: '#c6932d', label: 'Pendiente / Por confirmar' },
+  confirmado: { fill: '#2a6e44', label: 'Confirmado' },
+  pendiente_actualizacion: { fill: '#c28d2e', label: 'Pendiente / Por confirmar' },
+  por_confirmar: { fill: '#c28d2e', label: 'Pendiente / Por confirmar' },
   requiere_visita: { fill: '#b84a39', label: 'Requiere visita' },
-  inactivo: { fill: '#6b7280', label: 'Inactivo / Trasladado' },
+  inactivo: { fill: '#6b7570', label: 'Inactivo / Trasladado' },
 };
 
 async function fetchAllPersonas() {
@@ -89,22 +94,14 @@ export async function renderMapaView(container, { navigateTo }) {
 
   clearNode(container);
 
-  container.appendChild(
-    el(
-      'div',
-      { className: 'alert alert-info' },
-      isAdmin
-        ? 'Modo Editor en mapa activo: puedes tocar el mapa para agregar nuevas personas, activar "Mover pines" para reubicar casas arrastrando, ubicar personas sin GPS o dibujar zonas territoriales.'
-        : 'Mapa territorial gratuito del Grupo Señas Osorno: visualiza marcadores por persona, límites de sectores (vista calles o satélite), activa tu GPS para ver personas cercanas y abre rutas en Google Maps o Waze.'
-    )
-  );
-
   // Estado de filtros y modos interactivos
   let selectedLocId = '';
   let selectedSector = '';
   let selectedEstado = '';
   let selectedLsch = '';
   let searchQuery = '';
+  let filtersOpen = false;
+  let bottomTab = 'rutas'; // 'rutas' | 'localidades'
   let showBoundaries = true;
   let userLocation = null; // { lat, lng }
   let sortByDistance = false;
@@ -159,16 +156,130 @@ export async function renderMapaView(container, { navigateTo }) {
     type: 'search',
     className: 'input',
     placeholder: 'Buscar persona, sector o dirección…',
+    ariaLabel: 'Buscar en el mapa',
   });
 
-  const toolbar = el(
+  const filterCountBadge = el('span', { className: 'filter-count-dot hidden', text: '0' });
+  const btnToggleFilters = el(
+    'button',
+    {
+      type: 'button',
+      className: 'btn btn-outline btn-sm filter-toggle-btn',
+      ariaExpanded: 'false',
+      onClick: () => {
+        filtersOpen = !filtersOpen;
+        filterDrawer.classList.toggle('hidden', !filtersOpen);
+        btnToggleFilters.setAttribute('aria-expanded', String(filtersOpen));
+      },
+    },
+    icon('sliders', { size: 15 }),
+    el('span', { text: 'Filtros' }),
+    filterCountBadge
+  );
+
+  const activeFiltersRow = el('div', { className: 'active-filters-row hidden', role: 'group', ariaLabel: 'Filtros activos' });
+
+  function clearAllMapFilters() {
+    selectedLocId = '';
+    selectedSector = '';
+    selectedEstado = '';
+    selectedLsch = '';
+    searchQuery = '';
+    selLoc.value = '';
+    populateSectorOptions();
+    selEstado.value = '';
+    selLsch.value = '';
+    inSearch.value = '';
+    renderActiveFilterChips();
+    refreshAllSections(true);
+  }
+
+  function renderActiveFilterChips() {
+    clearNode(activeFiltersRow);
+    const chips = [];
+    if (selectedLocId) {
+      const locName = localidades.find((l) => String(l.id) === selectedLocId)?.nombre || 'Localidad';
+      chips.push({
+        label: locName,
+        clear: () => {
+          selectedLocId = '';
+          selLoc.value = '';
+          populateSectorOptions();
+        },
+      });
+    }
+    if (selectedSector) {
+      chips.push({
+        label: `Sector: ${selectedSector}`,
+        clear: () => {
+          selectedSector = '';
+          selSector.value = '';
+        },
+      });
+    }
+    if (selectedEstado) {
+      chips.push({
+        label: getCategoryLabel(state.categorias, 'estado_registro', selectedEstado, selectedEstado),
+        clear: () => {
+          selectedEstado = '';
+          selEstado.value = '';
+        },
+      });
+    }
+    if (selectedLsch) {
+      chips.push({
+        label: selectedLsch === '1' ? 'Usa LSCh' : selectedLsch === '0' ? 'No usa LSCh' : 'LSCh sin dato',
+        clear: () => {
+          selectedLsch = '';
+          selLsch.value = '';
+        },
+      });
+    }
+
+    filterCountBadge.textContent = String(chips.length);
+    filterCountBadge.classList.toggle('hidden', chips.length === 0);
+    activeFiltersRow.classList.toggle('hidden', chips.length === 0);
+
+    for (const c of chips) {
+      activeFiltersRow.appendChild(
+        el('button', {
+          type: 'button',
+          className: 'active-filter-chip',
+          text: `${c.label} ✕`,
+          onClick: () => {
+            c.clear();
+            renderActiveFilterChips();
+            refreshAllSections(true);
+          },
+        })
+      );
+    }
+  }
+
+  const filterDrawer = el(
     'section',
-    { className: 'toolbar', ariaLabel: 'Filtros territoriales' },
+    { className: 'filter-drawer hidden', ariaLabel: 'Filtros territoriales' },
     el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'map-filter-loc', text: 'Localidad' }), selLoc),
     el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'map-filter-sector-sel', text: 'Sector' }), selSector),
     el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'map-filter-estado', text: 'Estado' }), selEstado),
     el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'map-filter-lsch', text: 'LSCh' }), selLsch),
-    el('div', { className: 'field field-grow' }, el('label', { className: 'field-label', for: 'map-filter-sector', text: 'Nombre o dirección' }), inSearch)
+    el(
+      'div',
+      { className: 'field' },
+      el('button', {
+        type: 'button',
+        className: 'btn btn-outline btn-sm',
+        text: 'Limpiar',
+        onClick: clearAllMapFilters,
+      })
+    )
+  );
+
+  const toolbar = el(
+    'section',
+    { className: 'search-toolbar-clean', ariaLabel: 'Búsqueda en el mapa' },
+    el('div', { className: 'search-input-wrap' }, icon('search', { size: 16 }), inSearch),
+    btnToggleFilters
   );
 
   function getFilteredLocalidades() {
@@ -218,54 +329,75 @@ export async function renderMapaView(container, { navigateTo }) {
   const modeBanner = el('div', { className: 'map-mode-banner hidden', role: 'status' });
   const adminMapTools = el('div', { className: 'map-admin-toolbar' });
   const mapSubtitle = el('p', { className: 'card-subtitle' });
-  const mapHintEl = el('p', { className: 'field-hint', style: { marginTop: '8px' } });
-  const unlocatedBox = el('div', { className: 'hidden', style: { marginTop: '10px' } });
+  const mapHintEl = el('p', { className: 'field-hint', style: { margin: 0 } });
+  const unlocatedBox = el('div', { className: 'hidden' });
   const locationsListBody = el('div', { className: 'card-body' });
   const cardsGrid = el('div', { className: 'grid-3' });
 
   const legend = el(
     'div',
-    { className: 'map-legend', ariaLabel: 'Leyenda de colores de marcadores' },
-    el('span', { className: 'map-legend-item' }, el('span', { className: 'map-legend-dot', style: { background: '#2e6f40' } }), 'Confirmado'),
-    el('span', { className: 'map-legend-item' }, el('span', { className: 'map-legend-dot', style: { background: '#c6932d' } }), 'Pendiente / Por confirmar'),
-    el('span', { className: 'map-legend-item' }, el('span', { className: 'map-legend-dot', style: { background: '#b84a39' } }), 'Requiere visita'),
-    el('span', { className: 'map-legend-item' }, el('span', { className: 'map-legend-dot', style: { background: '#6b7280' } }), 'Inactivo')
+    { className: 'map-legend', style: { marginTop: 0 }, ariaLabel: 'Leyenda de colores de marcadores' },
+    el('span', { className: 'map-legend-item' }, el('span', { className: 'map-legend-dot', style: { background: '#2a6e44' } }), 'Confirmado'),
+    el('span', { className: 'map-legend-item' }, el('span', { className: 'map-legend-dot', style: { background: '#c28d2e' } }), 'Por confirmar'),
+    el('span', { className: 'map-legend-item' }, el('span', { className: 'map-legend-dot', style: { background: '#b84a39' } }), 'Visitar'),
+    el('span', { className: 'map-legend-item' }, el('span', { className: 'map-legend-dot', style: { background: '#6b7570' } }), 'Inactivo')
   );
 
-  const btnEnableMap = el('button', {
-    type: 'button',
-    className: 'btn btn-primary btn-sm',
-    text: 'Activar mapa con marcadores (Gratuito)',
-  });
+  const btnEnableMapLabel = el('span', { text: 'Activar mapa' });
+  const btnEnableMap = el(
+    'button',
+    {
+      type: 'button',
+      className: 'btn btn-primary btn-sm',
+      title: 'Centrar o activar el mapa interactivo',
+    },
+    icon('map', { size: 15 }),
+    btnEnableMapLabel
+  );
 
-  const btnToggleBoundaries = el('button', {
-    type: 'button',
-    className: 'btn btn-secondary btn-sm',
-    text: 'Límites: ON',
-    title: 'Mostrar u ocultar polígonos de límites territoriales',
-  });
+  const btnToggleBoundariesLabel = el('span', { text: 'Límites' });
+  const btnToggleBoundaries = el(
+    'button',
+    {
+      type: 'button',
+      className: 'btn btn-secondary btn-sm',
+      title: 'Mostrar u ocultar límites territoriales',
+    },
+    icon('layers', { size: 15 }),
+    btnToggleBoundariesLabel
+  );
 
-  const btnMyGps = el('button', {
-    type: 'button',
-    className: 'btn btn-outline btn-sm',
-    text: 'Mi ubicación',
-    title: 'Mostrar tu ubicación GPS y ordenar personas cercanas',
-  });
+  const btnMyGpsLabel = el('span', { text: 'Mi GPS' });
+  const btnMyGps = el(
+    'button',
+    {
+      type: 'button',
+      className: 'btn btn-outline btn-sm',
+      title: 'Mostrar tu ubicación GPS y ordenar personas cercanas',
+    },
+    icon('compass', { size: 15 }),
+    btnMyGpsLabel
+  );
 
-  const btnExpandMap = el('button', {
-    type: 'button',
-    className: 'btn btn-secondary btn-sm',
-    text: 'Extender mapa',
-    ariaExpanded: 'false',
-    title: 'Ampliar el mapa a pantalla completa',
-  });
+  const btnExpandMapLabel = el('span', { text: 'Ampliar' });
+  const btnExpandMap = el(
+    'button',
+    {
+      type: 'button',
+      className: 'btn btn-outline btn-sm',
+      ariaExpanded: 'false',
+      title: 'Ampliar el mapa a pantalla completa',
+    },
+    icon('expand', { size: 15 }),
+    btnExpandMapLabel
+  );
 
   const btnToggleCollapse = el('button', {
     type: 'button',
-    className: 'btn btn-outline btn-sm',
-    text: 'Ocultar mapa',
+    className: 'btn btn-ghost btn-sm',
+    text: 'Ocultar',
     ariaExpanded: 'true',
-    title: 'Ocultar o volver a mostrar el panel del mapa',
+    title: 'Ocultar o volver a mostrar el mapa',
   });
 
   let mapInstance = null;
@@ -645,24 +777,17 @@ export async function renderMapaView(container, { navigateTo }) {
           'div',
           { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
           el('strong', { text: fullName(persona) }),
-          createBadge(
-            getCategoryLabel(state.categorias, 'estado_registro', persona.estado, persona.estado),
-            getStatusBadgeClass(persona.estado)
-          )
+          createStatusChip(persona.estado, state.categorias, { compact: true })
         ),
         el('div', {
           className: 'activity-meta',
-          text: `${persona.codigo_interno} · ${persona.localidad_nombre}${persona.sector ? ` · ${persona.sector}` : ''}${distText}`,
+          text: `${persona.localidad_nombre}${persona.sector ? ` · ${persona.sector}` : ''}${distText}`,
         }),
-        persona.direccion ? el('div', { text: `Dirección: ${persona.direccion}` }) : null,
-        el('div', {
-          text: `LSCh: ${triBoolLabel(persona.usa_lsch)}${persona.medio_comunicacion ? ` · ${getCategoryLabel(state.categorias, 'medio_comunicacion', persona.medio_comunicacion)}` : ''}`,
-        }),
-        persona.observaciones
-          ? el('div', { className: 'activity-meta', text: `Notas: ${persona.observaciones}` })
-          : persona.proxima_accion
-            ? el('div', { className: 'activity-meta', text: `Próxima acción: ${persona.proxima_accion}` })
-            : null,
+        persona.direccion ? el('div', { style: { fontSize: '0.82rem' }, text: persona.direccion }) : null,
+        (() => {
+          const popupComm = buildCommChips(persona, state.categorias, { compact: true, hideEmpty: true });
+          return popupComm.length ? el('div', { className: 'person-comm-chips' }, popupComm.slice(0, 2)) : null;
+        })(),
         el(
           'div',
           { className: 'map-popup-actions' },
@@ -694,7 +819,7 @@ export async function renderMapaView(container, { navigateTo }) {
                 target: '_blank',
                 rel: 'noopener noreferrer',
                 className: 'btn btn-primary btn-xs',
-                text: 'Google Maps',
+                text: 'Maps',
               })
             : null,
           wazeUrl
@@ -729,15 +854,15 @@ export async function renderMapaView(container, { navigateTo }) {
     const withMapsOnly = missingCoords.filter((p) => Boolean(buildGoogleMapsUrl(p)));
     const locsWithCoords = getFilteredLocalidades().filter(hasCoords);
 
-    mapSubtitle.textContent = `${withPersonCoords.length} marcador(es) · ${territorios.length} límite(s) territorial(es) · ${withMapsOnly.length} con dirección/enlace`;
+    mapSubtitle.textContent = `${withPersonCoords.length} marcador(es) · ${territorios.length} límite(s)${missingCoords.length ? ` · ${missingCoords.length} sin GPS` : ''}`;
 
     if (!withPersonCoords.length && !locsWithCoords.length) {
       mapHintEl.textContent = isAdmin
-        ? 'Activa el mapa y usa "+ Agregar persona en mapa" o ubica fichas sin GPS tocando el mapa.'
-        : 'Para ver marcadores en el mapa, agrega coordenadas o un enlace de Google Maps por persona.';
+        ? 'Usa "+ Persona" o ubica fichas sin GPS tocando el mapa.'
+        : 'Agrega coordenadas o enlaces de Google Maps para mostrar pines.';
       mapHintEl.classList.remove('hidden');
-    } else if (missingCoords.length > 0) {
-      mapHintEl.textContent = `${missingCoords.length} persona(s) del filtro aún no tienen coordenadas GPS exactas.`;
+    } else if (missingCoords.length > 0 && !isAdmin) {
+      mapHintEl.textContent = `${missingCoords.length} ficha(s) sin GPS exacto (${withMapsOnly.length} con dirección).`;
       mapHintEl.classList.remove('hidden');
     } else {
       mapHintEl.classList.add('hidden');
@@ -774,6 +899,7 @@ export async function renderMapaView(container, { navigateTo }) {
     const filteredPeople = getFilteredPersonas();
     const withMaps = filteredPeople.filter((p) => Boolean(buildGoogleMapsUrl(p)) || isAdmin);
 
+    btnTabRutas.textContent = `Rutas (${withMaps.length})`;
     if (!filteredPeople.length) {
       locationsListBody.appendChild(
         el('p', { className: 'field-hint', text: 'No hay personas que coincidan con los filtros seleccionados.' })
@@ -825,14 +951,7 @@ export async function renderMapaView(container, { navigateTo }) {
             p.direccion ? el('div', { text: p.direccion }) : null,
             el('div', { className: 'activity-meta', text: ubicText })
           ),
-          el(
-            'td',
-            {},
-            createBadge(
-              getCategoryLabel(state.categorias, 'estado_registro', p.estado, p.estado),
-              getStatusBadgeClass(p.estado)
-            )
-          ),
+          el('td', {}, createStatusChip(p.estado, state.categorias, { compact: true })),
           el(
             'td',
             {},
@@ -910,6 +1029,7 @@ export async function renderMapaView(container, { navigateTo }) {
   function renderTerritoryCards() {
     clearNode(cardsGrid);
     const filtered = getFilteredLocalidades();
+    btnTabLocs.textContent = `Localidades (${filtered.length})`;
 
     if (!filtered.length) {
       cardsGrid.appendChild(
@@ -1015,7 +1135,7 @@ export async function renderMapaView(container, { navigateTo }) {
     }
 
     btnEnableMap.disabled = true;
-    btnEnableMap.textContent = 'Cargando mapa gratuito…';
+    btnEnableMapLabel.textContent = 'Cargando…';
     mapStatus.classList.add('hidden');
 
     try {
@@ -1109,16 +1229,16 @@ export async function renderMapaView(container, { navigateTo }) {
       syncMapSize();
 
       btnEnableMap.disabled = false;
-      btnEnableMap.textContent = 'Centrar marcadores';
+      btnEnableMapLabel.textContent = 'Centrar';
       btnEnableMap.classList.remove('btn-primary');
-      btnEnableMap.classList.add('btn-secondary');
+      btnEnableMap.classList.add('btn-outline');
 
       if (preset?.startDrawZone && isAdmin) {
         setMapEditMode('draw_zone');
       }
     } catch (err) {
       btnEnableMap.disabled = false;
-      btnEnableMap.textContent = 'Reintentar mapa gratuito';
+      btnEnableMapLabel.textContent = 'Reintentar';
       mapStatus.textContent = err.message;
       mapStatus.classList.remove('hidden');
       showToast('Mapa no disponible; usa el listado con enlaces directos a Google Maps.', 'info');
@@ -1129,7 +1249,7 @@ export async function renderMapaView(container, { navigateTo }) {
 
   btnToggleBoundaries.addEventListener('click', () => {
     showBoundaries = !showBoundaries;
-    btnToggleBoundaries.textContent = showBoundaries ? 'Límites: ON' : 'Límites: OFF';
+    btnToggleBoundariesLabel.textContent = showBoundaries ? 'Límites' : 'Sin límites';
     btnToggleBoundaries.classList.toggle('btn-secondary', showBoundaries);
     btnToggleBoundaries.classList.toggle('btn-outline', !showBoundaries);
     renderBoundaryPolygons();
@@ -1141,11 +1261,11 @@ export async function renderMapaView(container, { navigateTo }) {
       return;
     }
     btnMyGps.disabled = true;
-    btnMyGps.textContent = 'Ubicando…';
+    btnMyGpsLabel.textContent = 'Ubicando…';
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
         btnMyGps.disabled = false;
-        btnMyGps.textContent = 'Cerca de mí ✓';
+        btnMyGpsLabel.textContent = 'GPS activo';
         btnMyGps.classList.remove('btn-outline');
         btnMyGps.classList.add('btn-primary');
         userLocation = { lat: pos.coords.latitude, lng: pos.coords.longitude };
@@ -1159,7 +1279,7 @@ export async function renderMapaView(container, { navigateTo }) {
       },
       () => {
         btnMyGps.disabled = false;
-        btnMyGps.textContent = 'Mi ubicación';
+        btnMyGpsLabel.textContent = 'Mi GPS';
         showToast('No se pudo leer tu ubicación GPS.', 'error');
       },
       { enableHighAccuracy: true, timeout: 10000 }
@@ -1169,18 +1289,22 @@ export async function renderMapaView(container, { navigateTo }) {
   selLoc.addEventListener('change', () => {
     selectedLocId = selLoc.value;
     populateSectorOptions();
+    renderActiveFilterChips();
     refreshAllSections(true);
   });
   selSector.addEventListener('change', () => {
     selectedSector = selSector.value;
+    renderActiveFilterChips();
     refreshAllSections(true);
   });
   selEstado.addEventListener('change', () => {
     selectedEstado = selEstado.value;
+    renderActiveFilterChips();
     refreshAllSections(true);
   });
   selLsch.addEventListener('change', () => {
     selectedLsch = selLsch.value;
+    renderActiveFilterChips();
     refreshAllSections(true);
   });
   inSearch.addEventListener('input', () => {
@@ -1188,24 +1312,43 @@ export async function renderMapaView(container, { navigateTo }) {
     refreshAllSections(true);
   });
 
-  renderAdminMapToolbar();
-  refreshAllSections(true);
+  const mapControlsWrap = el(
+    'div',
+    { style: { padding: isAdmin ? '10px 16px' : '0', display: isAdmin ? 'grid' : 'none', gap: '8px', borderBottom: isAdmin ? '1px solid var(--border-subtle)' : '0', background: 'var(--bg-cream)' } },
+    adminMapTools,
+    modeBanner,
+    unlocatedBox
+  );
 
-  const mapBody = el('div', { className: 'card-body' }, isAdmin ? adminMapTools : null, modeBanner, mapStatus, mapHost, legend, mapHintEl, unlocatedBox);
+  const mapFooterBar = el(
+    'div',
+    { className: 'map-footer-bar' },
+    legend,
+    mapHintEl
+  );
+
+  const mapBody = el(
+    'div',
+    { className: 'card-body', style: { padding: 0 } },
+    mapControlsWrap,
+    mapStatus,
+    mapHost,
+    mapFooterBar
+  );
 
   const interactiveMapCard = el(
     'section',
-    { className: 'card' },
+    { className: 'map-protagonist-card' },
     el(
       'div',
       { className: 'card-header' },
       el(
         'div',
         {},
-        el('h2', { className: 'card-title', text: 'Mapa interactivo gratuito y marcadores' }),
+        el('h2', { className: 'card-title', text: 'Mapa territorial' }),
         mapSubtitle
       ),
-      el('div', { className: 'map-header-actions' }, btnEnableMap, btnToggleBoundaries, btnMyGps, btnExpandMap, btnToggleCollapse)
+      el('div', { className: 'map-header-actions' }, btnMyGps, btnToggleBoundaries, btnEnableMap, btnExpandMap, btnToggleCollapse)
     ),
     mapBody
   );
@@ -1257,10 +1400,10 @@ export async function renderMapaView(container, { navigateTo }) {
     btnToggleBoundaries.classList.toggle('hidden', isCollapsed);
     btnMyGps.classList.toggle('hidden', isCollapsed);
     btnExpandMap.classList.toggle('hidden', isCollapsed);
-    btnToggleCollapse.textContent = isCollapsed ? 'Mostrar mapa' : 'Ocultar mapa';
+    btnToggleCollapse.textContent = isCollapsed ? 'Mostrar' : 'Ocultar';
     btnToggleCollapse.setAttribute('aria-expanded', isCollapsed ? 'false' : 'true');
     btnToggleCollapse.classList.toggle('btn-primary', isCollapsed);
-    btnToggleCollapse.classList.toggle('btn-outline', !isCollapsed);
+    btnToggleCollapse.classList.toggle('btn-ghost', !isCollapsed);
     if (!isCollapsed) {
       syncMapSize();
     }
@@ -1274,14 +1417,14 @@ export async function renderMapaView(container, { navigateTo }) {
     isExpanded = target;
     interactiveMapCard.classList.toggle('map-card-expanded', isExpanded);
     document.body?.classList?.toggle('map-expanded-open', isExpanded);
-    btnExpandMap.textContent = isExpanded ? 'Contraer mapa' : 'Extender mapa';
+    btnExpandMapLabel.textContent = isExpanded ? 'Contraer' : 'Ampliar';
     btnExpandMap.setAttribute('aria-expanded', isExpanded ? 'true' : 'false');
     btnExpandMap.setAttribute(
       'title',
-      isExpanded ? 'Volver el mapa al tamaño normal (Esc)' : 'Ampliar el mapa a pantalla completa'
+      isExpanded ? 'Volver al tamaño normal (Esc)' : 'Ampliar el mapa a pantalla completa'
     );
     btnExpandMap.classList.toggle('btn-primary', isExpanded);
-    btnExpandMap.classList.toggle('btn-secondary', !isExpanded);
+    btnExpandMap.classList.toggle('btn-outline', !isExpanded);
 
     if (isExpanded) {
       document.addEventListener('keydown', handleExpandEscape);
@@ -1304,40 +1447,56 @@ export async function renderMapaView(container, { navigateTo }) {
     }
   });
 
-  const ubicacionesCard = el(
+  // Panel inferior consolidado con selector Rutas | Localidades
+  const localitiesBodyWrap = el('div', { className: 'card-body hidden' }, cardsGrid);
+  const btnTabRutas = el('button', {
+    type: 'button',
+    className: 'segment-btn is-active',
+    text: 'Rutas',
+    onClick: () => {
+      bottomTab = 'rutas';
+      syncBottomTabs();
+    },
+  });
+  const btnTabLocs = el('button', {
+    type: 'button',
+    className: 'segment-btn',
+    text: 'Localidades',
+    onClick: () => {
+      bottomTab = 'localidades';
+      syncBottomTabs();
+    },
+  });
+
+  function syncBottomTabs() {
+    btnTabRutas.classList.toggle('is-active', bottomTab === 'rutas');
+    btnTabLocs.classList.toggle('is-active', bottomTab === 'localidades');
+    locationsListBody.classList.toggle('hidden', bottomTab !== 'rutas');
+    localitiesBodyWrap.classList.toggle('hidden', bottomTab !== 'localidades');
+  }
+
+  const bottomPanelCard = el(
     'section',
     { className: 'card' },
     el(
       'div',
       { className: 'card-header' },
-      el(
-        'div',
-        {},
-        el('h2', { className: 'card-title', text: 'Ubicaciones y acceso directo a Google Maps / Waze' }),
-        el('p', {
-          className: 'card-subtitle',
-          text: 'Cada persona con coordenadas o dirección permite abrir su ruta en un toque.',
-        })
-      )
+      el('h2', { className: 'card-title', text: 'Directorio del mapa' }),
+      el('div', { className: 'segment-control', role: 'tablist', ariaLabel: 'Vista inferior del mapa' }, btnTabRutas, btnTabLocs)
     ),
-    locationsListBody
+    locationsListBody,
+    localitiesBodyWrap
   );
 
-  const territoryCardSection = el(
-    'section',
-    { className: 'card' },
-    el(
-      'div',
-      { className: 'card-header' },
-      el('h2', { className: 'card-title', text: 'Localidades y sectores territoriales' })
-    ),
-    el('div', { className: 'card-body' }, cardsGrid)
-  );
+  renderAdminMapToolbar();
+  renderActiveFilterChips();
+  refreshAllSections(true);
 
   container.appendChild(toolbar);
+  container.appendChild(filterDrawer);
+  container.appendChild(activeFiltersRow);
   container.appendChild(interactiveMapCard);
-  container.appendChild(ubicacionesCard);
-  container.appendChild(territoryCardSection);
+  container.appendChild(bottomPanelCard);
 
   if (isRealBrowser && (personas.some(hasCoords) || territorios.length > 0)) {
     activateMap();

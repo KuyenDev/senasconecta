@@ -15,6 +15,7 @@ import {
 import { apiFetch, refreshReferenceData } from '../api.js';
 import {
   closeModal,
+  createStatusChip,
   openModal,
   openPersonDetailModal,
   renderEmptyState,
@@ -22,14 +23,13 @@ import {
   showToast,
 } from '../components.js';
 import { updateLocalidad, updateTerritorio } from '../dataStore.js';
+import { icon } from '../icons.js';
 import { state } from '../state.js';
 import {
   clearNode,
   createBadge,
   el,
   fullName,
-  getCategoryLabel,
-  getStatusBadgeClass,
 } from '../utils.js';
 
 export async function renderTerritorioView(container, { navigateTo }) {
@@ -157,7 +157,7 @@ export async function renderTerritorioView(container, { navigateTo }) {
                       ),
                       el('div', { className: 'activity-meta', text: [p.sector || 'Sin sector', p.direccion].filter(Boolean).join(' · ') })
                     ),
-                    createBadge(getCategoryLabel(state.categorias, 'estado_registro', p.estado, p.estado), getStatusBadgeClass(p.estado))
+                    createStatusChip(p.estado, state.categorias, { compact: true })
                   )
                 )
               )
@@ -237,24 +237,18 @@ export async function renderTerritorioView(container, { navigateTo }) {
         el(
           'div',
           { className: 'card-header' },
-          el(
-            'div',
-            {},
-            el('h2', { className: 'card-title', text: `Localidades y sectores (${items.length})` }),
-            el('p', {
-              className: 'card-subtitle',
-              text: isAdmin
-                ? 'Crea, edita o reorganiza localidades y renombra o fusiona sectores en lote'
-                : 'Consulta las localidades configuradas, sus sectores y registros asociados',
-            })
-          ),
+          el('h2', { className: 'card-title', text: `Localidades y sectores (${items.length})` }),
           isAdmin
-            ? el('button', {
-                type: 'button',
-                className: 'btn btn-primary btn-sm',
-                text: '+ Nueva localidad',
-                onClick: () => openLocalidadFormModal({ onSaved: loadAll }),
-              })
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'btn btn-primary btn-sm',
+                  onClick: () => openLocalidadFormModal({ onSaved: loadAll }),
+                },
+                icon('plus', { size: 15 }),
+                el('span', { text: 'Nueva localidad' })
+              )
             : null
         ),
         items.length
@@ -377,29 +371,25 @@ export async function renderTerritorioView(container, { navigateTo }) {
         el(
           'div',
           { className: 'card-header' },
-          el(
-            'div',
-            {},
-            el('h2', { className: 'card-title', text: `Límites y zonas territoriales en mapa (${territorios.length})` }),
-            el('p', {
-              className: 'card-subtitle',
-              text: 'Polígonos geográficos visibles como capa en el Mapa territorial y usados para detectar sectores automáticamente',
-            })
-          ),
+          el('h2', { className: 'card-title', text: `Límites en el mapa (${territorios.length})` }),
           el(
             'div',
             { className: 'row-actions' },
-            el('button', {
-              type: 'button',
-              className: 'btn btn-secondary btn-sm',
-              text: isAdmin ? 'Dibujar zona en el mapa' : 'Ver límites en el mapa',
-              onClick: () => {
-                if (isAdmin) {
-                  state.mapActionPreset = { startDrawZone: true };
-                }
-                navigateTo('mapa');
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn-secondary btn-sm',
+                onClick: () => {
+                  if (isAdmin) {
+                    state.mapActionPreset = { startDrawZone: true };
+                  }
+                  navigateTo('mapa');
+                },
               },
-            })
+              icon('map', { size: 15 }),
+              el('span', { text: isAdmin ? 'Dibujar zona' : 'Ver en mapa' })
+            )
           )
         ),
         territorios.length

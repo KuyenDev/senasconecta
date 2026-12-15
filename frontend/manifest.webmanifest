@@ -1,8 +1,8 @@
 {
   "id": "./",
-  "name": "SeñasConecta — Grupo Señas Osorno",
-  "short_name": "SeñasConecta",
-  "description": "Plataforma territorial instalable del Grupo Señas Osorno para consultar personas sordas, localidades, sectores y mapa.",
+  "name": "EnSeñas — Grupo Señas Osorno",
+  "short_name": "EnSeñas",
+  "description": "Guía territorial instalable del Grupo Señas Osorno para acompañar y comunicarse en Lengua de Señas Chilena (LSCh).",
   "lang": "es-CL",
   "dir": "ltr",
   "start_url": "./index.html#dashboard",
@@ -10,7 +10,7 @@
   "display": "standalone",
   "display_override": ["standalone", "minimal-ui"],
   "orientation": "any",
-  "background_color": "#f7f4ec",
+  "background_color": "#f8f5ee",
   "theme_color": "#163024",
   "categories": ["productivity", "utilities"],
   "icons": [
@@ -41,9 +41,22 @@
   ],
   "shortcuts": [
     {
+      "name": "Predicación",
+      "short_name": "Predicación",
+      "description": "Ver próximas salidas, territorios asignados y manzanas",
+      "url": "./index.html#predicacion",
+      "icons": [
+        {
+          "src": "./assets/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
       "name": "Personas",
       "short_name": "Personas",
-      "description": "Buscar personas sordas y descargar Excel simple",
+      "description": "Consultar fichas y preferencias de comunicación LSCh",
       "url": "./index.html#personas",
       "icons": [
         {
@@ -54,23 +67,10 @@
       ]
     },
     {
-      "name": "Mapa territorial",
+      "name": "Mapa",
       "short_name": "Mapa",
-      "description": "Ver marcadores y ubicaciones en Google Maps",
+      "description": "Ver ubicaciones, GPS y rutas en Google Maps o Waze",
       "url": "./index.html#mapa",
-      "icons": [
-        {
-          "src": "./assets/icon-192.png",
-          "sizes": "192x192",
-          "type": "image/png"
-        }
-      ]
-    },
-    {
-      "name": "Exportar datos",
-      "short_name": "Exportar",
-      "description": "Descargar Excel simplificado, completo, CSV o JSON",
-      "url": "./index.html#respaldos",
       "icons": [
         {
           "src": "./assets/icon-192.png",
@@ -81,4 +81,3 @@
     }
   ]
 }
-

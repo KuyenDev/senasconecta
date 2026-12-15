@@ -5,7 +5,7 @@
  * - Mantiene rutas relativas compatibles con subcarpetas de GitHub Pages (/senasconecta/).
  */
 
-const CACHE_VERSION = 'v7';
+const CACHE_VERSION = 'v10';
 const APP_CACHE = `senasconecta-shell-${CACHE_VERSION}`;
 const DATA_CACHE = `senasconecta-data-${CACHE_VERSION}`;
 const RUNTIME_CACHE = `senasconecta-runtime-${CACHE_VERSION}`;
@@ -18,6 +18,13 @@ const PRECACHE_SHELL_URLS = [
   './css/styles.css',
   './assets/favicon.svg',
   './assets/logo.svg',
+  './assets/brand/isotipo.svg',
+  './assets/brand/logo-horizontal.svg',
+  './assets/brand/logo-dark.svg',
+  './assets/brand/logo-compact.svg',
+  './assets/brand/logo-mono.svg',
+  './assets/fonts/lora-latin.woff2',
+  './assets/fonts/plus-jakarta-sans-latin.woff2',
   './assets/icon-192.png',
   './assets/icon-512.png',
   './assets/icon-maskable-512.png',
@@ -30,6 +37,7 @@ const PRECACHE_SHELL_URLS = [
   './js/dataStore.js',
   './js/fileImportClient.js',
   './js/githubSync.js',
+  './js/icons.js',
   './js/leafletLoader.js',
   './js/state.js',
   './js/utils.js',
@@ -37,6 +45,7 @@ const PRECACHE_SHELL_URLS = [
   './js/views/congregaciones.js',
   './js/views/dashboard.js',
   './js/views/personas.js',
+  './js/views/predicacion.js',
   './js/views/territorio.js',
   './js/views/mapa.js',
   './js/views/estadisticas.js',
@@ -49,6 +58,7 @@ const PRECACHE_DATA_URLS = [
   './data/personas.json',
   './data/territorios.json',
   './data/congregaciones_territorios.json',
+  './data/salidas.json',
   './data/meta.json',
 ];
 
@@ -183,7 +193,8 @@ if (typeof self !== 'undefined' && typeof self.addEventListener === 'function') 
       relativePath.endsWith('.html') ||
       relativePath.endsWith('.css') ||
       relativePath.endsWith('.js') ||
-      relativePath.endsWith('.webmanifest')
+      relativePath.endsWith('.webmanifest') ||
+      relativePath.endsWith('.woff2')
     ) {
       event.respondWith(networkFirst(request, APP_CACHE));
       return;

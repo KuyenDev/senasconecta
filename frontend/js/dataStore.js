@@ -225,6 +225,40 @@ function normalizeCongregacion(c, idx) {
   };
 }
 
+function normalizeSalida(s, idx) {
+  const rawEstado = String(s.estado ?? 'programada').trim().toLowerCase();
+  const estado = ['programada', 'realizada', 'cancelada'].includes(rawEstado) ? rawEstado : 'programada';
+  const fecha = String(s.fecha ?? '').slice(0, 10);
+  const horaMatch = /^(\d{1,2}):(\d{2})/.exec(String(s.hora ?? '').trim());
+  const hora = horaMatch ? `${horaMatch[1].padStart(2, '0')}:${horaMatch[2]}` : '';
+  const puntoUrl = asSafeHttpUrl(s.punto_mapa_url);
+  let puntoLat = asCoord(s.punto_lat);
+  let puntoLng = asCoord(s.punto_lng);
+  if ((puntoLat === null || puntoLng === null) && puntoUrl) {
+    const ext = parseCoordsFromInput(puntoUrl);
+    if (ext) {
+      puntoLat = ext.latitud;
+      puntoLng = ext.longitud;
+    }
+  }
+  return {
+    id: String(s.id ?? `sal-${fecha || 'sinfecha'}-${idx + 1}`).trim(),
+    fecha,
+    hora,
+    punto_encuentro: String(s.punto_encuentro ?? '').trim(),
+    punto_lat: puntoLat,
+    punto_lng: puntoLng,
+    punto_mapa_url: puntoUrl,
+    congregacion_id: String(s.congregacion_id ?? '').trim(),
+    territorio_id: String(s.territorio_id ?? '').trim(),
+    encargado: String(s.encargado ?? '').trim(),
+    notas: String(s.notas ?? '').trim(),
+    estado,
+    fecha_creacion: String(s.fecha_creacion ?? '').trim(),
+    fecha_actualizacion: String(s.fecha_actualizacion ?? s.fecha_creacion ?? '').trim(),
+  };
+}
+
 export function normalizeSnapshot(raw) {
   const categorias = raw.categorias && typeof raw.categorias === 'object' ? deepClone(raw.categorias) : {};
   const localidades = asArray(raw.localidades).map((loc, idx) => ({
@@ -288,6 +322,7 @@ export function normalizeSnapshot(raw) {
 
   const territorios = asArray(raw.territorios).map((t, idx) => normalizeTerritorio(t, idx, locById));
   const congregaciones = asArray(raw.congregaciones).map((c, idx) => normalizeCongregacion(c, idx));
+  const salidas = asArray(raw.salidas).map((s, idx) => normalizeSalida(s, idx));
 
   const rawMeta = raw.meta && typeof raw.meta === 'object' ? deepClone(raw.meta) : {};
   const meta = {
@@ -305,10 +340,11 @@ export function normalizeSnapshot(raw) {
       personas: personas.length,
       territorios: territorios.length,
       congregaciones: congregaciones.length,
+      salidas: salidas.length,
     },
   };
 
-  return { categorias, localidades, personas, territorios, congregaciones, meta };
+  return { categorias, localidades, personas, territorios, congregaciones, salidas, meta };
 }
 
 function getSafeLocalStorage() {
@@ -402,6 +438,7 @@ export function getPendingChangesSummary() {
     localidades: { added: [], updated: [], deleted: [] },
     territorios: { added: [], updated: [], deleted: [] },
     congregaciones: { added: [], updated: [], deleted: [] },
+    salidas: { added: [], updated: [], deleted: [] },
     categoriasChanged: false,
     metaChanged: false,
     changedFiles: [],
@@ -475,6 +512,23 @@ export function getPendingChangesSummary() {
     }
   }
 
+  const pubSalidas = new Map(asArray(publishedSnapshot.salidas).map((s) => [s.id, s]));
+  const workSalidas = new Map(asArray(workingSnapshot.salidas).map((s) => [s.id, s]));
+  for (const [id, s] of workSalidas) {
+    const prev = pubSalidas.get(id);
+    const label = `${s.fecha || 'Sin fecha'}${s.hora ? ` ${s.hora}` : ''} · ${s.punto_encuentro || 'Salida'}`;
+    if (!prev) {
+      summary.salidas.added.push({ id, nombre: label });
+    } else if (canonicalForDiff(prev, ['fecha_actualizacion']) !== canonicalForDiff(s, ['fecha_actualizacion'])) {
+      summary.salidas.updated.push({ id, nombre: label });
+    }
+  }
+  for (const [id, s] of pubSalidas) {
+    if (!workSalidas.has(id)) {
+      summary.salidas.deleted.push({ id, nombre: `${s.fecha || 'Sin fecha'} · ${s.punto_encuentro || 'Salida'}` });
+    }
+  }
+
   summary.categoriasChanged =
     JSON.stringify(publishedSnapshot.categorias) !== JSON.stringify(workingSnapshot.categorias);
   summary.metaChanged =
@@ -488,15 +542,18 @@ export function getPendingChangesSummary() {
     summary.territorios.added.length + summary.territorios.updated.length + summary.territorios.deleted.length;
   const congsDiff =
     summary.congregaciones.added.length + summary.congregaciones.updated.length + summary.congregaciones.deleted.length;
+  const salidasDiff =
+    summary.salidas.added.length + summary.salidas.updated.length + summary.salidas.deleted.length;
 
   summary.totalCount =
-    personasDiff + locsDiff + terrsDiff + congsDiff + (summary.categoriasChanged ? 1 : 0) + (summary.metaChanged ? 1 : 0);
+    personasDiff + locsDiff + terrsDiff + congsDiff + salidasDiff + (summary.categoriasChanged ? 1 : 0) + (summary.metaChanged ? 1 : 0);
   summary.hasChanges = summary.totalCount > 0;
 
   if (personasDiff > 0) summary.changedFiles.push('frontend/data/personas.json');
   if (locsDiff > 0) summary.changedFiles.push('frontend/data/localidades.json');
   if (terrsDiff > 0) summary.changedFiles.push('frontend/data/territorios.json');
   if (congsDiff > 0) summary.changedFiles.push('frontend/data/congregaciones_territorios.json');
+  if (salidasDiff > 0) summary.changedFiles.push('frontend/data/salidas.json');
   if (summary.categoriasChanged) summary.changedFiles.push('frontend/data/categorias.json');
   if (summary.hasChanges) summary.changedFiles.push('frontend/data/meta.json');
 
@@ -540,6 +597,7 @@ function applyDraftMutation(mutatorFn) {
     personas: current.personas.length,
     territorios: current.territorios.length,
     congregaciones: asArray(current.congregaciones).length,
+    salidas: asArray(current.salidas).length,
   };
   current.meta.ultima_actualizacion = nowIso();
 
@@ -619,6 +677,7 @@ export function buildGitHubPublishFiles() {
       personas: snap.personas.length,
       territorios: snap.territorios.length,
       congregaciones: asArray(snap.congregaciones).length,
+      salidas: asArray(snap.salidas).length,
     },
   };
   delete metaOut.es_vista_previa;
@@ -641,6 +700,10 @@ export function buildGitHubPublishFiles() {
       {
         path: 'frontend/data/congregaciones_territorios.json',
         content: `${JSON.stringify(asArray(snap.congregaciones), null, 2)}\n`,
+      },
+      {
+        path: 'frontend/data/salidas.json',
+        content: `${JSON.stringify(asArray(snap.salidas), null, 2)}\n`,
       },
       {
         path: 'frontend/data/categorias.json',
@@ -706,12 +769,13 @@ export async function loadPublishedDataset(forceReload = false) {
   }
 
   loadPromise = (async () => {
-    const [categorias, localidades, personas, territorios, congregaciones, meta] = await Promise.all([
+    const [categorias, localidades, personas, territorios, congregaciones, salidas, meta] = await Promise.all([
       fetchJson('./data/categorias.json', forceReload),
       fetchJson('./data/localidades.json', forceReload),
       fetchJson('./data/personas.json', forceReload),
       fetchJson('./data/territorios.json', forceReload).catch(() => []),
       fetchJson('./data/congregaciones_territorios.json', forceReload).catch(() => []),
+      fetchJson('./data/salidas.json', forceReload).catch(() => []),
       fetchJson('./data/meta.json', forceReload).catch(() => null),
     ]);
     publishedSnapshot = normalizeSnapshot({
@@ -720,6 +784,7 @@ export async function loadPublishedDataset(forceReload = false) {
       personas,
       territorios,
       congregaciones,
+      salidas,
       meta,
     });
     return publishedSnapshot;
@@ -761,6 +826,7 @@ export async function activatePreviewSnapshot(rawBackup, fileName = 'respaldo.js
     personas: Array.isArray(rawBackup.personas) ? rawBackup.personas : [],
     territorios: Array.isArray(rawBackup.territorios) ? rawBackup.territorios : base.territorios,
     congregaciones: Array.isArray(rawBackup.congregaciones) ? rawBackup.congregaciones : base.congregaciones,
+    salidas: Array.isArray(rawBackup.salidas) ? rawBackup.salidas : base.salidas,
     meta: {
       app: 'senasconecta',
       grupo: rawBackup.grupo || base.meta?.grupo || 'Grupo Señas Osorno',
@@ -1868,6 +1934,144 @@ export function importRecordsIntoDraft(records, { sourceLabel = 'Importación we
 }
 
 // ============================================================================
+// Mutaciones de Salidas de Predicación (vinculadas a congregaciones/territorios reales)
+// ============================================================================
+
+export function createSalida(input = {}) {
+  const fecha = String(input.fecha ?? '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) {
+    throw new Error('Selecciona una fecha válida para la salida.');
+  }
+  const horaMatch = /^(\d{1,2}):(\d{2})/.exec(String(input.hora ?? '').trim());
+  if (!horaMatch) {
+    throw new Error('Indica la hora de salida (ej. 09:30).');
+  }
+  const hora = `${horaMatch[1].padStart(2, '0')}:${horaMatch[2]}`;
+  const punto = String(input.punto_encuentro ?? '').trim();
+  if (!punto) {
+    throw new Error('Indica el punto de encuentro o salida.');
+  }
+  const congId = String(input.congregacion_id ?? '').trim();
+  const terrId = String(input.territorio_id ?? '').trim();
+  if (!congId || !terrId) {
+    throw new Error('Selecciona una congregación y un territorio cargado.');
+  }
+
+  return applyDraftMutation((snap) => {
+    const cong = asArray(snap.congregaciones).find((c) => c.id === congId);
+    if (!cong) throw new Error('La congregación seleccionada no existe en los datos.');
+    const terr = asArray(cong.territorios).find((t) => t.id === terrId);
+    if (!terr) throw new Error('El territorio seleccionado no pertenece a esa congregación.');
+
+    if (!Array.isArray(snap.salidas)) snap.salidas = [];
+    const now = nowIso();
+    const rand = Math.random().toString(36).slice(2, 6);
+    const id = `sal-${fecha.replace(/-/g, '')}-${hora.replace(':', '')}-${rand}`;
+    const puntoUrl = asSafeHttpUrl(input.punto_mapa_url);
+    let puntoLat = asCoord(input.punto_lat);
+    let puntoLng = asCoord(input.punto_lng);
+    if ((puntoLat === null || puntoLng === null) && puntoUrl) {
+      const ext = parseCoordsFromInput(puntoUrl);
+      if (ext) {
+        puntoLat = ext.latitud;
+        puntoLng = ext.longitud;
+      }
+    }
+
+    const created = {
+      id,
+      fecha,
+      hora,
+      punto_encuentro: punto,
+      punto_lat: puntoLat,
+      punto_lng: puntoLng,
+      punto_mapa_url: puntoUrl,
+      congregacion_id: cong.id,
+      territorio_id: terr.id,
+      encargado: String(input.encargado ?? '').trim(),
+      notas: String(input.notas ?? '').trim(),
+      estado: ['programada', 'realizada', 'cancelada'].includes(input.estado) ? input.estado : 'programada',
+      fecha_creacion: now,
+      fecha_actualizacion: now,
+    };
+    snap.salidas.push(created);
+    return deepClone(created);
+  });
+}
+
+export function updateSalida(salidaId, patch = {}) {
+  return applyDraftMutation((snap) => {
+    if (!Array.isArray(snap.salidas)) snap.salidas = [];
+    const idx = snap.salidas.findIndex((s) => s.id === salidaId);
+    if (idx === -1) throw new Error('Salida de predicación no encontrada.');
+    const prev = snap.salidas[idx];
+
+    const fecha = patch.fecha !== undefined ? String(patch.fecha).slice(0, 10) : prev.fecha;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) {
+      throw new Error('Selecciona una fecha válida.');
+    }
+    let hora = prev.hora;
+    if (patch.hora !== undefined) {
+      const hm = /^(\d{1,2}):(\d{2})/.exec(String(patch.hora).trim());
+      if (!hm) throw new Error('Indica una hora válida (ej. 09:30).');
+      hora = `${hm[1].padStart(2, '0')}:${hm[2]}`;
+    }
+    const punto = patch.punto_encuentro !== undefined ? String(patch.punto_encuentro).trim() : prev.punto_encuentro;
+    if (!punto) throw new Error('El punto de encuentro es obligatorio.');
+
+    const congId = patch.congregacion_id !== undefined ? String(patch.congregacion_id).trim() : prev.congregacion_id;
+    const terrId = patch.territorio_id !== undefined ? String(patch.territorio_id).trim() : prev.territorio_id;
+    const cong = asArray(snap.congregaciones).find((c) => c.id === congId);
+    if (!cong) throw new Error('La congregación seleccionada no existe.');
+    const terr = asArray(cong.territorios).find((t) => t.id === terrId);
+    if (!terr) throw new Error('El territorio seleccionado no pertenece a esa congregación.');
+
+    const puntoUrl = patch.punto_mapa_url !== undefined ? asSafeHttpUrl(patch.punto_mapa_url) : prev.punto_mapa_url;
+    let puntoLat = patch.punto_lat !== undefined ? asCoord(patch.punto_lat) : prev.punto_lat;
+    let puntoLng = patch.punto_lng !== undefined ? asCoord(patch.punto_lng) : prev.punto_lng;
+    if (patch.punto_mapa_url !== undefined && puntoUrl && (patch.punto_lat === undefined || puntoLat === null)) {
+      const ext = parseCoordsFromInput(puntoUrl);
+      if (ext) {
+        puntoLat = ext.latitud;
+        puntoLng = ext.longitud;
+      }
+    }
+
+    const estado =
+      patch.estado !== undefined && ['programada', 'realizada', 'cancelada'].includes(patch.estado)
+        ? patch.estado
+        : prev.estado;
+
+    const updated = {
+      ...prev,
+      fecha,
+      hora,
+      punto_encuentro: punto,
+      punto_lat: puntoLat,
+      punto_lng: puntoLng,
+      punto_mapa_url: puntoUrl,
+      congregacion_id: cong.id,
+      territorio_id: terr.id,
+      encargado: patch.encargado !== undefined ? String(patch.encargado).trim() : prev.encargado,
+      notas: patch.notas !== undefined ? String(patch.notas).trim() : prev.notas,
+      estado,
+      fecha_actualizacion: nowIso(),
+    };
+    snap.salidas[idx] = updated;
+    return deepClone(updated);
+  });
+}
+
+export function deleteSalida(salidaId) {
+  return applyDraftMutation((snap) => {
+    if (!Array.isArray(snap.salidas)) return false;
+    const before = snap.salidas.length;
+    snap.salidas = snap.salidas.filter((s) => s.id !== salidaId);
+    return snap.salidas.length < before;
+  });
+}
+
+// ============================================================================
 // Métricas, búsqueda, detección de duplicados y exportación
 // ============================================================================
 
@@ -2331,10 +2535,10 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
   const [rawPath, rawQuery = ''] = String(pathWithQuery).split('?');
   const path = rawPath.replace(/\/+$/, '') || '/';
   const params = new URLSearchParams(rawQuery);
-  const { categorias, localidades, personas, territorios, congregaciones, meta } = dataset;
+  const { categorias, localidades, personas, territorios, congregaciones, salidas, meta } = dataset;
 
   if (path === '/api/configuracion') {
-    return { categorias, localidades, territorios, congregaciones, meta };
+    return { categorias, localidades, territorios, congregaciones, salidas, meta };
   }
 
   if (path === '/api/dashboard') {
@@ -2503,11 +2707,11 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
     return { items };
   }
 
-  if (path === '/api/congregaciones') {
+  function buildEnrichedCongregaciones() {
     const EDGE_TOLERANCE_M = 12;
     const locatedPersonas = personas.filter(hasCoords);
 
-    const items = asArray(congregaciones).map((cong) => {
+    return asArray(congregaciones).map((cong) => {
       let pendientes = 0;
       let en_progreso = 0;
       let completados = 0;
@@ -2515,8 +2719,6 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
       let manzanas_completadas = 0;
 
       const rawTerrs = asArray(cong.territorios);
-      // Asociar cada persona con GPS: primero coincidencia estricta dentro del polígono;
-      // si está en la vereda/calle límite (<= 12 m) sin caer en otro, asignarla al más cercano.
       const matchedByTerrIdx = rawTerrs.map(() => []);
       const uniquePersonIds = new Set();
 
@@ -2582,6 +2784,15 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
             direccion: p.direccion,
             sector: p.sector,
             estado: p.estado,
+            usa_lsch: p.usa_lsch,
+            medio_comunicacion: p.medio_comunicacion,
+            nivel_lsch: p.nivel_lsch,
+            prefiere_escrita: p.prefiere_escrita,
+            necesita_interpretacion: p.necesita_interpretacion,
+            fecha_ultima_visita: p.fecha_ultima_visita,
+            fecha_actualizacion: p.fecha_actualizacion,
+            latitud: p.latitud,
+            longitud: p.longitud,
             manzana_numero: mzHit ? mzHit.numero : '',
           };
         });
@@ -2606,7 +2817,45 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
         },
       };
     });
-    return { items };
+  }
+
+  if (path === '/api/congregaciones') {
+    return { items: buildEnrichedCongregaciones() };
+  }
+
+  if (path === '/api/salidas') {
+    const enrichedCongs = buildEnrichedCongregaciones();
+    const congMap = new Map(enrichedCongs.map((c) => [c.id, c]));
+    const today = todayIsoDate();
+
+    const items = asArray(salidas).map((s) => {
+      const cong = congMap.get(s.congregacion_id) || null;
+      const terr = cong ? cong.territorios.find((t) => t.id === s.territorio_id) || null : null;
+      return {
+        ...s,
+        congregacion_nombre: cong?.nombre || '',
+        congregacion_color: cong?.color || '#28543f',
+        congregacion_localidad: cong?.localidad || 'Osorno',
+        territorio: terr,
+      };
+    });
+
+    const sortKey = (s) => `${s.fecha || '9999-99-99'}T${s.hora || '23:59'}`;
+    const programadas = items
+      .filter((s) => s.estado === 'programada')
+      .sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
+    const historial = items
+      .filter((s) => s.estado !== 'programada')
+      .sort((a, b) => sortKey(b).localeCompare(sortKey(a)));
+
+    const upcoming = programadas.find((s) => (s.fecha || '') >= today) || programadas[0] || null;
+
+    return {
+      items: [...programadas, ...historial],
+      programadas,
+      historial,
+      proxima: upcoming,
+    };
   }
 
   if (path === '/api/duplicados') {
@@ -2744,6 +2993,7 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
               localidades,
               territorios,
               congregaciones,
+              salidas,
               personas,
             },
             null,

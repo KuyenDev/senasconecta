@@ -1,6 +1,7 @@
 /**
- * Vista de Panel Principal (Dashboard) de SeñasConecta:
- * KPIs accionables, atajos rápidos de administración, atención prioritaria y gráficos territoriales.
+ * Vista de Inicio (SeñasConecta — Grupo Señas Osorno):
+ * Diseño ligero, visual e inmediato: buscador directo, tarjetas de acceso a módulos,
+ * indicadores discretos clicables y resumen equilibrado sin saturación.
  */
 
 import {
@@ -12,30 +13,37 @@ import {
 import { apiFetch } from '../api.js';
 import { renderHorizontalBarChart } from '../charts.js';
 import {
+  createStatusChip,
   openPersonDetailModal,
   renderEmptyState,
   renderLoading,
 } from '../components.js';
+import { getInitials, icon } from '../icons.js';
 import { state } from '../state.js';
 import {
   clearNode,
-  createBadge,
   el,
   formatDate,
-  formatDateTime,
   fullName,
-  getCategoryLabel,
-  getStatusBadgeClass,
 } from '../utils.js';
 
 export async function renderDashboardView(container, { navigateTo }) {
   const isAdmin = Boolean(state.auth?.isAdmin && !state.previewMode);
   clearNode(container);
-  container.appendChild(renderLoading('Cargando resumen territorial…'));
+  container.appendChild(renderLoading('Cargando inicio…'));
 
   let data;
+  let congs = [];
+  let salidasRes = { programadas: [], proxima: null };
   try {
-    data = await apiFetch('/api/dashboard');
+    const [dashRes, congRes, salRes] = await Promise.all([
+      apiFetch('/api/dashboard'),
+      apiFetch('/api/congregaciones').catch(() => ({ items: [] })),
+      apiFetch('/api/salidas').catch(() => ({ programadas: [], proxima: null })),
+    ]);
+    data = dashRes;
+    congs = congRes.items || [];
+    salidasRes = salRes || { programadas: [], proxima: null };
   } catch (err) {
     clearNode(container);
     container.appendChild(
@@ -46,63 +54,76 @@ export async function renderDashboardView(container, { navigateTo }) {
 
   clearNode(container);
   const r = data.resumen || {};
-
-  const pendientesTotal =
-    Number(r.pendientes_actualizacion || 0) +
-    Number(r.por_confirmar || 0) +
-    Number(r.requieren_visita || 0);
-
+  const totalTerrCong = congs.reduce((acc, c) => acc + (c.resumen?.total_territorios || c.territorios?.length || 0), 0);
   const rerender = () => renderDashboardView(container, { navigateTo });
 
-  // Barra de acciones rápidas en Modo Administrador
-  if (isAdmin) {
-    container.appendChild(
-      el(
-        'section',
-        { className: 'admin-quick-strip', ariaLabel: 'Acciones rápidas de administración' },
-        el(
-          'div',
-          { className: 'admin-quick-strip-title' },
-          el('strong', { text: 'Panel de gestión rápida' }),
-          el('span', { className: 'activity-meta', text: 'Edita en borrador y publica todo junto en GitHub cuando termines' })
-        ),
-        el(
-          'div',
-          { className: 'row-actions' },
-          el('button', {
+  // 1. Cabecera ligera: buscador directo + acciones esenciales
+  const quickSearchInput = el('input', {
+    type: 'search',
+    className: 'home-search-input',
+    placeholder: 'Buscar persona, calle o sector…',
+    ariaLabel: 'Buscar persona, calle o sector',
+  });
+
+  const searchForm = el(
+    'form',
+    {
+      className: 'home-search-form',
+      onSubmit: (ev) => {
+        ev.preventDefault();
+        const q = quickSearchInput.value.trim();
+        state.personasFilterPreset = q ? { q } : null;
+        navigateTo('personas');
+      },
+    },
+    icon('search', { size: 18, className: 'home-search-icon' }),
+    quickSearchInput
+  );
+
+  const heroActions = el(
+    'div',
+    { className: 'home-hero-actions' },
+    isAdmin
+      ? el(
+          'button',
+          {
             type: 'button',
             className: 'btn btn-primary btn-sm',
-            text: '+ Nueva persona',
             onClick: () => openPersonFormModal({ onSaved: rerender }),
-          }),
-          el('button', {
+          },
+          icon('plus', { size: 15 }),
+          el('span', { text: 'Nueva persona' })
+        )
+      : el(
+          'button',
+          {
             type: 'button',
-            className: 'btn btn-secondary btn-sm',
-            text: '+ Nueva localidad',
-            onClick: () => openLocalidadFormModal({ onSaved: rerender }),
-          }),
-          el('button', {
-            type: 'button',
-            className: 'btn btn-outline btn-sm',
-            text: 'Ubicar en mapa',
+            className: 'btn btn-primary btn-sm',
             onClick: () => navigateTo('mapa'),
-          }),
-          el('button', {
+          },
+          icon('map', { size: 15 }),
+          el('span', { text: 'Ver mapa' })
+        ),
+    isAdmin
+      ? el(
+          'button',
+          {
             type: 'button',
             className: 'btn btn-outline btn-sm',
-            text: 'Territorios y manzanas',
-            onClick: () => navigateTo('congregaciones'),
-          }),
-          el('button', {
+            title: 'Agregar nueva localidad',
+            onClick: () => openLocalidadFormModal({ onSaved: rerender }),
+          },
+          icon('building', { size: 15 }),
+          el('span', { className: 'hide-xs', text: 'Localidad' })
+        )
+      : null,
+    isAdmin
+      ? el(
+          'button',
+          {
             type: 'button',
             className: 'btn btn-outline btn-sm',
-            text: 'Importar / Duplicados',
-            onClick: () => navigateTo('respaldos'),
-          }),
-          el('button', {
-            type: 'button',
-            className: 'btn btn-outline btn-sm',
-            text: 'Imprimir directorio',
+            title: 'Imprimir directorio completo',
             onClick: async () => {
               const all = await apiFetch('/api/personas?page=1&limit=1000&sort=localidad&order=asc');
               openPrintTerritorySheet({
@@ -111,360 +132,396 @@ export async function renderDashboardView(container, { navigateTo }) {
                 personas: all.items || [],
               });
             },
-          })
-        )
-      )
-    );
-  }
-
-  const statsGrid = el(
-    'section',
-    { className: 'stats-grid', ariaLabel: 'Indicadores principales' },
-    el(
-      'article',
-      {
-        className: 'stat-card accent-forest stat-clickable',
-        onClick: () => navigateTo('personas'),
-      },
-      el('div', { className: 'stat-label', text: 'Personas registradas' }),
-      el('div', { className: 'stat-value', text: String(r.total_personas || 0) }),
-      el('div', { className: 'stat-detail', text: `${r.necesitan_interpretacion || 0} requieren interpretación` })
-    ),
-    el(
-      'article',
-      {
-        className: 'stat-card accent-olive stat-clickable',
-        onClick: () => navigateTo('territorio'),
-      },
-      el('div', { className: 'stat-label', text: 'Localidades y zonas' }),
-      el('div', { className: 'stat-value', text: String(r.total_localidades || 0) }),
-      el('div', {
-        className: 'stat-detail',
-        text: `${r.localidades_activas || 0} activas · ${r.total_territorios || 0} límite(s) en mapa`,
-      })
-    ),
-    el(
-      'article',
-      {
-        className: 'stat-card accent-olive stat-clickable',
-        onClick: () => {
-          state.personasFilterPreset = { usa_lsch: '1' };
-          navigateTo('personas');
-        },
-      },
-      el('div', { className: 'stat-label', text: 'Utilizan LSCh' }),
-      el('div', { className: 'stat-value', text: String(r.usan_lsch || 0) }),
-      el('div', {
-        className: 'stat-detail',
-        text: `${r.prefieren_escrita || 0} prefieren comunicación escrita`,
-      })
-    ),
-    el(
-      'article',
-      {
-        className: 'stat-card accent-forest stat-clickable',
-        onClick: () => {
-          state.personasFilterPreset = { estado: 'confirmado' };
-          navigateTo('personas');
-        },
-      },
-      el('div', { className: 'stat-label', text: 'Registros confirmados' }),
-      el('div', { className: 'stat-value', text: String(r.confirmados || 0) }),
-      el('div', { className: 'stat-detail', text: 'Información verificada al día' })
-    ),
-    el(
-      'article',
-      {
-        className: 'stat-card accent-warn stat-clickable',
-        onClick: () => {
-          state.personasFilterPreset = { estado: r.requieren_visita ? 'requiere_visita' : 'por_confirmar' };
-          navigateTo('personas');
-        },
-      },
-      el('div', { className: 'stat-label', text: 'Pendientes / Seguimiento' }),
-      el('div', { className: 'stat-value', text: String(pendientesTotal) }),
-      el('div', {
-        className: 'stat-detail',
-        text: `${r.requieren_visita || 0} visita · ${r.por_confirmar || 0} por confirmar · ${r.pendientes_actualizacion || 0} actualizar`,
-      })
-    ),
-    el(
-      'article',
-      {
-        className: 'stat-card accent-gold stat-clickable',
-        onClick: () => navigateTo('mapa'),
-      },
-      el('div', { className: 'stat-label', text: 'Con ubicación en mapa' }),
-      el('div', { className: 'stat-value', text: String(r.con_ubicacion || 0) }),
-      el('div', { className: 'stat-detail', text: `de ${r.total_personas || 0} (${r.sin_ubicacion || 0} sin GPS)` })
-    )
-  );
-
-  container.appendChild(statsGrid);
-
-  // Atención prioritaria compacta
-  if (Number(r.total_personas || 0) > 0) {
-    const priorityItems = [];
-    if (r.requieren_visita > 0) {
-      priorityItems.push({
-        label: `${r.requieren_visita} ficha(s) marcadas "Requiere visita"`,
-        cls: 'badge-info',
-        action: () => {
-          state.personasFilterPreset = { estado: 'requiere_visita' };
-          navigateTo('personas');
-        },
-      });
-    }
-    if (r.sin_visita_90d > 0) {
-      priorityItems.push({
-        label: `${r.sin_visita_90d} sin visita registrada en los últimos 90 días`,
-        cls: 'badge-warning',
-        action: () => {
-          state.personasFilterPreset = { sin_visita_dias: '90' };
-          navigateTo('personas');
-        },
-      });
-    }
-    if (r.sin_ubicacion > 0) {
-      priorityItems.push({
-        label: `${r.sin_ubicacion} sin coordenadas GPS en el mapa`,
-        cls: 'badge-neutral',
-        action: () => {
-          state.personasFilterPreset = { sin_gps: '1' };
-          navigateTo('personas');
-        },
-      });
-    }
-
-    if (priorityItems.length) {
-      container.appendChild(
-        el(
-          'section',
-          { className: 'card', style: { marginBottom: '20px' } },
-          el(
-            'div',
-            { className: 'card-header' },
-            el('h2', { className: 'card-title', text: 'Atención territorial prioritaria' }),
-            el('span', { className: 'card-subtitle', text: 'Toca un indicador para filtrar las fichas' })
-          ),
-          el(
-            'div',
-            { className: 'card-body' },
-            el(
-              'div',
-              { className: 'chip-group' },
-              priorityItems.map((item) =>
-                el('button', {
-                  type: 'button',
-                  className: 'chip-btn',
-                  text: item.label,
-                  onClick: item.action,
-                })
-              )
-            )
-          )
-        )
-      );
-    }
-  } else {
-    container.appendChild(
-      el(
-        'div',
-        { className: 'card' },
-        renderEmptyState(
-          'Territorio sin personas registradas aún',
-          isAdmin
-            ? 'Ya puedes comenzar creando fichas directamente desde "+ Nueva persona" o importando un archivo.'
-            : 'Aún no hay personas integradas en los datos JSON del Grupo Señas Osorno.',
-          el(
-            'div',
-            { style: { display: 'flex', justifyContent: 'center', gap: '10px', flexWrap: 'wrap' } },
-            isAdmin
-              ? el('button', {
-                  type: 'button',
-                  className: 'btn btn-primary',
-                  text: '+ Nueva persona',
-                  onClick: () => openPersonFormModal({ onSaved: rerender }),
-                })
-              : null,
-            el('button', {
-              type: 'button',
-              className: 'btn btn-outline',
-              text: 'Ver localidades y sectores',
-              onClick: () => navigateTo('territorio'),
-            })
-          )
-        )
-      )
-    );
-  }
-
-  const chartsRow = el(
-    'div',
-    { className: 'grid-2' },
-    el(
-      'section',
-      { className: 'card' },
-      el(
-        'div',
-        { className: 'card-header' },
-        el(
-          'div',
-          {},
-          el('h2', { className: 'card-title', text: 'Distribución por localidad' }),
-          el('p', { className: 'card-subtitle', text: 'Haz clic en una localidad para filtrar su registro' })
-        )
-      ),
-      el(
-        'div',
-        { className: 'card-body' },
-        renderHorizontalBarChart(data.distribucion_localidades, {
-          labelKey: 'localidad_nombre',
-          valueKey: 'total',
-          emptyText: 'Aún no hay personas asignadas a localidades.',
-          goldHighlight: true,
-          onItemClick: (item) => {
-            state.personasFilterPreset = {
-              localidad_id: item.localidad_id === null ? 'none' : String(item.localidad_id),
-            };
-            navigateTo('personas');
           },
-        })
-      )
-    ),
-    el(
-      'section',
-      { className: 'card' },
-      el(
-        'div',
-        { className: 'card-header' },
-        el(
-          'div',
-          {},
-          el('h2', { className: 'card-title', text: 'Estado de los registros' }),
-          el('p', { className: 'card-subtitle', text: 'Distribución actual del estado de las fichas acumuladas' })
+          icon('printer', { size: 15 }),
+          el('span', { className: 'hide-xs', text: 'Imprimir' })
         )
-      ),
-      el(
-        'div',
-        { className: 'card-body' },
-        renderHorizontalBarChart(
-          (data.distribucion_estados || []).map((item) => ({
-            ...item,
-            estado_label: getCategoryLabel(state.categorias, 'estado_registro', item.estado, item.estado),
-          })),
-          {
-            labelKey: 'estado_label',
-            valueKey: 'total',
-            emptyText: 'Aún no hay personas registradas para mostrar estados.',
-            onItemClick: (item) => {
-              state.personasFilterPreset = { estado: item.estado };
-              navigateTo('personas');
-            },
-          }
-        )
-      )
-    )
-  );
-
-  function renderActivityRow(p, metaText) {
-    return el(
-      'li',
-      { className: 'activity-item' },
-      el(
-        'div',
-        {},
-        el(
+      : null,
+    isAdmin
+      ? el(
           'button',
           {
             type: 'button',
-            className: 'activity-title',
-            style: { background: 'none', border: 0, padding: 0, cursor: 'pointer', textAlign: 'left' },
-            onClick: () => openPersonDetailModal(p.id, rerender),
+            className: 'btn btn-outline btn-sm',
+            title: 'Importar datos o revisar duplicados',
+            onClick: () => navigateTo('respaldos'),
           },
-          `${fullName(p)} (${p.codigo_interno})`
+          icon('download', { size: 15 }),
+          el('span', { className: 'hide-xs', text: 'Datos' })
+        )
+      : null
+  );
+
+  // 2. Tarjetas de acceso rápido a los 4 módulos principales de terreno
+  const proxSalida = salidasRes.proxima || null;
+  const programadasCount = (salidasRes.programadas || []).length;
+
+  const nextOutingBanner = proxSalida
+    ? el(
+        'section',
+        { className: 'home-next-outing', ariaLabel: 'Próxima salida de predicación' },
+        el(
+          'div',
+          { className: 'home-next-outing-info' },
+          el('span', { className: 'outing-featured-kicker', text: 'Próxima predicación' }),
+          el(
+            'div',
+            { className: 'home-next-outing-main' },
+            el('strong', { text: `${formatDate(proxSalida.fecha)} · ${proxSalida.hora}` }),
+            el('span', { text: ` · ${proxSalida.punto_encuentro}` }),
+            proxSalida.territorio
+              ? el('span', { className: 'text-muted', text: ` · ${proxSalida.territorio.nombre} (${proxSalida.congregacion_nombre})` })
+              : null
+          )
         ),
-        el('div', { className: 'activity-meta', text: metaText })
-      ),
+        el(
+          'div',
+          { className: 'row-actions' },
+          proxSalida.territorio
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'btn btn-primary btn-xs',
+                  onClick: () => {
+                    state.predicacionPreset = { salidaId: proxSalida.id };
+                    navigateTo('predicacion');
+                  },
+                },
+                icon('map', { size: 13 }),
+                el('span', { text: 'Ver territorio' })
+              )
+            : null,
+          el('button', {
+            type: 'button',
+            className: 'btn btn-outline btn-xs',
+            text: 'Ver salidas',
+            onClick: () => navigateTo('predicacion'),
+          })
+        )
+      )
+    : null;
+
+  const moduleCards = [
+    {
+      route: 'predicacion',
+      iconName: 'compass',
+      tone: 'tone-gold',
+      count: String(programadasCount),
+      title: 'Predicación',
+      sub: programadasCount ? `${programadasCount} programada${programadasCount > 1 ? 's' : ''}` : 'Salidas y territorios',
+    },
+    {
+      route: 'personas',
+      iconName: 'users',
+      tone: 'tone-forest',
+      count: String(r.total_personas || 0),
+      title: 'Personas',
+      sub: 'Fichas visuales LSCh',
+    },
+    {
+      route: 'mapa',
+      iconName: 'map',
+      tone: 'tone-olive',
+      count: String(r.con_ubicacion || 0),
+      title: 'Mapa',
+      sub: 'Pines y rutas GPS',
+    },
+    {
+      route: 'congregaciones',
+      iconName: 'grid',
+      tone: '',
+      count: String(totalTerrCong || congs.length),
+      title: 'Manzanas',
+      sub: `${congs.length} congregaciones`,
+    },
+  ];
+
+  const modulesGrid = el(
+    'section',
+    { className: 'home-module-grid', ariaLabel: 'Accesos principales' },
+    moduleCards.map((m) =>
       el(
-        'div',
-        { className: 'row-actions' },
+        'button',
+        {
+          type: 'button',
+          className: 'home-module-card',
+          onClick: () => navigateTo(m.route),
+        },
+        el(
+          'div',
+          { className: 'home-module-top' },
+          el('span', { className: `home-module-icon ${m.tone}`.trim() }, icon(m.iconName, { size: 20 })),
+          el('span', { className: 'home-module-count', text: m.count })
+        ),
+        el(
+          'div',
+          {},
+          el('div', { className: 'home-module-title', text: m.title }),
+          el('div', { className: 'home-module-sub', text: m.sub })
+        )
+      )
+    )
+  );
+
+  // 3. Cinta compacta de estados e indicadores accionables
+  const statusPills = [];
+  if (Number(r.confirmados || 0) > 0) {
+    statusPills.push({
+      dot: 'dot-success',
+      count: r.confirmados,
+      label: 'Confirmados',
+      preset: { estado: 'confirmado' },
+    });
+  }
+  if (Number(r.usan_lsch || 0) > 0) {
+    statusPills.push({
+      dot: 'dot-info',
+      count: r.usan_lsch,
+      label: 'Usan LSCh',
+      preset: { usa_lsch: '1' },
+    });
+  }
+  if (Number(r.requieren_visita || 0) > 0) {
+    statusPills.push({
+      dot: 'dot-danger',
+      count: r.requieren_visita,
+      label: 'Visitar',
+      preset: { estado: 'requiere_visita' },
+    });
+  }
+  if (Number(r.por_confirmar || 0) > 0) {
+    statusPills.push({
+      dot: 'dot-warn',
+      count: r.por_confirmar,
+      label: 'Por confirmar',
+      preset: { estado: 'por_confirmar' },
+    });
+  }
+  if (Number(r.sin_visita_90d || 0) > 0) {
+    statusPills.push({
+      dot: 'dot-warn',
+      count: r.sin_visita_90d,
+      label: '+90d sin visita',
+      preset: { sin_visita_dias: '90' },
+    });
+  }
+  if (Number(r.sin_ubicacion || 0) > 0) {
+    statusPills.push({
+      dot: 'dot-muted',
+      count: r.sin_ubicacion,
+      label: 'Sin GPS',
+      preset: { sin_gps: '1' },
+    });
+  }
+
+  const statusStrip = statusPills.length
+    ? el(
+        'section',
+        { className: 'home-status-strip', ariaLabel: 'Filtros rápidos por estado' },
+        statusPills.map((sp) =>
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'status-pill-btn',
+              onClick: () => {
+                state.personasFilterPreset = sp.preset;
+                navigateTo('personas');
+              },
+            },
+            el('span', { className: `status-dot ${sp.dot}`, ariaHidden: 'true' }),
+            el('strong', { text: String(sp.count) }),
+            el('span', { text: sp.label })
+          )
+        )
+      )
+    : null;
+
+  // 4. Cuerpo principal equilibrado (2 paneles ligeros)
+  let mainBottomSection;
+  if (Number(r.total_personas || 0) === 0) {
+    mainBottomSection = el(
+      'section',
+      { className: 'home-panel' },
+      renderEmptyState(
+        'Sin personas registradas todavía',
+        isAdmin ? 'Agrega la primera ficha o importa un archivo.' : 'Aún no hay fichas publicadas.',
         isAdmin
           ? el('button', {
               type: 'button',
-              className: 'btn btn-outline btn-xs',
-              text: 'Visita',
-              onClick: () => openQuickVisitModal(p, { onSaved: rerender }),
+              className: 'btn btn-primary btn-sm',
+              text: '+ Nueva persona',
+              onClick: () => openPersonFormModal({ onSaved: rerender }),
             })
-          : null,
-        createBadge(
-          getCategoryLabel(state.categorias, 'estado_registro', p.estado, p.estado),
-          getStatusBadgeClass(p.estado)
-        )
+          : null
       )
     );
+  } else {
+    const locPanel = el(
+      'section',
+      { className: 'home-panel' },
+      el(
+        'div',
+        { className: 'home-panel-head' },
+        el('h2', { className: 'home-panel-title', text: 'Por localidad' }),
+        el(
+          'div',
+          { className: 'row-actions' },
+          el('button', {
+            type: 'button',
+            className: 'btn btn-outline btn-xs',
+            text: 'Territorio',
+            onClick: () => navigateTo('territorio'),
+          }),
+          el('button', {
+            type: 'button',
+            className: 'btn btn-outline btn-xs',
+            text: 'Estadísticas',
+            onClick: () => navigateTo('estadisticas'),
+          })
+        )
+      ),
+      renderHorizontalBarChart(data.distribucion_localidades, {
+        labelKey: 'localidad_nombre',
+        valueKey: 'total',
+        emptyText: 'Sin localidades asignadas.',
+        goldHighlight: true,
+        onItemClick: (item) => {
+          state.personasFilterPreset = {
+            localidad_id: item.localidad_id === null ? 'none' : String(item.localidad_id),
+          };
+          navigateTo('personas');
+        },
+      })
+    );
+
+    // Panel de actividad unificado (toggle Actualizados / Agregados)
+    let recentMode = 'updated';
+    const recentListWrap = el('div');
+    const btnTabUpdated = el('button', { type: 'button', className: 'segment-btn is-active', text: 'Actualizados' });
+    const btnTabAdded = el('button', { type: 'button', className: 'segment-btn', text: 'Recientes' });
+
+    function renderRecentList() {
+      clearNode(recentListWrap);
+      btnTabUpdated.classList.toggle('is-active', recentMode === 'updated');
+      btnTabAdded.classList.toggle('is-active', recentMode === 'added');
+
+      const items =
+        recentMode === 'updated'
+          ? data.ultimas_modificaciones || []
+          : data.ultimos_agregados || [];
+
+      if (!items.length) {
+        recentListWrap.appendChild(el('p', { className: 'field-hint', text: 'Sin movimientos recientes.' }));
+        return;
+      }
+
+      recentListWrap.appendChild(
+        el(
+          'ul',
+          { className: 'activity-list' },
+          items.map((p) => {
+            const locText = [p.sector || p.localidad_nombre, p.fecha_dato ? formatDate(p.fecha_dato) : '']
+              .filter(Boolean)
+              .join(' · ');
+            return el(
+              'li',
+              { className: 'activity-item' },
+              el(
+                'button',
+                {
+                  type: 'button',
+                  style: {
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '10px',
+                    background: 'none',
+                    border: 0,
+                    padding: 0,
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                    minWidth: 0,
+                    flex: '1',
+                  },
+                  onClick: () => openPersonDetailModal(p.id, rerender),
+                },
+                el('span', {
+                  className: `person-avatar tone-${p.estado || 'por_confirmar'}`,
+                  style: { width: '34px', height: '34px', fontSize: '0.8rem', borderRadius: '10px' },
+                  text: getInitials(p.nombre, p.apellido),
+                }),
+                el(
+                  'div',
+                  { style: { minWidth: 0 } },
+                  el('div', { className: 'person-card-name', style: { fontSize: '0.92rem' }, text: fullName(p) }),
+                  el('div', { className: 'activity-meta', text: locText || p.codigo_interno })
+                )
+              ),
+              el(
+                'div',
+                { className: 'row-actions' },
+                isAdmin
+                  ? el(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'icon-action-btn',
+                        title: 'Registrar visita',
+                        ariaLabel: `Registrar visita para ${fullName(p)}`,
+                        onClick: () => openQuickVisitModal(p, { onSaved: rerender }),
+                      },
+                      icon('calendar', { size: 15 })
+                    )
+                  : null,
+                createStatusChip(p.estado, state.categorias, { compact: true })
+              )
+            );
+          })
+        )
+      );
+    }
+
+    btnTabUpdated.addEventListener('click', () => {
+      recentMode = 'updated';
+      renderRecentList();
+    });
+    btnTabAdded.addEventListener('click', () => {
+      recentMode = 'added';
+      renderRecentList();
+    });
+    renderRecentList();
+
+    const recentPanel = el(
+      'section',
+      { className: 'home-panel' },
+      el(
+        'div',
+        { className: 'home-panel-head' },
+        el('h2', { className: 'home-panel-title', text: 'Actividad' }),
+        el('div', { className: 'segment-control' }, btnTabUpdated, btnTabAdded)
+      ),
+      recentListWrap
+    );
+
+    mainBottomSection = el('div', { className: 'home-section-grid' }, locPanel, recentPanel);
   }
 
-  const recentAddedCard = el(
-    'section',
-    { className: 'card' },
+  container.appendChild(
     el(
       'div',
-      { className: 'card-header' },
-      el('h2', { className: 'card-title', text: 'Últimos registros agregados' }),
-      el('button', {
-        type: 'button',
-        className: 'btn btn-outline btn-xs',
-        text: 'Ver todos',
-        onClick: () => navigateTo('personas'),
-      })
-    ),
-    el(
-      'div',
-      { className: 'card-body' },
-      data.ultimos_agregados?.length
-        ? el(
-            'ul',
-            { className: 'activity-list' },
-            data.ultimos_agregados.map((p) =>
-              renderActivityRow(
-                p,
-                `${p.localidad_nombre || 'Sin localidad'}${p.sector ? ` · ${p.sector}` : ''} · ${formatDateTime(p.fecha_creacion)}`
-              )
-            )
-          )
-        : el('p', { className: 'field-hint', text: 'Todavía no se han agregado registros.' })
+      { className: 'home-stack' },
+      el(
+        'div',
+        { className: 'home-brand-kicker' },
+        el('span', { className: 'home-brand-dot', ariaHidden: 'true' }),
+        el('span', { text: `${state.meta?.grupo || 'Grupo Señas Osorno'} · Cerca en su lengua` })
+      ),
+      el('div', { className: 'home-hero' }, searchForm, heroActions),
+      nextOutingBanner,
+      modulesGrid,
+      statusStrip,
+      mainBottomSection
     )
   );
-
-  const recentModifiedCard = el(
-    'section',
-    { className: 'card' },
-    el(
-      'div',
-      { className: 'card-header' },
-      el('h2', { className: 'card-title', text: 'Últimas modificaciones' })
-    ),
-    el(
-      'div',
-      { className: 'card-body' },
-      data.ultimas_modificaciones?.length
-        ? el(
-            'ul',
-            { className: 'activity-list' },
-            data.ultimas_modificaciones
-              .slice(0, 5)
-              .map((p) =>
-                renderActivityRow(
-                  p,
-                  `${p.localidad_nombre || 'Sin localidad'}${p.fecha_dato ? ` · Dato ${formatDate(p.fecha_dato)}` : ''} · Act. ${formatDateTime(p.fecha_actualizacion)}`
-                )
-              )
-          )
-        : el('p', { className: 'field-hint', text: 'Sin modificaciones recientes.' })
-    )
-  );
-
-  container.appendChild(chartsRow);
-  container.appendChild(el('div', { className: 'grid-2' }, recentAddedCard, recentModifiedCard));
 }

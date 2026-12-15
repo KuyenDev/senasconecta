@@ -1,11 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="Emblema SeñasConecta">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="EnSeñas — Grupo Señas Osorno">
   <rect width="64" height="64" rx="16" fill="#163024"/>
-  <!-- Horizonte sutil de montañas del sur -->
-  <path d="M8 46L21 29L31 39L43 24L56 46" stroke="#879F82" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" opacity="0.55"/>
-  <!-- Dos arcos orgánicos de comunicación y encuentro en señas -->
-  <path d="M17 36C17 24.5 25.5 18 33 21.5C37.2 23.4 39.5 28 38.2 33.2" stroke="#FBF9F4" stroke-width="3.2" stroke-linecap="round"/>
-  <path d="M47 28C47 39.5 38.5 46 31 42.5C26.8 40.6 24.5 36 25.8 30.8" stroke="#C59B48" stroke-width="3.2" stroke-linecap="round"/>
-  <!-- Punto central cálido de conexión -->
-  <circle cx="32" cy="32" r="3.4" fill="#F6EEDB"/>
+  <path d="M12.2 33.4 C14.6 20.6 24.4 13.6 36.2 14.2 C43.2 14.6 48.6 18.0 51.6 23.0 C45.8 20.1 39.6 19.6 33.4 20.9 C25.2 22.6 19.6 27.6 17.5 34.4 C16.9 36.2 15.0 37.0 13.4 36.3 C12.4 35.8 11.9 34.6 12.2 33.4 Z" fill="#F8F5EE"/>
+  <path d="M51.8 30.6 C49.4 43.4 39.6 50.4 27.8 49.8 C20.8 49.4 15.4 46.0 12.4 41.0 C18.2 43.9 24.4 44.4 30.6 43.1 C38.8 41.4 44.4 36.4 46.5 29.6 C47.1 27.8 49.0 27.0 50.6 27.7 C51.6 28.2 52.1 29.4 51.8 30.6 Z" fill="#8FB39A"/>
+  <circle cx="32" cy="32" r="5.6" fill="#DFBE7A"/>
 </svg>
-
