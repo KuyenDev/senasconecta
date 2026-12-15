@@ -102,6 +102,21 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
         for ref_map in francke.get('mapas_referencia', []):
             ref_img = str(ref_map.get('imagen_local') or '')
             self.assertTrue((FRONTEND_DIR / ref_img.removeprefix('./')).exists(), f'Falta mapa ref {ref_img}')
+
+        ovejeria = next((c for c in congregaciones if c.get('id') == 'ovejeria'), None)
+        self.assertIsNotNone(ovejeria, 'Falta Congregación Ovejería en congregaciones_territorios.json')
+        self.assertEqual(len(ovejeria.get('territorios', [])), 45)
+        total_mz_ov = sum(len(t.get('manzanas', [])) for t in ovejeria['territorios'])
+        self.assertEqual(total_mz_ov, 332)
+        for terr in ovejeria['territorios']:
+            local_img = str(terr.get('imagen_local') or '')
+            self.assertTrue(local_img.startswith('./assets/tarjetas/ovejeria/'))
+            self.assertTrue((FRONTEND_DIR / local_img.removeprefix('./')).exists(), f'Falta tarjeta {local_img}')
+            for mz in terr.get('manzanas', []):
+                self.assertGreaterEqual(len(mz.get('coordenadas', [])), 3)
+        for ref_map in ovejeria.get('mapas_referencia', []):
+            ref_img = str(ref_map.get('imagen_local') or '')
+            self.assertTrue((FRONTEND_DIR / ref_img.removeprefix('./')).exists(), f'Falta mapa ref {ref_img}')
         self.assertEqual(meta['app'], 'senasconecta')
         self.assertEqual(meta['grupo'], 'Grupo Señas Osorno')
         self.assertNotIn('seguimientos', meta.get('totales', {}))
