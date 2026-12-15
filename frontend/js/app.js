@@ -6,16 +6,11 @@
  */
 
 import {
-  openConfirmModal,
-  openGitHubLoginModal,
-  openPublishReviewModal,
-} from './adminModals.js';
-import {
   refreshReferenceData,
   restorePublishedJsonData,
   syncRemoteDataFromGitHub,
 } from './api.js';
-import { closeModal, openModal, showToast } from './components.js';
+import { closeModal, openModal, renderLoading, showToast } from './components.js';
 import {
   discardDraftChanges,
   getDraftStatus,
@@ -31,55 +26,75 @@ import {
 } from './githubSync.js';
 import { state } from './state.js';
 import { clearNode, el, formatDate } from './utils.js';
-import { renderCongregacionesView } from './views/congregaciones.js';
-import { renderDashboardView } from './views/dashboard.js';
-import { renderEstadisticasView } from './views/estadisticas.js';
-import { renderMapaView } from './views/mapa.js';
-import { renderPersonasView } from './views/personas.js';
-import { renderPredicacionView } from './views/predicacion.js';
-import { renderRespaldosView } from './views/respaldos.js';
-import { renderTerritorioView } from './views/territorio.js';
+
+let adminModalsModulePromise = null;
+function loadAdminModals() {
+  if (!adminModalsModulePromise) {
+    adminModalsModulePromise = import('./adminModals.js').catch((err) => {
+      adminModalsModulePromise = null;
+      throw err;
+    });
+  }
+  return adminModalsModulePromise;
+}
+
+const viewModuleCache = new Map();
+
+function createLazyRoute(loader, exportName) {
+  return async (container, ctx) => {
+    let modPromise = viewModuleCache.get(exportName);
+    if (!modPromise) {
+      modPromise = loader().catch((err) => {
+        viewModuleCache.delete(exportName);
+        throw err;
+      });
+      viewModuleCache.set(exportName, modPromise);
+    }
+    const mod = await modPromise;
+    return await mod[exportName](container, ctx);
+  };
+}
 
 const ROUTES = {
   dashboard: {
     title: 'Inicio',
     subtitle: 'Cerca en su lengua',
-    render: renderDashboardView,
+    render: createLazyRoute(() => import('./views/dashboard.js'), 'renderDashboardView'),
   },
   predicacion: {
     title: 'Predicación',
     subtitle: 'Salidas, territorios y manzanas',
-    render: renderPredicacionView,
+    render: createLazyRoute(() => import('./views/predicacion.js'), 'renderPredicacionView'),
   },
   personas: {
     title: 'Personas',
     subtitle: 'Fichas y comunicación LSCh',
-    render: renderPersonasView,
+    render: createLazyRoute(() => import('./views/personas.js'), 'renderPersonasView'),
   },
   territorio: {
     title: 'Territorio',
     subtitle: 'Localidades, sectores y límites',
-    render: renderTerritorioView,
+    render: createLazyRoute(() => import('./views/territorio.js'), 'renderTerritorioView'),
   },
   mapa: {
     title: 'Mapa',
     subtitle: 'Personas y rutas GPS',
-    render: renderMapaView,
+    render: createLazyRoute(() => import('./views/mapa.js'), 'renderMapaView'),
   },
   congregaciones: {
     title: 'Manzanas',
     subtitle: 'Territorios por congregación',
-    render: renderCongregacionesView,
+    render: createLazyRoute(() => import('./views/congregaciones.js'), 'renderCongregacionesView'),
   },
   estadisticas: {
     title: 'Estadísticas',
     subtitle: 'Cobertura y comunicación',
-    render: renderEstadisticasView,
+    render: createLazyRoute(() => import('./views/estadisticas.js'), 'renderEstadisticasView'),
   },
   respaldos: {
     title: 'Datos',
     subtitle: 'Exportar, importar y respaldos',
-    render: renderRespaldosView,
+    render: createLazyRoute(() => import('./views/respaldos.js'), 'renderRespaldosView'),
   },
 };
 
@@ -127,6 +142,7 @@ const btnExitPreview = document.getElementById('btn-exit-preview');
 const pageTitle = document.getElementById('page-title');
 const pageSubtitle = document.getElementById('page-subtitle');
 const mainContent = document.getElementById('main-content');
+const navRouteButtons = Array.from(document.querySelectorAll('.nav-item[data-route], .mobile-nav-item'));
 
 let dataLoaded = false;
 let activeViewCleanup = null;
@@ -254,7 +270,7 @@ function applyRouteShellState(routeName, pushHash = true) {
   pageTitle.textContent = route.title;
   pageSubtitle.textContent = `${groupName} · ${route.subtitle}`;
 
-  for (const btn of document.querySelectorAll('.nav-item[data-route], .mobile-nav-item')) {
+  for (const btn of navRouteButtons) {
     const isActive = btn.dataset.route === key;
     btn.classList.toggle('active', isActive);
     if (isActive) btn.setAttribute('aria-current', 'page');
@@ -337,7 +353,49 @@ async function navigateTo(routeName, pushHash = true) {
   runActiveViewCleanup();
   const route = applyRouteShellState(key, pushHash);
   updateDatasetMetaUi();
-  const cleanup = await route.render(mainContent, { navigateTo, refreshMetaUi: updateDatasetMetaUi });
+  clearNode(mainContent);
+  mainContent.appendChild(renderLoading(`Cargando ${route.title.toLowerCase()}…`));
+  let cleanup = null;
+  try {
+    cleanup = await route.render(mainContent, { navigateTo, refreshMetaUi: updateDatasetMetaUi });
+  } catch (err) {
+    if (seq !== navigationSeq) return;
+    clearNode(mainContent);
+    mainContent.appendChild(
+      el(
+        'section',
+        { className: 'card', role: 'alert' },
+        el('div', { className: 'card-header' }, el('h2', { className: 'card-title', text: `No se pudo abrir ${route.title}` })),
+        el(
+          'div',
+          { className: 'card-body', style: { display: 'grid', gap: '10px' } },
+          el('p', {
+            className: 'text-muted',
+            text: err?.message || 'Revisa tu conexión e intenta cargar esta sección nuevamente.',
+          }),
+          el(
+            'div',
+            { className: 'row-actions' },
+            el('button', {
+              type: 'button',
+              className: 'btn btn-primary btn-sm',
+              text: 'Reintentar',
+              onClick: () => navigateTo(key, false),
+            }),
+            key !== 'dashboard'
+              ? el('button', {
+                  type: 'button',
+                  className: 'btn btn-outline btn-sm',
+                  text: 'Ir a Inicio',
+                  onClick: () => navigateTo('dashboard', true),
+                })
+              : null
+          )
+        )
+      )
+    );
+    return;
+  }
   if (seq !== navigationSeq) {
     if (typeof cleanup === 'function') {
       try {
@@ -402,13 +460,17 @@ function performLogout() {
   };
 
   if (getDraftStatus().hasChanges) {
-    openConfirmModal({
-      title: 'Cerrar sesión con cambios sin publicar',
-      message: 'Tienes cambios en tu borrador que aún no se publicaron en GitHub. Si cierras sesión ahora se descartará el borrador local.',
-      confirmLabel: 'Descartar y cerrar sesión',
-      danger: true,
-      onConfirm: doLogout,
-    });
+    loadAdminModals()
+      .then(({ openConfirmModal }) => {
+        openConfirmModal({
+          title: 'Cerrar sesión con cambios sin publicar',
+          message: 'Tienes cambios en tu borrador que aún no se publicaron en GitHub. Si cierras sesión ahora se descartará el borrador local.',
+          confirmLabel: 'Descartar y cerrar sesión',
+          danger: true,
+          onConfirm: doLogout,
+        });
+      })
+      .catch(() => doLogout());
   } else {
     doLogout();
   }
@@ -632,7 +694,6 @@ function setupInteractionProtection() {
     }
   };
 
-  window.addEventListener('dragstart', handleDragStart, { capture: true });
   document.addEventListener('dragstart', handleDragStart, { capture: true });
 
   for (const eventName of ['selectstart', 'copy', 'cut', 'contextmenu']) {
@@ -694,7 +755,7 @@ function setupInteractionProtection() {
 }
 
 function bindEvents() {
-  for (const btn of document.querySelectorAll('.nav-item[data-route], .mobile-nav-item')) {
+  for (const btn of navRouteButtons) {
     btn.addEventListener('click', () => {
       navigateTo(btn.dataset.route);
     });
@@ -708,14 +769,19 @@ function bindEvents() {
   btnCloseSidebar.addEventListener('click', () => setSidebarOpen(false));
   sidebarBackdrop.addEventListener('click', () => setSidebarOpen(false));
 
-  const openLoginFlow = () => {
+  const openLoginFlow = async () => {
     setSidebarOpen(false);
-    openGitHubLoginModal({
-      onSuccess: async () => {
-        updateDatasetMetaUi();
-        await navigateTo(state.currentRoute, false);
-      },
-    });
+    try {
+      const { openGitHubLoginModal } = await loadAdminModals();
+      openGitHubLoginModal({
+        onSuccess: async () => {
+          updateDatasetMetaUi();
+          await navigateTo(state.currentRoute, false);
+        },
+      });
+    } catch {
+      showToast('No se pudo cargar el acceso de editor. Revisa tu conexión.', 'error');
+    }
   };
 
   btnGithubLogin?.addEventListener('click', openLoginFlow);
@@ -741,29 +807,39 @@ function bindEvents() {
     }
   });
 
-  btnDraftDiscard?.addEventListener('click', () => {
-    openConfirmModal({
-      title: 'Descartar borrador local',
-      message: '¿Seguro que deseas descartar todos los cambios pendientes y volver al último estado publicado en GitHub?',
-      confirmLabel: 'Descartar cambios',
-      danger: true,
-      onConfirm: async () => {
-        discardDraftChanges();
-        await refreshReferenceData(false);
-        updateDatasetMetaUi();
-        await navigateTo(state.currentRoute, false);
-        showToast('Borrador descartado.', 'info');
-      },
-    });
+  btnDraftDiscard?.addEventListener('click', async () => {
+    try {
+      const { openConfirmModal } = await loadAdminModals();
+      openConfirmModal({
+        title: 'Descartar borrador local',
+        message: '¿Seguro que deseas descartar todos los cambios pendientes y volver al último estado publicado en GitHub?',
+        confirmLabel: 'Descartar cambios',
+        danger: true,
+        onConfirm: async () => {
+          discardDraftChanges();
+          await refreshReferenceData(false);
+          updateDatasetMetaUi();
+          await navigateTo(state.currentRoute, false);
+          showToast('Borrador descartado.', 'info');
+        },
+      });
+    } catch {
+      showToast('No se pudo abrir la confirmación.', 'error');
+    }
   });
 
-  btnDraftPublish?.addEventListener('click', () => {
-    openPublishReviewModal({
-      onPublished: async () => {
-        updateDatasetMetaUi();
-        await navigateTo(state.currentRoute, false);
-      },
-    });
+  btnDraftPublish?.addEventListener('click', async () => {
+    try {
+      const { openPublishReviewModal } = await loadAdminModals();
+      openPublishReviewModal({
+        onPublished: async () => {
+          updateDatasetMetaUi();
+          await navigateTo(state.currentRoute, false);
+        },
+      });
+    } catch {
+      showToast('No se pudo cargar el panel de publicación.', 'error');
+    }
   });
 
   btnRefreshView.addEventListener('click', async () => {

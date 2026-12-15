@@ -4,13 +4,6 @@
  * buscador limpio, panel de filtros plegable y herramientas administrativas.
  */
 
-import {
-  openBulkEditModal,
-  openConfirmModal,
-  openPersonFormModal,
-  openPrintTerritorySheet,
-  openQuickVisitModal,
-} from '../adminModals.js';
 import { apiFetch, refreshReferenceData } from '../api.js';
 import {
   buildCommChips,
@@ -25,6 +18,7 @@ import { bulkDeletePersonas } from '../dataStore.js';
 import { getInitials, icon } from '../icons.js';
 import { state } from '../state.js';
 import {
+  appendBatch,
   buildGoogleMapsUrl,
   buildWhatsAppUrl,
   clearNode,
@@ -35,6 +29,17 @@ import {
   getCategoryLabel,
   hasCoords,
 } from '../utils.js';
+
+let adminModalsPromise = null;
+function loadAdminModals() {
+  if (!adminModalsPromise) {
+    adminModalsPromise = import('../adminModals.js').catch((err) => {
+      adminModalsPromise = null;
+      throw err;
+    });
+  }
+  return adminModalsPromise;
+}
 
 export async function renderPersonasView(container) {
   const isAdmin = Boolean(state.auth?.isAdmin && !state.previewMode);
@@ -63,6 +68,10 @@ export async function renderPersonasView(container) {
   clearNode(container);
 
   async function refreshAllPersonasCache() {
+    if (!isAdmin) {
+      allPersonasCache = [];
+      return;
+    }
     try {
       const res = await apiFetch('/api/personas?page=1&limit=1000&sort=nombre&order=asc');
       allPersonasCache = res.items || [];
@@ -70,7 +79,9 @@ export async function renderPersonasView(container) {
       allPersonasCache = [];
     }
   }
-  await refreshAllPersonasCache();
+  if (isAdmin) {
+    await refreshAllPersonasCache();
+  }
 
   // Controles de búsqueda y filtros (todos conservados)
   const inputSearch = el('input', {
@@ -246,7 +257,10 @@ export async function renderPersonasView(container) {
         allParams.set('sort', filters.sort);
         allParams.set('order', filters.order);
         allParams.set('limit', '1000');
-        const full = await apiFetch(`/api/personas?${allParams.toString()}`);
+        const [{ openPrintTerritorySheet }, full] = await Promise.all([
+          loadAdminModals(),
+          apiFetch(`/api/personas?${allParams.toString()}`),
+        ]);
         openPrintTerritorySheet({
           title: 'Directorio territorial filtrado',
           subtitle: filters.sector ? `Sector: ${filters.sector}` : 'Listado listo para trabajo en terreno',
@@ -284,13 +298,15 @@ export async function renderPersonasView(container) {
           {
             type: 'button',
             className: 'btn btn-primary btn-sm',
-            onClick: () =>
+            onClick: async () => {
+              const { openPersonFormModal } = await loadAdminModals();
               openPersonFormModal({
                 presetLocalidadId: filters.localidad_id && filters.localidad_id !== 'none' ? Number(filters.localidad_id) : null,
                 presetSector: filters.sector || '',
                 allPersonas: allPersonasCache,
                 onSaved: onAnyMutation,
-              }),
+              });
+            },
           },
           icon('plus', { size: 15 }),
           el('span', { text: 'Nueva' })
@@ -541,14 +557,16 @@ export async function renderPersonasView(container) {
           type: 'button',
           className: 'btn btn-primary btn-xs',
           text: 'Editar en lote',
-          onClick: () =>
+          onClick: async () => {
+            const { openBulkEditModal } = await loadAdminModals();
             openBulkEditModal(idsArr, {
               onSaved: async () => {
                 selectedIds.clear();
                 await refreshAllPersonasCache();
                 await loadTable();
               },
-            }),
+            });
+          },
         }),
         el('button', {
           type: 'button',
@@ -560,7 +578,8 @@ export async function renderPersonasView(container) {
           type: 'button',
           className: 'btn btn-outline btn-xs',
           text: 'Imprimir',
-          onClick: () => {
+          onClick: async () => {
+            const { openPrintTerritorySheet } = await loadAdminModals();
             const chosen = allPersonasCache.filter((p) => selectedIds.has(p.id));
             openPrintTerritorySheet({
               title: 'Selección personalizada',
@@ -573,7 +592,8 @@ export async function renderPersonasView(container) {
           type: 'button',
           className: 'btn btn-danger btn-xs',
           text: 'Eliminar',
-          onClick: () =>
+          onClick: async () => {
+            const { openConfirmModal } = await loadAdminModals();
             openConfirmModal({
               title: 'Eliminar fichas seleccionadas',
               message: `¿Seguro que deseas eliminar ${idsArr.length} ficha(s) de tu borrador? Podrás deshacerlo antes de publicar en GitHub.`,
@@ -587,7 +607,8 @@ export async function renderPersonasView(container) {
                 await refreshAllPersonasCache();
                 await loadTable();
               },
-            }),
+            });
+          },
         }),
         el('button', {
           type: 'button',
@@ -640,10 +661,8 @@ export async function renderPersonasView(container) {
   }
 
   function renderCardsGrid(items) {
-    return el(
-      'div',
-      { className: 'person-cards-grid' },
-      items.map((p) => {
+    const grid = el('div', { className: 'person-cards-grid' });
+    const cards = items.map((p) => {
         const mapsUrl = buildGoogleMapsUrl(p);
         const waUrl = buildWhatsAppUrl(p.telefono);
         const isChecked = selectedIds.has(p.id);
@@ -804,8 +823,9 @@ export async function renderPersonasView(container) {
                       className: 'icon-action-btn',
                       title: 'Registrar visita',
                       ariaLabel: `Registrar visita a ${fullName(p)}`,
-                      onClick: (ev) => {
+                      onClick: async (ev) => {
                         ev.stopPropagation();
+                        const { openQuickVisitModal } = await loadAdminModals();
                         openQuickVisitModal(p, { onSaved: onAnyMutation });
                       },
                     },
@@ -820,8 +840,9 @@ export async function renderPersonasView(container) {
                       className: 'icon-action-btn is-primary',
                       title: 'Editar ficha',
                       ariaLabel: `Editar ficha de ${fullName(p)}`,
-                      onClick: (ev) => {
+                      onClick: async (ev) => {
                         ev.stopPropagation();
+                        const { openPersonFormModal } = await loadAdminModals();
                         openPersonFormModal({ person: p, allPersonas: allPersonasCache, onSaved: onAnyMutation });
                       },
                     },
@@ -833,8 +854,9 @@ export async function renderPersonasView(container) {
         );
 
         return card;
-      })
-    );
+      });
+    appendBatch(grid, cards);
+    return grid;
   }
 
   function renderTableView(items, data) {
@@ -934,7 +956,10 @@ export async function renderPersonasView(container) {
                     type: 'button',
                     className: 'btn btn-secondary btn-xs',
                     text: 'Visita',
-                    onClick: () => openQuickVisitModal(p, { onSaved: onAnyMutation }),
+                    onClick: async () => {
+                      const { openQuickVisitModal } = await loadAdminModals();
+                      openQuickVisitModal(p, { onSaved: onAnyMutation });
+                    },
                   })
                 : null,
               isAdmin
@@ -942,7 +967,10 @@ export async function renderPersonasView(container) {
                     type: 'button',
                     className: 'btn btn-primary btn-xs',
                     text: 'Editar',
-                    onClick: () => openPersonFormModal({ person: p, allPersonas: allPersonasCache, onSaved: onAnyMutation }),
+                    onClick: async () => {
+                      const { openPersonFormModal } = await loadAdminModals();
+                      openPersonFormModal({ person: p, allPersonas: allPersonasCache, onSaved: onAnyMutation });
+                    },
                   })
                 : null,
               mapsUrl
@@ -1027,7 +1055,10 @@ export async function renderPersonasView(container) {
                     type: 'button',
                     className: 'btn btn-primary btn-sm',
                     text: '+ Nueva ficha',
-                    onClick: () => openPersonFormModal({ allPersonas: allPersonasCache, onSaved: onAnyMutation }),
+                    onClick: async () => {
+                      const { openPersonFormModal } = await loadAdminModals();
+                      openPersonFormModal({ allPersonas: allPersonasCache, onSaved: onAnyMutation });
+                    },
                   })
                 : null
           )
@@ -1112,4 +1143,8 @@ export async function renderPersonasView(container) {
   }
 
   await loadTable();
+
+  return () => {
+    if (searchTimer !== null) clearTimeout(searchTimer);
+  };
 }

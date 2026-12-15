@@ -4,6 +4,7 @@ import {
   distancePointToPolygonMeters,
   fullName,
   getCategoryLabel,
+  getPolygonBBox,
   hasCoords,
   haversineKm,
   parseCoordsFromInput,
@@ -14,11 +15,11 @@ import {
   triBoolLabel,
   validLatLng,
 } from './utils.js';
-import { buildXlsxBytes } from './xlsxExport.js';
 
 const CSV_FORMULA_PREFIX = /^[=+\-@\t\r]/;
 const DRAFT_STORAGE_KEY = 'senasconecta_admin_draft_v1';
-const MAX_UNDO_STEPS = 40;
+const MAX_UNDO_STEPS = 20;
+const FETCH_TIMEOUT_MS = 15000;
 
 let publishedSnapshot = null;
 let workingSnapshot = null;
@@ -26,7 +27,22 @@ let previewSnapshot = null;
 let loadPromise = null;
 let undoStack = [];
 let redoStack = [];
+let publishedRev = 0;
+let workingRev = 0;
+let previewRev = 0;
+let pendingSummaryCache = { pubRev: -1, workRev: -1, value: null };
+let datasetIndexCache = { dataset: null, rev: -1, value: null };
 const draftListeners = new Set();
+
+function bumpWorkingRev() {
+  workingRev += 1;
+}
+
+function getActiveRev(dataset) {
+  if (dataset === previewSnapshot) return `preview:${previewRev}`;
+  if (dataset === workingSnapshot) return `work:${workingRev}`;
+  return `pub:${publishedRev}`;
+}
 
 export function normalizeText(value) {
   return String(value ?? '')
@@ -37,7 +53,36 @@ export function normalizeText(value) {
 }
 
 function deepClone(obj) {
+  if (obj === null || typeof obj !== 'object') return obj;
+  if (typeof structuredClone === 'function') {
+    try {
+      return structuredClone(obj);
+    } catch {
+      // Fallback JSON abajo
+    }
+  }
   return JSON.parse(JSON.stringify(obj));
+}
+
+function cloneSnapshotSelective(snap, touchedKeys = null) {
+  if (!touchedKeys || !touchedKeys.length) {
+    return deepClone(snap);
+  }
+  const out = {
+    categorias: snap.categorias,
+    localidades: snap.localidades,
+    personas: snap.personas,
+    territorios: snap.territorios,
+    congregaciones: snap.congregaciones,
+    salidas: snap.salidas,
+    meta: deepClone(snap.meta),
+  };
+  for (const key of touchedKeys) {
+    if (key in snap && key !== 'meta') {
+      out[key] = deepClone(snap[key]);
+    }
+  }
+  return out;
 }
 
 function nowIso() {
@@ -431,7 +476,30 @@ function canonicalForDiff(obj, ignoreKeys = []) {
 }
 
 export function getPendingChangesSummary() {
-  const empty = {
+  if (!workingSnapshot || !publishedSnapshot) {
+    return {
+      hasChanges: false,
+      totalCount: 0,
+      personas: { added: [], updated: [], deleted: [] },
+      localidades: { added: [], updated: [], deleted: [] },
+      territorios: { added: [], updated: [], deleted: [] },
+      congregaciones: { added: [], updated: [], deleted: [] },
+      salidas: { added: [], updated: [], deleted: [] },
+      categoriasChanged: false,
+      metaChanged: false,
+      changedFiles: [],
+    };
+  }
+
+  if (
+    pendingSummaryCache.value &&
+    pendingSummaryCache.pubRev === publishedRev &&
+    pendingSummaryCache.workRev === workingRev
+  ) {
+    return pendingSummaryCache.value;
+  }
+
+  const summary = {
     hasChanges: false,
     totalCount: 0,
     personas: { added: [], updated: [], deleted: [] },
@@ -444,92 +512,99 @@ export function getPendingChangesSummary() {
     changedFiles: [],
   };
 
-  if (!workingSnapshot || !publishedSnapshot) return empty;
-
-  const summary = deepClone(empty);
-
-  const pubPersonas = new Map(publishedSnapshot.personas.map((p) => [p.id, p]));
-  const workPersonas = new Map(workingSnapshot.personas.map((p) => [p.id, p]));
-  for (const [id, p] of workPersonas) {
-    const prev = pubPersonas.get(id);
-    if (!prev) {
-      summary.personas.added.push({ id, codigo: p.codigo_interno, nombre: fullName(p) });
-    } else if (canonicalForDiff(prev, ['fecha_actualizacion']) !== canonicalForDiff(p, ['fecha_actualizacion'])) {
-      summary.personas.updated.push({ id, codigo: p.codigo_interno, nombre: fullName(p) });
+  if (workingSnapshot.personas !== publishedSnapshot.personas) {
+    const pubPersonas = new Map(publishedSnapshot.personas.map((p) => [p.id, p]));
+    const workPersonas = new Map(workingSnapshot.personas.map((p) => [p.id, p]));
+    for (const [id, p] of workPersonas) {
+      const prev = pubPersonas.get(id);
+      if (!prev) {
+        summary.personas.added.push({ id, codigo: p.codigo_interno, nombre: fullName(p) });
+      } else if (prev !== p && canonicalForDiff(prev, ['fecha_actualizacion']) !== canonicalForDiff(p, ['fecha_actualizacion'])) {
+        summary.personas.updated.push({ id, codigo: p.codigo_interno, nombre: fullName(p) });
+      }
     }
-  }
-  for (const [id, p] of pubPersonas) {
-    if (!workPersonas.has(id)) {
-      summary.personas.deleted.push({ id, codigo: p.codigo_interno, nombre: fullName(p) });
-    }
-  }
-
-  const pubLocs = new Map(publishedSnapshot.localidades.map((l) => [l.id, l]));
-  const workLocs = new Map(workingSnapshot.localidades.map((l) => [l.id, l]));
-  for (const [id, l] of workLocs) {
-    const prev = pubLocs.get(id);
-    if (!prev) {
-      summary.localidades.added.push({ id, nombre: l.nombre });
-    } else if (canonicalForDiff(prev, ['fecha_actualizacion']) !== canonicalForDiff(l, ['fecha_actualizacion'])) {
-      summary.localidades.updated.push({ id, nombre: l.nombre });
-    }
-  }
-  for (const [id, l] of pubLocs) {
-    if (!workLocs.has(id)) {
-      summary.localidades.deleted.push({ id, nombre: l.nombre });
+    for (const [id, p] of pubPersonas) {
+      if (!workPersonas.has(id)) {
+        summary.personas.deleted.push({ id, codigo: p.codigo_interno, nombre: fullName(p) });
+      }
     }
   }
 
-  const pubTerrs = new Map(publishedSnapshot.territorios.map((t) => [t.id, t]));
-  const workTerrs = new Map(workingSnapshot.territorios.map((t) => [t.id, t]));
-  for (const [id, t] of workTerrs) {
-    const prev = pubTerrs.get(id);
-    if (!prev) {
-      summary.territorios.added.push({ id, nombre: t.nombre });
-    } else if (canonicalForDiff(prev, ['fecha_actualizacion']) !== canonicalForDiff(t, ['fecha_actualizacion'])) {
-      summary.territorios.updated.push({ id, nombre: t.nombre });
+  if (workingSnapshot.localidades !== publishedSnapshot.localidades) {
+    const pubLocs = new Map(publishedSnapshot.localidades.map((l) => [l.id, l]));
+    const workLocs = new Map(workingSnapshot.localidades.map((l) => [l.id, l]));
+    for (const [id, l] of workLocs) {
+      const prev = pubLocs.get(id);
+      if (!prev) {
+        summary.localidades.added.push({ id, nombre: l.nombre });
+      } else if (prev !== l && canonicalForDiff(prev, ['fecha_actualizacion']) !== canonicalForDiff(l, ['fecha_actualizacion'])) {
+        summary.localidades.updated.push({ id, nombre: l.nombre });
+      }
     }
-  }
-  for (const [id, t] of pubTerrs) {
-    if (!workTerrs.has(id)) {
-      summary.territorios.deleted.push({ id, nombre: t.nombre });
-    }
-  }
-
-  const pubCongs = new Map(asArray(publishedSnapshot.congregaciones).map((c) => [c.id, c]));
-  const workCongs = new Map(asArray(workingSnapshot.congregaciones).map((c) => [c.id, c]));
-  for (const [id, c] of workCongs) {
-    const prev = pubCongs.get(id);
-    if (!prev) {
-      summary.congregaciones.added.push({ id, nombre: `${c.nombre} (${c.territorios.length} terr.)` });
-    } else if (canonicalForDiff(prev, ['fecha_actualizacion']) !== canonicalForDiff(c, ['fecha_actualizacion'])) {
-      summary.congregaciones.updated.push({ id, nombre: `${c.nombre} (${c.territorios.length} terr.)` });
-    }
-  }
-  for (const [id, c] of pubCongs) {
-    if (!workCongs.has(id)) {
-      summary.congregaciones.deleted.push({ id, nombre: c.nombre });
+    for (const [id, l] of pubLocs) {
+      if (!workLocs.has(id)) {
+        summary.localidades.deleted.push({ id, nombre: l.nombre });
+      }
     }
   }
 
-  const pubSalidas = new Map(asArray(publishedSnapshot.salidas).map((s) => [s.id, s]));
-  const workSalidas = new Map(asArray(workingSnapshot.salidas).map((s) => [s.id, s]));
-  for (const [id, s] of workSalidas) {
-    const prev = pubSalidas.get(id);
-    const label = `${s.fecha || 'Sin fecha'}${s.hora ? ` ${s.hora}` : ''} · ${s.punto_encuentro || 'Salida'}`;
-    if (!prev) {
-      summary.salidas.added.push({ id, nombre: label });
-    } else if (canonicalForDiff(prev, ['fecha_actualizacion']) !== canonicalForDiff(s, ['fecha_actualizacion'])) {
-      summary.salidas.updated.push({ id, nombre: label });
+  if (workingSnapshot.territorios !== publishedSnapshot.territorios) {
+    const pubTerrs = new Map(publishedSnapshot.territorios.map((t) => [t.id, t]));
+    const workTerrs = new Map(workingSnapshot.territorios.map((t) => [t.id, t]));
+    for (const [id, t] of workTerrs) {
+      const prev = pubTerrs.get(id);
+      if (!prev) {
+        summary.territorios.added.push({ id, nombre: t.nombre });
+      } else if (prev !== t && canonicalForDiff(prev, ['fecha_actualizacion']) !== canonicalForDiff(t, ['fecha_actualizacion'])) {
+        summary.territorios.updated.push({ id, nombre: t.nombre });
+      }
+    }
+    for (const [id, t] of pubTerrs) {
+      if (!workTerrs.has(id)) {
+        summary.territorios.deleted.push({ id, nombre: t.nombre });
+      }
     }
   }
-  for (const [id, s] of pubSalidas) {
-    if (!workSalidas.has(id)) {
-      summary.salidas.deleted.push({ id, nombre: `${s.fecha || 'Sin fecha'} · ${s.punto_encuentro || 'Salida'}` });
+
+  if (workingSnapshot.congregaciones !== publishedSnapshot.congregaciones) {
+    const pubCongs = new Map(asArray(publishedSnapshot.congregaciones).map((c) => [c.id, c]));
+    const workCongs = new Map(asArray(workingSnapshot.congregaciones).map((c) => [c.id, c]));
+    for (const [id, c] of workCongs) {
+      const prev = pubCongs.get(id);
+      if (!prev) {
+        summary.congregaciones.added.push({ id, nombre: `${c.nombre} (${c.territorios.length} terr.)` });
+      } else if (prev !== c && canonicalForDiff(prev, ['fecha_actualizacion']) !== canonicalForDiff(c, ['fecha_actualizacion'])) {
+        summary.congregaciones.updated.push({ id, nombre: `${c.nombre} (${c.territorios.length} terr.)` });
+      }
+    }
+    for (const [id, c] of pubCongs) {
+      if (!workCongs.has(id)) {
+        summary.congregaciones.deleted.push({ id, nombre: c.nombre });
+      }
+    }
+  }
+
+  if (workingSnapshot.salidas !== publishedSnapshot.salidas) {
+    const pubSalidas = new Map(asArray(publishedSnapshot.salidas).map((s) => [s.id, s]));
+    const workSalidas = new Map(asArray(workingSnapshot.salidas).map((s) => [s.id, s]));
+    for (const [id, s] of workSalidas) {
+      const prev = pubSalidas.get(id);
+      const label = `${s.fecha || 'Sin fecha'}${s.hora ? ` ${s.hora}` : ''} · ${s.punto_encuentro || 'Salida'}`;
+      if (!prev) {
+        summary.salidas.added.push({ id, nombre: label });
+      } else if (prev !== s && canonicalForDiff(prev, ['fecha_actualizacion']) !== canonicalForDiff(s, ['fecha_actualizacion'])) {
+        summary.salidas.updated.push({ id, nombre: label });
+      }
+    }
+    for (const [id, s] of pubSalidas) {
+      if (!workSalidas.has(id)) {
+        summary.salidas.deleted.push({ id, nombre: `${s.fecha || 'Sin fecha'} · ${s.punto_encuentro || 'Salida'}` });
+      }
     }
   }
 
   summary.categoriasChanged =
+    workingSnapshot.categorias !== publishedSnapshot.categorias &&
     JSON.stringify(publishedSnapshot.categorias) !== JSON.stringify(workingSnapshot.categorias);
   summary.metaChanged =
     String(publishedSnapshot.meta?.grupo || '') !== String(workingSnapshot.meta?.grupo || '');
@@ -557,6 +632,7 @@ export function getPendingChangesSummary() {
   if (summary.categoriasChanged) summary.changedFiles.push('frontend/data/categorias.json');
   if (summary.hasChanges) summary.changedFiles.push('frontend/data/meta.json');
 
+  pendingSummaryCache = { pubRev: publishedRev, workRev: workingRev, value: summary };
   return summary;
 }
 
@@ -575,22 +651,28 @@ export function hasUnsavedChanges() {
   return getPendingChangesSummary().hasChanges;
 }
 
-function ensureWorkingSnapshot() {
+function ensureWorkingSnapshot(touchedKeys = null) {
   if (!publishedSnapshot) {
     throw new Error('Los datos todavía no terminaron de cargar.');
   }
   if (!workingSnapshot) {
-    workingSnapshot = deepClone(publishedSnapshot);
+    workingSnapshot = cloneSnapshotSelective(publishedSnapshot, touchedKeys);
+  } else if (touchedKeys && touchedKeys.length) {
+    for (const key of touchedKeys) {
+      if (key in workingSnapshot && workingSnapshot[key] === publishedSnapshot[key]) {
+        workingSnapshot[key] = deepClone(publishedSnapshot[key]);
+      }
+    }
   }
   return workingSnapshot;
 }
 
-function applyDraftMutation(mutatorFn) {
+function applyDraftMutation(mutatorFn, touchedKeys = null) {
   if (previewSnapshot) {
     throw new Error('Sal de la vista previa local antes de editar la base territorial.');
   }
-  const current = ensureWorkingSnapshot();
-  const before = deepClone(current);
+  const current = ensureWorkingSnapshot(touchedKeys);
+  const before = cloneSnapshotSelective(current, touchedKeys);
   const result = mutatorFn(current);
   current.meta.totales = {
     localidades: current.localidades.length,
@@ -600,6 +682,7 @@ function applyDraftMutation(mutatorFn) {
     salidas: asArray(current.salidas).length,
   };
   current.meta.ultima_actualizacion = nowIso();
+  bumpWorkingRev();
 
   undoStack.push(before);
   if (undoStack.length > MAX_UNDO_STEPS) {
@@ -609,6 +692,7 @@ function applyDraftMutation(mutatorFn) {
 
   if (!getPendingChangesSummary().hasChanges) {
     workingSnapshot = null;
+    bumpWorkingRev();
     clearSavedLocalDraft();
   } else {
     persistLocalDraft();
@@ -622,8 +706,10 @@ export function restoreSavedLocalDraftIfAny() {
   const saved = loadSavedLocalDraft();
   if (!saved) return false;
   workingSnapshot = saved.snapshot;
+  bumpWorkingRev();
   if (!getPendingChangesSummary().hasChanges) {
     workingSnapshot = null;
+    bumpWorkingRev();
     clearSavedLocalDraft();
     return false;
   }
@@ -636,10 +722,12 @@ export function restoreSavedLocalDraftIfAny() {
 export function undoDraftChange() {
   if (!undoStack.length) return false;
   const current = ensureWorkingSnapshot();
-  redoStack.push(deepClone(current));
+  redoStack.push(cloneSnapshotSelective(current));
   workingSnapshot = undoStack.pop();
+  bumpWorkingRev();
   if (!getPendingChangesSummary().hasChanges) {
     workingSnapshot = null;
+    bumpWorkingRev();
     clearSavedLocalDraft();
   } else {
     persistLocalDraft();
@@ -650,9 +738,10 @@ export function undoDraftChange() {
 
 export function redoDraftChange() {
   if (!redoStack.length) return false;
-  const current = workingSnapshot ? deepClone(workingSnapshot) : deepClone(publishedSnapshot);
+  const current = workingSnapshot ? cloneSnapshotSelective(workingSnapshot) : cloneSnapshotSelective(publishedSnapshot);
   undoStack.push(current);
   workingSnapshot = redoStack.pop();
+  bumpWorkingRev();
   persistLocalDraft();
   notifyDraftChanged();
   return true;
@@ -662,6 +751,7 @@ export function discardDraftChanges() {
   workingSnapshot = null;
   undoStack = [];
   redoStack = [];
+  bumpWorkingRev();
   clearSavedLocalDraft();
   notifyDraftChanged();
 }
@@ -695,11 +785,11 @@ export function buildGitHubPublishFiles() {
       },
       {
         path: 'frontend/data/territorios.json',
-        content: `${JSON.stringify(snap.territorios, null, 2)}\n`,
+        content: `${JSON.stringify(snap.territorios)}\n`,
       },
       {
         path: 'frontend/data/congregaciones_territorios.json',
-        content: `${JSON.stringify(asArray(snap.congregaciones), null, 2)}\n`,
+        content: `${JSON.stringify(asArray(snap.congregaciones))}\n`,
       },
       {
         path: 'frontend/data/salidas.json',
@@ -721,17 +811,21 @@ export function markWorkingSnapshotPublished(metaOut) {
   if (!workingSnapshot) return;
   workingSnapshot.meta = metaOut || workingSnapshot.meta;
   publishedSnapshot = normalizeSnapshot(deepClone(workingSnapshot));
+  publishedRev += 1;
   workingSnapshot = null;
   undoStack = [];
   redoStack = [];
+  bumpWorkingRev();
   clearSavedLocalDraft();
   notifyDraftChanged();
 }
 
 export function replacePublishedSnapshotFromRemote(rawBundle) {
   publishedSnapshot = normalizeSnapshot(rawBundle);
+  publishedRev += 1;
   if (workingSnapshot && !getPendingChangesSummary().hasChanges) {
     workingSnapshot = null;
+    bumpWorkingRev();
     clearSavedLocalDraft();
   }
   notifyDraftChanged();
@@ -740,15 +834,25 @@ export function replacePublishedSnapshotFromRemote(rawBundle) {
 
 async function fetchJson(relativeUrl, forceReload = false) {
   let response;
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timeoutId = controller ? setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS) : null;
   try {
-    response = await fetch(relativeUrl, { cache: forceReload ? 'no-store' : 'default' });
+    response = await fetch(relativeUrl, {
+      cache: forceReload ? 'no-store' : 'default',
+      ...(controller ? { signal: controller.signal } : {}),
+    });
   } catch (err) {
     if (typeof window !== 'undefined' && window.location?.protocol === 'file:') {
       throw new Error(
         'No es posible leer los archivos JSON abriendo el archivo directamente (file://). Usa GitHub Pages, Live Server o "python3 -m http.server".'
       );
     }
+    if (err?.name === 'AbortError') {
+      throw new Error(`Tiempo de espera agotado al cargar ${relativeUrl}. Revisa tu conexión e intenta nuevamente.`);
+    }
     throw new Error(`No se pudo cargar ${relativeUrl}: ${err.message || 'error de red'}`);
+  } finally {
+    if (timeoutId !== null) clearTimeout(timeoutId);
   }
   if (!response.ok) {
     throw new Error(`Error al leer ${relativeUrl} (HTTP ${response.status}).`);
@@ -787,6 +891,7 @@ export async function loadPublishedDataset(forceReload = false) {
       salidas,
       meta,
     });
+    publishedRev += 1;
     return publishedSnapshot;
   })();
 
@@ -835,11 +940,13 @@ export async function activatePreviewSnapshot(rawBackup, fileName = 'respaldo.js
       es_vista_previa: true,
     },
   });
+  previewRev += 1;
   return previewSnapshot;
 }
 
 export async function clearPreviewSnapshot() {
   previewSnapshot = null;
+  previewRev += 1;
   return await getActiveDataset(false);
 }
 
@@ -978,7 +1085,7 @@ export function createPersona(input) {
 
     snap.personas.push(created);
     return deepClone(created);
-  });
+  }, ['personas']);
 }
 
 export function updatePersona(personId, patch) {
@@ -1057,7 +1164,7 @@ export function updatePersona(personId, patch) {
     target.archivo_fuente = 'Edición web (@KuyenDev)';
     target.fecha_actualizacion = nowIso();
     return deepClone(target);
-  });
+  }, ['personas']);
 }
 
 export function deletePersona(personId) {
@@ -1073,7 +1180,7 @@ export function deletePersona(personId) {
       eliminado_en: nowIso(),
     });
     return deepClone(removed);
-  });
+  }, ['personas']);
 }
 
 export function duplicatePersona(personId) {
@@ -1092,7 +1199,7 @@ export function duplicatePersona(personId) {
     copy.archivo_fuente = 'Edición web (@KuyenDev)';
     snap.personas.push(copy);
     return deepClone(copy);
-  });
+  }, ['personas']);
 }
 
 export function addPersonaVisit(personId, visitData) {
@@ -1124,7 +1231,7 @@ export function addPersonaVisit(personId, visitData) {
     target.archivo_fuente = 'Edición web (@KuyenDev)';
     target.fecha_actualizacion = nowIso();
     return deepClone(target);
-  });
+  }, ['personas']);
 }
 
 export function deletePersonaVisit(personId, visitId) {
@@ -1134,7 +1241,7 @@ export function deletePersonaVisit(personId, visitId) {
     target.historial_visitas = asArray(target.historial_visitas).filter((v) => v.id !== visitId);
     target.fecha_actualizacion = nowIso();
     return deepClone(target);
-  });
+  }, ['personas']);
 }
 
 export function bulkUpdatePersonas(ids, patch) {
@@ -1755,7 +1862,7 @@ export function setTerritorioManzanas(congId, terrId, specInput) {
     }
     cong.fecha_actualizacion = nowIso();
     return deepClone(terr);
-  });
+  }, ['congregaciones']);
 }
 
 export function toggleTerritorioManzana(congId, terrId, manzanaNumero, notasPatch = undefined) {
@@ -1785,7 +1892,7 @@ export function toggleTerritorioManzana(congId, terrId, manzanaNumero, notasPatc
     }
     cong.fecha_actualizacion = nowIso();
     return deepClone(terr);
-  });
+  }, ['congregaciones']);
 }
 
 export function importRecordsIntoDraft(records, { sourceLabel = 'Importación web', updateExisting = true } = {}) {
@@ -1996,7 +2103,7 @@ export function createSalida(input = {}) {
     };
     snap.salidas.push(created);
     return deepClone(created);
-  });
+  }, ['salidas']);
 }
 
 export function updateSalida(salidaId, patch = {}) {
@@ -2059,7 +2166,7 @@ export function updateSalida(salidaId, patch = {}) {
     };
     snap.salidas[idx] = updated;
     return deepClone(updated);
-  });
+  }, ['salidas']);
 }
 
 export function deleteSalida(salidaId) {
@@ -2068,7 +2175,7 @@ export function deleteSalida(salidaId) {
     const before = snap.salidas.length;
     snap.salidas = snap.salidas.filter((s) => s.id !== salidaId);
     return snap.salidas.length < before;
-  });
+  }, ['salidas']);
 }
 
 // ============================================================================
@@ -2462,7 +2569,68 @@ function buildFullExcelSheets(personas, localidades) {
   ];
 }
 
-function filterAndSortPersonas(personas, params) {
+function getDatasetIndexes(dataset) {
+  const rev = getActiveRev(dataset);
+  if (datasetIndexCache.dataset === dataset && datasetIndexCache.rev === rev && datasetIndexCache.value) {
+    return datasetIndexCache.value;
+  }
+
+  const personaById = new Map();
+  const locatedPersonas = [];
+  for (const p of dataset.personas) {
+    personaById.set(p.id, p);
+    if (hasCoords(p)) locatedPersonas.push(p);
+  }
+
+  const localidadById = new Map(dataset.localidades.map((l) => [l.id, l]));
+  const territorioById = new Map(dataset.territorios.map((t) => [t.id, t]));
+  const congById = new Map();
+  const terrByKey = new Map();
+  for (const c of asArray(dataset.congregaciones)) {
+    congById.set(c.id, c);
+    for (const t of asArray(c.territorios)) {
+      terrByKey.set(`${c.id}::${t.id}`, { cong: c, terr: t });
+    }
+  }
+  const salidaById = new Map(asArray(dataset.salidas).map((s) => [s.id, s]));
+
+  const value = {
+    personaById,
+    locatedPersonas,
+    localidadById,
+    territorioById,
+    congById,
+    terrByKey,
+    salidaById,
+    searchHaystackById: null,
+    dashboardCache: null,
+    dashboardDate: '',
+    enrichedCongsCache: null,
+    enrichedTerrByKey: new Map(),
+    salidasCache: null,
+    salidasDate: '',
+  };
+
+  datasetIndexCache = { dataset, rev, value };
+  return value;
+}
+
+function getPersonaSearchIndex(dataset, indexes) {
+  if (indexes.searchHaystackById) return indexes.searchHaystackById;
+  const map = new Map();
+  for (const p of dataset.personas) {
+    map.set(
+      p.id,
+      normalizeText(
+        `${p.codigo_interno} ${p.nombre} ${p.apellido} ${p.localidad_nombre} ${p.sector} ${p.direccion} ${p.referencia_acceso} ${p.telefono} ${p.disponibilidad} ${asArray(p.etiquetas).join(' ')} ${p.proxima_accion} ${p.observaciones} ${p.archivo_fuente}`
+      )
+    );
+  }
+  indexes.searchHaystackById = map;
+  return map;
+}
+
+function filterAndSortPersonas(personas, params, searchIndex = null) {
   const q = normalizeText(params.get('q'));
   const locIdRaw = params.get('localidad_id') || '';
   const isNoLoc = locIdRaw === 'none';
@@ -2498,9 +2666,11 @@ function filterAndSortPersonas(personas, params) {
       if (elapsed !== null && elapsed < sinVisitaDias) return false;
     }
     if (q) {
-      const haystack = normalizeText(
-        `${p.codigo_interno} ${p.nombre} ${p.apellido} ${p.localidad_nombre} ${p.sector} ${p.direccion} ${p.referencia_acceso} ${p.telefono} ${p.disponibilidad} ${asArray(p.etiquetas).join(' ')} ${p.proxima_accion} ${p.observaciones} ${p.archivo_fuente}`
-      );
+      const haystack = searchIndex
+        ? searchIndex.get(p.id) || ''
+        : normalizeText(
+            `${p.codigo_interno} ${p.nombre} ${p.apellido} ${p.localidad_nombre} ${p.sector} ${p.direccion} ${p.referencia_acceso} ${p.telefono} ${p.disponibilidad} ${asArray(p.etiquetas).join(' ')} ${p.proxima_accion} ${p.observaciones} ${p.archivo_fuente}`
+          );
       if (!haystack.includes(q)) return false;
     }
     return true;
@@ -2530,8 +2700,192 @@ function filterAndSortPersonas(personas, params) {
   });
 }
 
+function buildPersonSummaryForTerr(p, manzanaNumero) {
+  return {
+    id: p.id,
+    codigo_interno: p.codigo_interno,
+    nombre: p.nombre,
+    apellido: p.apellido,
+    direccion: p.direccion,
+    sector: p.sector,
+    estado: p.estado,
+    usa_lsch: p.usa_lsch,
+    medio_comunicacion: p.medio_comunicacion,
+    nivel_lsch: p.nivel_lsch,
+    prefiere_escrita: p.prefiere_escrita,
+    necesita_interpretacion: p.necesita_interpretacion,
+    fecha_ultima_visita: p.fecha_ultima_visita,
+    fecha_actualizacion: p.fecha_actualizacion,
+    latitud: p.latitud,
+    longitud: p.longitud,
+    manzana_numero: manzanaNumero,
+  };
+}
+
+function matchManzanaForPerson(p, mList, edgeToleranceM = 12) {
+  if (!mList.length) return '';
+  for (let i = 0; i < mList.length; i += 1) {
+    const m = mList[i];
+    if (Array.isArray(m.coordenadas) && m.coordenadas.length >= 3 && pointInPolygon(p.latitud, p.longitud, m.coordenadas)) {
+      return m.numero;
+    }
+  }
+  let bestDist = edgeToleranceM;
+  let bestMz = null;
+  for (let i = 0; i < mList.length; i += 1) {
+    const m = mList[i];
+    if (!Array.isArray(m.coordenadas) || m.coordenadas.length < 3) continue;
+    const d = distancePointToPolygonMeters(p.latitud, p.longitud, m.coordenadas, bestDist);
+    if (d <= bestDist) {
+      bestDist = d;
+      bestMz = m;
+    }
+  }
+  return bestMz ? bestMz.numero : '';
+}
+
+function enrichSingleCongTerritorio(cong, terr, locatedPersonas, indexes) {
+  const cacheKey = `${cong.id}::${terr.id}`;
+  const cached = indexes.enrichedTerrByKey.get(cacheKey);
+  if (cached) return cached;
+
+  const EDGE_TOLERANCE_M = 12;
+  const rawTerrs = asArray(cong.territorios);
+  const ring = terr.coordenadas;
+  const mList = asArray(terr.manzanas);
+  const personas_dentro = [];
+
+  if (Array.isArray(ring) && ring.length >= 3) {
+    const terrBBox = getPolygonBBox(ring);
+    for (let i = 0; i < locatedPersonas.length; i += 1) {
+      const p = locatedPersonas[i];
+      let matched = pointInPolygon(p.latitud, p.longitud, ring, terrBBox);
+      if (!matched) {
+        const dSelf = distancePointToPolygonMeters(p.latitud, p.longitud, ring, EDGE_TOLERANCE_M, terrBBox);
+        if (dSelf <= EDGE_TOLERANCE_M) {
+          let strictlyOther = false;
+          let closerOther = false;
+          for (let j = 0; j < rawTerrs.length; j += 1) {
+            const other = rawTerrs[j];
+            if (other.id === terr.id || !Array.isArray(other.coordenadas) || other.coordenadas.length < 3) continue;
+            if (pointInPolygon(p.latitud, p.longitud, other.coordenadas)) {
+              strictlyOther = true;
+              break;
+            }
+            const dOther = distancePointToPolygonMeters(p.latitud, p.longitud, other.coordenadas, dSelf);
+            if (dOther < dSelf) {
+              closerOther = true;
+              break;
+            }
+          }
+          if (!strictlyOther && !closerOther) matched = true;
+        }
+      }
+      if (matched) {
+        personas_dentro.push(buildPersonSummaryForTerr(p, matchManzanaForPerson(p, mList, EDGE_TOLERANCE_M)));
+      }
+    }
+  }
+
+  const enriched = { ...terr, personas_dentro };
+  indexes.enrichedTerrByKey.set(cacheKey, enriched);
+  return enriched;
+}
+
+function getEnrichedCongregaciones(dataset, indexes) {
+  if (indexes.enrichedCongsCache) return indexes.enrichedCongsCache;
+
+  const EDGE_TOLERANCE_M = 12;
+  const locatedPersonas = indexes.locatedPersonas;
+
+  const result = asArray(dataset.congregaciones).map((cong) => {
+    let pendientes = 0;
+    let en_progreso = 0;
+    let completados = 0;
+    let total_manzanas = 0;
+    let manzanas_completadas = 0;
+
+    const rawTerrs = asArray(cong.territorios);
+    const terrBBoxes = rawTerrs.map((t) =>
+      Array.isArray(t.coordenadas) && t.coordenadas.length >= 3 ? getPolygonBBox(t.coordenadas) : null
+    );
+    const matchedByTerrIdx = rawTerrs.map(() => []);
+    const uniquePersonIds = new Set();
+
+    for (let pIdx = 0; pIdx < locatedPersonas.length; pIdx += 1) {
+      const p = locatedPersonas[pIdx];
+      const strictIdx = [];
+      for (let i = 0; i < rawTerrs.length; i += 1) {
+        const box = terrBBoxes[i];
+        if (!box) continue;
+        if (pointInPolygon(p.latitud, p.longitud, rawTerrs[i].coordenadas, box)) {
+          strictIdx.push(i);
+        }
+      }
+      if (strictIdx.length > 0) {
+        for (let k = 0; k < strictIdx.length; k += 1) matchedByTerrIdx[strictIdx[k]].push(p);
+        uniquePersonIds.add(p.id);
+      } else {
+        let bestIdx = -1;
+        let bestDist = EDGE_TOLERANCE_M;
+        for (let i = 0; i < rawTerrs.length; i += 1) {
+          const box = terrBBoxes[i];
+          if (!box) continue;
+          const d = distancePointToPolygonMeters(p.latitud, p.longitud, rawTerrs[i].coordenadas, bestDist, box);
+          if (d <= bestDist) {
+            bestDist = d;
+            bestIdx = i;
+          }
+        }
+        if (bestIdx !== -1) {
+          matchedByTerrIdx[bestIdx].push(p);
+          uniquePersonIds.add(p.id);
+        }
+      }
+    }
+
+    const enrichedTerrs = rawTerrs.map((t, tIdx) => {
+      if (t.estado === 'completado') completados += 1;
+      else if (t.estado === 'en_progreso') en_progreso += 1;
+      else pendientes += 1;
+
+      const mList = asArray(t.manzanas);
+      total_manzanas += mList.length;
+      for (let mIdx = 0; mIdx < mList.length; mIdx += 1) {
+        if (mList[mIdx].completada) manzanas_completadas += 1;
+      }
+
+      const personas_dentro = matchedByTerrIdx[tIdx].map((p) =>
+        buildPersonSummaryForTerr(p, matchManzanaForPerson(p, mList, EDGE_TOLERANCE_M))
+      );
+
+      const enriched = { ...t, personas_dentro };
+      indexes.enrichedTerrByKey.set(`${cong.id}::${t.id}`, enriched);
+      return enriched;
+    });
+
+    return {
+      ...cong,
+      territorios: enrichedTerrs,
+      resumen: {
+        total_territorios: enrichedTerrs.length,
+        pendientes,
+        en_progreso,
+        completados,
+        total_manzanas,
+        manzanas_completadas,
+        personas_dentro_total: uniquePersonIds.size,
+      },
+    };
+  });
+
+  indexes.enrichedCongsCache = result;
+  return result;
+}
+
 export async function queryDataEndpoint(pathWithQuery, options = {}) {
   const dataset = await getActiveDataset();
+  const indexes = getDatasetIndexes(dataset);
   const [rawPath, rawQuery = ''] = String(pathWithQuery).split('?');
   const path = rawPath.replace(/\/+$/, '') || '/';
   const params = new URLSearchParams(rawQuery);
@@ -2542,6 +2896,11 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
   }
 
   if (path === '/api/dashboard') {
+    const today = todayIsoDate();
+    if (indexes.dashboardCache && indexes.dashboardDate === today) {
+      return indexes.dashboardCache;
+    }
+
     const localidadesActivas = localidades.filter((l) => l.activa === 1);
     const countsByEstado = new Map();
     const countsByLoc = new Map();
@@ -2615,7 +2974,7 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
       .sort((a, b) => compareValues(a.fecha_actualizacion, b.fecha_actualizacion, 'desc') || b.id - a.id)
       .slice(0, 5);
 
-    return {
+    const dashboardPayload = {
       resumen: {
         total_personas: personas.length,
         total_localidades: localidades.length,
@@ -2638,12 +2997,16 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
       ultimas_modificaciones,
       meta,
     };
+    indexes.dashboardCache = dashboardPayload;
+    indexes.dashboardDate = today;
+    return dashboardPayload;
   }
 
   if (path === '/api/personas') {
     const page = Math.max(1, Number(params.get('page') || 1));
     const limit = Math.min(1000, Math.max(1, Number(params.get('limit') || 25)));
-    const filtered = filterAndSortPersonas(personas, params);
+    const searchIndex = params.get('q') ? getPersonaSearchIndex(dataset, indexes) : null;
+    const filtered = filterAndSortPersonas(personas, params, searchIndex);
 
     const total = filtered.length;
     const offset = (page - 1) * limit;
@@ -2658,7 +3021,7 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
   const personaMatch = path.match(/^\/api\/personas\/(\d+)$/);
   if (personaMatch) {
     const id = Number(personaMatch[1]);
-    const persona = personas.find((p) => p.id === id);
+    const persona = indexes.personaById.get(id);
     if (!persona) {
       throw new Error('No se encontró la persona solicitada.');
     }
@@ -2677,7 +3040,7 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
   const locMatch = path.match(/^\/api\/localidades\/(\d+)$/);
   if (locMatch) {
     const id = Number(locMatch[1]);
-    const loc = localidades.find((l) => l.id === id);
+    const loc = indexes.localidadById.get(id);
     if (!loc) {
       throw new Error('No se encontró la localidad solicitada.');
     }
@@ -2692,12 +3055,19 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
 
   if (path === '/api/territorios') {
     const includeInactive = params.get('incluir_inactivos') === '1' || params.get('incluir_inactivos') === 'true';
+    const located = indexes.locatedPersonas;
     const items = territorios
       .filter((t) => includeInactive || t.activo === 1)
       .map((t) => {
-        const insideCount = personas.filter(
-          (p) => hasCoords(p) && pointInPolygon(p.latitud, p.longitud, t.coordenadas)
-        ).length;
+        const box = getPolygonBBox(t.coordenadas);
+        let insideCount = 0;
+        if (box) {
+          for (let i = 0; i < located.length; i += 1) {
+            if (pointInPolygon(located[i].latitud, located[i].longitud, t.coordenadas, box)) {
+              insideCount += 1;
+            }
+          }
+        }
         return {
           ...t,
           personas_en_poligono: insideCount,
@@ -2707,130 +3077,35 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
     return { items };
   }
 
-  function buildEnrichedCongregaciones() {
-    const EDGE_TOLERANCE_M = 12;
-    const locatedPersonas = personas.filter(hasCoords);
-
-    return asArray(congregaciones).map((cong) => {
-      let pendientes = 0;
-      let en_progreso = 0;
-      let completados = 0;
-      let total_manzanas = 0;
-      let manzanas_completadas = 0;
-
-      const rawTerrs = asArray(cong.territorios);
-      const matchedByTerrIdx = rawTerrs.map(() => []);
-      const uniquePersonIds = new Set();
-
-      for (const p of locatedPersonas) {
-        const strictIdx = [];
-        for (let i = 0; i < rawTerrs.length; i += 1) {
-          const ring = rawTerrs[i].coordenadas;
-          if (Array.isArray(ring) && ring.length >= 3 && pointInPolygon(p.latitud, p.longitud, ring)) {
-            strictIdx.push(i);
-          }
-        }
-        if (strictIdx.length > 0) {
-          for (const idx of strictIdx) matchedByTerrIdx[idx].push(p);
-          uniquePersonIds.add(p.id);
-        } else {
-          let bestIdx = -1;
-          let bestDist = EDGE_TOLERANCE_M;
-          for (let i = 0; i < rawTerrs.length; i += 1) {
-            const ring = rawTerrs[i].coordenadas;
-            if (!Array.isArray(ring) || ring.length < 3) continue;
-            const d = distancePointToPolygonMeters(p.latitud, p.longitud, ring);
-            if (d <= bestDist) {
-              bestDist = d;
-              bestIdx = i;
-            }
-          }
-          if (bestIdx !== -1) {
-            matchedByTerrIdx[bestIdx].push(p);
-            uniquePersonIds.add(p.id);
-          }
-        }
-      }
-
-      const enrichedTerrs = rawTerrs.map((t, tIdx) => {
-        if (t.estado === 'completado') completados += 1;
-        else if (t.estado === 'en_progreso') en_progreso += 1;
-        else pendientes += 1;
-
-        const mList = asArray(t.manzanas);
-        total_manzanas += mList.length;
-        manzanas_completadas += mList.filter((m) => m.completada).length;
-
-        const personas_dentro = matchedByTerrIdx[tIdx].map((p) => {
-          let mzHit = mList.find(
-            (m) => Array.isArray(m.coordenadas) && m.coordenadas.length >= 3 && pointInPolygon(p.latitud, p.longitud, m.coordenadas)
-          );
-          if (!mzHit && mList.length) {
-            let bestDist = EDGE_TOLERANCE_M;
-            for (const m of mList) {
-              if (!Array.isArray(m.coordenadas) || m.coordenadas.length < 3) continue;
-              const d = distancePointToPolygonMeters(p.latitud, p.longitud, m.coordenadas);
-              if (d <= bestDist) {
-                bestDist = d;
-                mzHit = m;
-              }
-            }
-          }
-          return {
-            id: p.id,
-            codigo_interno: p.codigo_interno,
-            nombre: p.nombre,
-            apellido: p.apellido,
-            direccion: p.direccion,
-            sector: p.sector,
-            estado: p.estado,
-            usa_lsch: p.usa_lsch,
-            medio_comunicacion: p.medio_comunicacion,
-            nivel_lsch: p.nivel_lsch,
-            prefiere_escrita: p.prefiere_escrita,
-            necesita_interpretacion: p.necesita_interpretacion,
-            fecha_ultima_visita: p.fecha_ultima_visita,
-            fecha_actualizacion: p.fecha_actualizacion,
-            latitud: p.latitud,
-            longitud: p.longitud,
-            manzana_numero: mzHit ? mzHit.numero : '',
-          };
-        });
-
-        return {
-          ...t,
-          personas_dentro,
-        };
-      });
-
-      return {
-        ...cong,
-        territorios: enrichedTerrs,
-        resumen: {
-          total_territorios: enrichedTerrs.length,
-          pendientes,
-          en_progreso,
-          completados,
-          total_manzanas,
-          manzanas_completadas,
-          personas_dentro_total: uniquePersonIds.size,
-        },
-      };
-    });
-  }
-
   if (path === '/api/congregaciones') {
-    return { items: buildEnrichedCongregaciones() };
+    if (params.get('resumen') === '1') {
+      return {
+        items: asArray(congregaciones).map((c) => ({
+          id: c.id,
+          nombre: c.nombre,
+          localidad: c.localidad,
+          color: c.color,
+          resumen: {
+            total_territorios: asArray(c.territorios).length,
+          },
+        })),
+      };
+    }
+    return { items: getEnrichedCongregaciones(dataset, indexes) };
   }
 
   if (path === '/api/salidas') {
-    const enrichedCongs = buildEnrichedCongregaciones();
-    const congMap = new Map(enrichedCongs.map((c) => [c.id, c]));
     const today = todayIsoDate();
+    if (indexes.salidasCache && indexes.salidasDate === today) {
+      return indexes.salidasCache;
+    }
 
     const items = asArray(salidas).map((s) => {
-      const cong = congMap.get(s.congregacion_id) || null;
-      const terr = cong ? cong.territorios.find((t) => t.id === s.territorio_id) || null : null;
+      const entry = indexes.terrByKey.get(`${s.congregacion_id}::${s.territorio_id}`) || null;
+      const cong = entry?.cong || indexes.congById.get(s.congregacion_id) || null;
+      const terr = entry
+        ? enrichSingleCongTerritorio(entry.cong, entry.terr, indexes.locatedPersonas, indexes)
+        : null;
       return {
         ...s,
         congregacion_nombre: cong?.nombre || '',
@@ -2850,12 +3125,15 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
 
     const upcoming = programadas.find((s) => (s.fecha || '') >= today) || programadas[0] || null;
 
-    return {
+    const payload = {
       items: [...programadas, ...historial],
       programadas,
       historial,
       proxima: upcoming,
     };
+    indexes.salidasCache = payload;
+    indexes.salidasDate = today;
+    return payload;
   }
 
   if (path === '/api/duplicados') {
@@ -2935,9 +3213,11 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
     const hasFilterOrSort = ['q', 'localidad_id', 'sector', 'estado', 'usa_lsch', 'etiqueta', 'sin_gps', 'sin_visita_dias', 'ids', 'sort'].some((key) =>
       Boolean(exportParams.get(key))
     );
-    const exportPersonas = hasFilterOrSort ? filterAndSortPersonas(personas, exportParams) : personas;
+    const searchIndex = exportParams.get('q') ? getPersonaSearchIndex(dataset, indexes) : null;
+    const exportPersonas = hasFilterOrSort ? filterAndSortPersonas(personas, exportParams, searchIndex) : personas;
 
     if (formato === 'xlsx_simple' || formato === 'xlsx') {
+      const { buildXlsxBytes } = await import('./xlsxExport.js');
       const sheets =
         formato === 'xlsx_simple'
           ? buildSimplifiedExcelSheets(exportPersonas, categorias)

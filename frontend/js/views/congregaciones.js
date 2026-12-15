@@ -7,7 +7,6 @@
  *   definir manzanas por territorio y marcar avance manzana por manzana con publicación atómica a GitHub.
  */
 
-import { openConfirmModal } from '../adminModals.js';
 import { apiFetch, refreshReferenceData } from '../api.js';
 import {
   closeModal,
@@ -29,22 +28,35 @@ import {
   updateCongregacion,
   updateCongregacionTerritorio,
 } from '../dataStore.js';
-import { parseCongregationKmlText } from '../fileImportClient.js';
 import { icon } from '../icons.js';
 import { loadLeafletAssets } from '../leafletLoader.js';
 import { state } from '../state.js';
 import {
+  appendBatch,
   clearNode,
   createBadge,
+  debounce,
   distancePointToPolygonMeters,
   el,
   formatDate,
   fullName,
+  getPolygonBBox,
   hasCoords,
   pointInPolygon,
   slugifyKey,
   todayIsoDate,
 } from '../utils.js';
+
+let adminModalsPromise = null;
+function loadAdminModals() {
+  if (!adminModalsPromise) {
+    adminModalsPromise = import('../adminModals.js').catch((err) => {
+      adminModalsPromise = null;
+      throw err;
+    });
+  }
+  return adminModalsPromise;
+}
 
 const TERR_STATUS_META = {
   pendiente: { label: 'Pendiente', badge: 'badge-warning' },
@@ -339,7 +351,10 @@ export async function renderCongregacionesView(container) {
       const file = inKmlFile.files?.[0];
       if (!file) return;
       try {
-        const txt = await file.text();
+        const [{ parseCongregationKmlText }, txt] = await Promise.all([
+          import('../fileImportClient.js'),
+          file.text(),
+        ]);
         const slug = slugifyKey(inNombre.value || file.name.replace(/\.kml$/i, '')).replace(/_/g, '-');
         const parsed = parseCongregationKmlText(txt, slug || 'congregacion');
         parsedKmlTerrs = parsed.territorios;
@@ -887,7 +902,8 @@ export async function renderCongregacionesView(container) {
             type: 'button',
             className: 'btn btn-danger btn-xs',
             text: 'Eliminar territorio',
-            onClick: () =>
+            onClick: async () => {
+              const { openConfirmModal } = await loadAdminModals();
               openConfirmModal({
                 title: 'Eliminar territorio',
                 message: `¿Seguro que deseas quitar "${terr.nombre}" de ${cong.nombre}?`,
@@ -899,7 +915,8 @@ export async function renderCongregacionesView(container) {
                   showToast(`${terr.nombre} eliminado del borrador.`, 'info');
                   await refreshAllView();
                 },
-              }),
+              });
+            },
           }),
           el(
             'div',
@@ -1013,7 +1030,7 @@ export async function renderCongregacionesView(container) {
         .then((L) => {
           if (modalClosed || !modalMiniMapHost.isConnected) return;
           const center = Array.isArray(terr.centro) ? terr.centro : [-40.5739, -73.1335];
-          const miniMap = L.map(modalMiniMapHost).setView(center, 16);
+          const miniMap = L.map(modalMiniMapHost, { preferCanvas: true }).setView(center, 16);
           activeMiniMap = miniMap;
           const osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
             attribution: '&copy; OpenStreetMap',
@@ -1321,7 +1338,8 @@ export async function renderCongregacionesView(container) {
           type: 'button',
           className: 'btn btn-danger btn-xs',
           text: 'Eliminar',
-          onClick: () =>
+          onClick: async () => {
+            const { openConfirmModal } = await loadAdminModals();
             openConfirmModal({
               title: 'Eliminar congregación',
               message: `¿Deseas quitar "${cong.nombre}" y sus ${cong.territorios.length} territorios del borrador?`,
@@ -1334,7 +1352,8 @@ export async function renderCongregacionesView(container) {
                 showToast(`Congregación "${cong.nombre}" eliminada del borrador.`, 'info');
                 await refreshAllView();
               },
-            }),
+            });
+          },
         })
       );
     }
@@ -1383,14 +1402,14 @@ export async function renderCongregacionesView(container) {
       return;
     }
 
-    for (const t of filtered) {
+    const cards = filtered.map((t) => {
       const imgSrc = resolveCardImageSrc(t);
       const stMeta = TERR_STATUS_META[t.estado] || TERR_STATUS_META.pendiente;
       const mzTotal = (t.manzanas || []).length;
       const mzDone = (t.manzanas || []).filter((m) => m.completada).length;
       const deafCount = (t.personas_dentro || []).length;
 
-      const card = el(
+      return el(
         'article',
         {
           className: 'cong-territory-card',
@@ -1405,6 +1424,8 @@ export async function renderCongregacionesView(container) {
                 alt: `Tarjeta ${t.nombre}`,
                 className: 'cong-card-thumb',
                 loading: 'lazy',
+                decoding: 'async',
+                fetchpriority: 'low',
                 draggable: 'false',
                 onError: (ev) => {
                   if (t.imagen_url && ev.target.src !== t.imagen_url) {
@@ -1447,7 +1468,54 @@ export async function renderCongregacionesView(container) {
             : null
         )
       );
-      gridContainer.appendChild(card);
+    });
+    appendBatch(gridContainer, cards);
+  }
+
+  let lastMapCong = null;
+  let lastMapFiltered = [];
+
+  function renderManzanasOverlay(cong, filtered) {
+    if (!mapInstance || !manzanasLayer || !window.L || !cong) return;
+    manzanasLayer.clearLayers();
+    if (!showManzanasOverlay) return;
+    const zoom = typeof mapInstance.getZoom === 'function' ? mapInstance.getZoom() : 14;
+    // Al estar muy alejado las manzanas no son legibles y dibujar cientos/miles de polígonos ralentiza móviles
+    if (zoom < 14 && filtered.length > 6) return;
+
+    const L = window.L;
+    const viewBounds = typeof mapInstance.getBounds === 'function' ? mapInstance.getBounds().pad(0.25) : null;
+    const vSouth = viewBounds ? viewBounds.getSouth() : -90;
+    const vNorth = viewBounds ? viewBounds.getNorth() : 90;
+    const vWest = viewBounds ? viewBounds.getWest() : -180;
+    const vEast = viewBounds ? viewBounds.getEast() : 180;
+
+    for (const t of filtered) {
+      if (!hasVectorManzanas(t)) continue;
+      const tBox = getPolygonBBox(t.coordenadas);
+      if (tBox && (tBox.maxLat < vSouth || tBox.minLat > vNorth || tBox.maxLng < vWest || tBox.minLng > vEast)) {
+        continue;
+      }
+      for (const m of t.manzanas) {
+        if (!Array.isArray(m.coordenadas) || m.coordenadas.length < 3) continue;
+        const mBox = getPolygonBBox(m.coordenadas);
+        if (mBox && (mBox.maxLat < vSouth || mBox.minLat > vNorth || mBox.maxLng < vWest || mBox.minLng > vEast)) {
+          continue;
+        }
+        const mzPoly = L.polygon(m.coordenadas, {
+          color: m.completada ? '#1c5838' : '#334155',
+          fillColor: m.completada ? '#2e6f40' : '#ffffff',
+          fillOpacity: m.completada ? 0.42 : 0.18,
+          weight: 1.2,
+          dashArray: m.completada ? null : '3 2',
+        });
+        mzPoly.bindTooltip(
+          `${m.nombre || `T${t.numero} M${m.numero}`} (${t.nombre})${m.completada ? ' · Revisada ✓' : ''}`,
+          { sticky: true }
+        );
+        mzPoly.on('click', () => openTerritoryDetailModal(cong.id, t.id));
+        mzPoly.addTo(manzanasLayer);
+      }
     }
   }
 
@@ -1459,6 +1527,8 @@ export async function renderCongregacionesView(container) {
     deafLayer.clearLayers();
 
     const filtered = getFilteredTerritorios(cong);
+    lastMapCong = cong;
+    lastMapFiltered = filtered;
     const congHasVectorMz = filtered.some(hasVectorManzanas);
     btnToggleManzanas.classList.toggle('hidden', !congHasVectorMz);
     const bounds = [];
@@ -1481,26 +1551,6 @@ export async function renderCongregacionesView(container) {
       poly.bindTooltip(`${t.nombre}${t.sector ? ` (${t.sector})` : ''}${mzNote}${deafNote}`, { sticky: true });
       poly.on('click', () => openTerritoryDetailModal(cong.id, t.id));
       poly.addTo(polyLayer);
-
-      // Capa de manzanas vectoriales (ej. Congregación Los Notros)
-      if (showManzanasOverlay && manzanasLayer && hasVectorManzanas(t)) {
-        for (const m of t.manzanas) {
-          if (!Array.isArray(m.coordenadas) || m.coordenadas.length < 3) continue;
-          const mzPoly = L.polygon(m.coordenadas, {
-            color: m.completada ? '#1c5838' : '#334155',
-            fillColor: m.completada ? '#2e6f40' : '#ffffff',
-            fillOpacity: m.completada ? 0.42 : 0.18,
-            weight: 1.2,
-            dashArray: m.completada ? null : '3 2',
-          });
-          mzPoly.bindTooltip(
-            `${m.nombre || `T${t.numero} M${m.numero}`} (${t.nombre})${m.completada ? ' · Revisada ✓' : ''}`,
-            { sticky: true }
-          );
-          mzPoly.on('click', () => openTerritoryDetailModal(cong.id, t.id));
-          mzPoly.addTo(manzanasLayer);
-        }
-      }
 
       // Etiqueta numérica o letra en el centro del territorio
       if (Array.isArray(t.centro) && t.centro.length >= 2) {
@@ -1537,6 +1587,7 @@ export async function renderCongregacionesView(container) {
     if (fit && bounds.length) {
       mapInstance.fitBounds(bounds, { padding: [26, 26], maxZoom: 16 });
     }
+    renderManzanasOverlay(cong, filtered);
   }
 
   function renderUserGps(cong) {
@@ -1564,7 +1615,7 @@ export async function renderCongregacionesView(container) {
         let bestDist = 12;
         for (const t of list) {
           if (!Array.isArray(t.coordenadas) || t.coordenadas.length < 3) continue;
-          const d = distancePointToPolygonMeters(userLocation.lat, userLocation.lng, t.coordenadas);
+          const d = distancePointToPolygonMeters(userLocation.lat, userLocation.lng, t.coordenadas, bestDist);
           if (d <= bestDist) {
             bestDist = d;
             closest = t;
@@ -1583,7 +1634,7 @@ export async function renderCongregacionesView(container) {
         let bestDist = 12;
         for (const m of list) {
           if (!Array.isArray(m.coordenadas) || m.coordenadas.length < 3) continue;
-          const d = distancePointToPolygonMeters(userLocation.lat, userLocation.lng, m.coordenadas);
+          const d = distancePointToPolygonMeters(userLocation.lat, userLocation.lng, m.coordenadas, bestDist);
           if (d <= bestDist) {
             bestDist = d;
             closest = m;
@@ -1660,7 +1711,7 @@ export async function renderCongregacionesView(container) {
       clearNode(mapHost);
 
       const firstCenter = cong.territorios.find((t) => Array.isArray(t.centro))?.centro || [-40.5739, -73.1335];
-      mapInstance = L.map(mapHost).setView(firstCenter, 13);
+      mapInstance = L.map(mapHost, { preferCanvas: true }).setView(firstCenter, 13);
 
       const osmLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
         attribution: '&copy; OpenStreetMap contributors',
@@ -1677,6 +1728,13 @@ export async function renderCongregacionesView(container) {
       manzanasLayer = L.layerGroup().addTo(mapInstance);
       deafLayer = L.layerGroup().addTo(mapInstance);
       gpsLayer = L.layerGroup().addTo(mapInstance);
+
+      const handleViewportMz = debounce(() => {
+        if (mapInstance && lastMapCong) {
+          renderManzanasOverlay(lastMapCong, lastMapFiltered);
+        }
+      }, 100);
+      mapInstance.on('zoomend moveend', handleViewportMz);
 
       renderMapPolygons(cong, true);
       renderUserGps(cong);
@@ -1757,12 +1815,13 @@ export async function renderCongregacionesView(container) {
     );
   });
 
-  inSearch.addEventListener('input', () => {
+  const debouncedCongSearch = debounce(() => {
     searchQuery = inSearch.value.trim();
     const cong = getActiveCong();
     renderGrid(cong);
     renderMapPolygons(cong, false);
-  });
+  }, 180);
+  inSearch.addEventListener('input', debouncedCongSearch);
 
   const mapBody = el('div', { className: 'card-body', style: { padding: 0 } }, gpsNotice, mapStatus, mapHost);
   const mapCard = el(
@@ -1890,6 +1949,7 @@ export async function renderCongregacionesView(container) {
   }
 
   return () => {
+    debouncedCongSearch.cancel();
     document.removeEventListener('keydown', handleExpandEscape);
     document.body?.classList?.remove('map-expanded-open');
     if (mapInstance) {

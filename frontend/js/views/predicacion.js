@@ -7,7 +7,6 @@
  *   seleccionando siempre congregaciones y territorios reales ya cargados.
  */
 
-import { openConfirmModal } from '../adminModals.js';
 import { apiFetch, refreshReferenceData } from '../api.js';
 import {
   buildCommChips,
@@ -30,6 +29,7 @@ import { icon } from '../icons.js';
 import { loadLeafletAssets } from '../leafletLoader.js';
 import { state } from '../state.js';
 import {
+  appendBatch,
   clearNode,
   distancePointToPolygonMeters,
   el,
@@ -37,6 +37,17 @@ import {
   fullName,
   pointInPolygon,
 } from '../utils.js';
+
+let adminModalsPromise = null;
+function loadAdminModals() {
+  if (!adminModalsPromise) {
+    adminModalsPromise = import('../adminModals.js').catch((err) => {
+      adminModalsPromise = null;
+      throw err;
+    });
+  }
+  return adminModalsPromise;
+}
 
 const SALIDA_STATUS_META = {
   programada: { label: 'Programada', badgeClass: 'badge-info', iconName: 'calendar' },
@@ -179,19 +190,21 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
   container.appendChild(renderLoading('Cargando salidas de predicación…'));
 
   let salidasData = { items: [], programadas: [], historial: [], proxima: null };
-  let congregaciones = [];
+  let congregaciones = null;
 
-  async function loadAllData() {
-    const [salRes, congRes] = await Promise.all([
-      apiFetch('/api/salidas'),
-      apiFetch('/api/congregaciones'),
-    ]);
-    salidasData = salRes;
+  async function loadSalidasOnly() {
+    salidasData = await apiFetch('/api/salidas');
+  }
+
+  async function ensureCongregacionesLoaded(force = false) {
+    if (congregaciones && !force) return congregaciones;
+    const congRes = await apiFetch('/api/congregaciones');
     congregaciones = congRes.items || [];
+    return congregaciones;
   }
 
   try {
-    await loadAllData();
+    await loadSalidasOnly();
   } catch (err) {
     clearNode(container);
     container.appendChild(el('div', { className: 'alert alert-error', text: err.message }));
@@ -272,7 +285,8 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
   }
 
   async function refreshAndRender() {
-    await loadAllData();
+    congregaciones = null;
+    await loadSalidasOnly();
     renderCurrentScreen();
   }
 
@@ -369,7 +383,8 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
           className: 'btn btn-danger btn-sm',
           style: { marginRight: 'auto' },
           text: 'Eliminar',
-          onClick: () =>
+          onClick: async () => {
+            const { openConfirmModal } = await loadAdminModals();
             openConfirmModal({
               title: 'Eliminar salida',
               message: `¿Deseas eliminar la salida del ${formatOutingDayShort(salida.fecha)} (${salida.punto_encuentro})?`,
@@ -382,7 +397,8 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
                 showToast('Salida eliminada del borrador.', 'info');
                 await refreshAndRender();
               },
-            }),
+            });
+          },
         })
       );
       if (salida.estado === 'programada') {
@@ -391,7 +407,8 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
             type: 'button',
             className: 'btn btn-outline btn-sm',
             text: 'Cancelar salida',
-            onClick: () =>
+            onClick: async () => {
+              const { openConfirmModal } = await loadAdminModals();
               openConfirmModal({
                 title: 'Cancelar salida programada',
                 message: `¿Marcar la salida del ${formatOutingDayShort(salida.fecha)} como cancelada?`,
@@ -403,7 +420,8 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
                   showToast('Salida marcada como cancelada.', 'info');
                   await refreshAndRender();
                 },
-              }),
+              });
+            },
           }),
           el(
             'button',
@@ -466,8 +484,15 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
     });
   }
 
-  function openSalidaFormModal(existing = null) {
-    if (!congregaciones.length) {
+  async function openSalidaFormModal(existing = null) {
+    let congsList;
+    try {
+      congsList = await ensureCongregacionesLoaded(false);
+    } catch (err) {
+      showToast(err.message || 'No se pudieron cargar las congregaciones.', 'error');
+      return;
+    }
+    if (!congsList.length) {
       showToast('Primero carga al menos una congregación con territorios en Manzanas.', 'error');
       return;
     }
@@ -503,18 +528,18 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
     const selCong = el(
       'select',
       { id: 'sal-cong', className: 'select' },
-      congregaciones.map((c) => el('option', { value: c.id, text: `${c.nombre} (${c.territorios.length} terr.)` }))
+      congsList.map((c) => el('option', { value: c.id, text: `${c.nombre} (${c.territorios.length} terr.)` }))
     );
-    selCong.value = existing?.congregacion_id && congregaciones.some((c) => c.id === existing.congregacion_id)
+    selCong.value = existing?.congregacion_id && congsList.some((c) => c.id === existing.congregacion_id)
       ? existing.congregacion_id
-      : congregaciones[0].id;
+      : congsList[0].id;
 
     const selTerr = el('select', { id: 'sal-terr', className: 'select' });
     const terrPreview = el('div', { className: 'outing-terr-preview' });
 
     function populateTerritories(preferredTerrId = '') {
       clearNode(selTerr);
-      const cong = congregaciones.find((c) => c.id === selCong.value) || congregaciones[0];
+      const cong = congsList.find((c) => c.id === selCong.value) || congsList[0];
       const terrs = cong?.territorios || [];
       for (const t of terrs) {
         const mzCount = (t.manzanas || []).length;
@@ -535,7 +560,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
 
     function updateTerrPreview() {
       clearNode(terrPreview);
-      const cong = congregaciones.find((c) => c.id === selCong.value);
+      const cong = congsList.find((c) => c.id === selCong.value);
       const terr = cong?.territorios?.find((t) => t.id === selTerr.value);
       if (!terr) return;
       const mzTotal = (terr.manzanas || []).length;
@@ -903,6 +928,10 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
     // 3. Ficha visual de Manzana seleccionada (o resumen interactivo del territorio)
     const manzanaSheetHost = el('div', {});
     const manzanaGridHost = el('div', { className: 'pred-manzana-grid' });
+    const manzanasTitleEl = el('h3', {
+      className: 'card-title',
+      text: manzanas.length ? `Manzanas (${manzanas.filter((m) => m.completada).length}/${manzanas.length})` : 'Manzanas del territorio',
+    });
 
     function selectManzana(mzNum, focusOnMap = false) {
       activeManzanaNum = mzNum;
@@ -913,25 +942,24 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
 
     function renderManzanaChips() {
       clearNode(manzanaGridHost);
-      for (const m of manzanas) {
+      const pills = manzanas.map((m) => {
         const mzPeople = peopleByMz.get(String(m.numero)) || [];
         const isSelected = String(activeManzanaNum) === String(m.numero);
-        manzanaGridHost.appendChild(
-          el(
-            'button',
-            {
-              type: 'button',
-              className: `pred-mz-pill ${isSelected ? 'is-selected' : ''} ${m.completada ? 'is-done' : ''} ${mzPeople.length ? 'has-deaf' : ''}`.trim(),
-              onClick: () => selectManzana(m.numero, true),
-            },
-            el('span', { className: 'pred-mz-num', text: `Mz ${m.numero}` }),
-            mzPeople.length
-              ? el('span', { className: 'pred-mz-deaf-badge', title: `${mzPeople.length} persona(s) sorda(s)` }, icon('lsch', { size: 11 }), el('span', { text: String(mzPeople.length) }))
-              : null,
-            m.completada ? icon('check', { size: 13 }) : null
-          )
+        return el(
+          'button',
+          {
+            type: 'button',
+            className: `pred-mz-pill ${isSelected ? 'is-selected' : ''} ${m.completada ? 'is-done' : ''} ${mzPeople.length ? 'has-deaf' : ''}`.trim(),
+            onClick: () => selectManzana(m.numero, true),
+          },
+          el('span', { className: 'pred-mz-num', text: `Mz ${m.numero}` }),
+          mzPeople.length
+            ? el('span', { className: 'pred-mz-deaf-badge', title: `${mzPeople.length} persona(s) sorda(s)` }, icon('lsch', { size: 11 }), el('span', { text: String(mzPeople.length) }))
+            : null,
+          m.completada ? icon('check', { size: 13 }) : null
         );
-      }
+      });
+      appendBatch(manzanaGridHost, pills);
     }
 
     function renderPersonAccessRow(p) {
@@ -1003,10 +1031,23 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
                           type: 'button',
                           className: `btn btn-xs ${mz.completada ? 'btn-outline' : 'btn-secondary'}`,
                           onClick: async () => {
-                            toggleTerritorioManzana(salida.congregacion_id, terr.id, mz.numero);
+                            const updatedTerr = toggleTerritorioManzana(salida.congregacion_id, terr.id, mz.numero);
                             await refreshReferenceData(false);
-                            showToast(`Manzana ${mz.numero} ${mz.completada ? 'desmarcada' : 'marcada como revisada'}.`, 'success');
-                            await refreshAndRender();
+                            // Actualización incremental sin destruir el mapa ni recargar tiles
+                            const updatedMz = (updatedTerr?.manzanas || []).find((x) => String(x.numero) === String(mz.numero));
+                            if (updatedMz) {
+                              mz.completada = updatedMz.completada;
+                              mz.fecha = updatedMz.fecha;
+                            } else {
+                              mz.completada = !mz.completada;
+                            }
+                            manzanasTitleEl.textContent = `Manzanas (${manzanas.filter((m) => m.completada).length}/${manzanas.length})`;
+                            renderManzanaChips();
+                            renderManzanaSheet();
+                            drawTerritoryOverlays(false);
+                            congregaciones = null;
+                            await loadSalidasOnly();
+                            showToast(`Manzana ${mz.numero} ${mz.completada ? 'marcada como revisada' : 'desmarcada'}.`, 'success');
                           },
                         },
                         icon('check', { size: 13 }),
@@ -1122,7 +1163,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
         el(
           'div',
           {},
-          el('h3', { className: 'card-title', text: manzanas.length ? `Manzanas (${manzanas.filter((m) => m.completada).length}/${manzanas.length})` : 'Manzanas del territorio' }),
+          manzanasTitleEl,
           el('p', {
             className: 'card-subtitle',
             text: manzanas.length
@@ -1154,6 +1195,8 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
                 src: imgSrc,
                 alt: `Tarjeta de manzanas ${terr.nombre}`,
                 className: 'territory-card-img',
+                loading: 'lazy',
+                decoding: 'async',
                 draggable: 'false',
                 onClick: () => openFullscreenCard(salida),
               })
@@ -1272,7 +1315,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
         let bestD = 12;
         for (const m of manzanas) {
           if (!Array.isArray(m.coordenadas) || m.coordenadas.length < 3) continue;
-          const d = distancePointToPolygonMeters(userLocation.lat, userLocation.lng, m.coordenadas);
+          const d = distancePointToPolygonMeters(userLocation.lat, userLocation.lng, m.coordenadas, bestD);
           if (d <= bestD) {
             bestD = d;
             hitMz = m;
@@ -1283,7 +1326,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
         Array.isArray(terr.coordenadas) &&
         terr.coordenadas.length >= 3 &&
         (pointInPolygon(userLocation.lat, userLocation.lng, terr.coordenadas) ||
-          distancePointToPolygonMeters(userLocation.lat, userLocation.lng, terr.coordenadas) <= 15);
+          distancePointToPolygonMeters(userLocation.lat, userLocation.lng, terr.coordenadas, 15) <= 15);
 
       clearNode(gpsNotice);
       gpsNotice.classList.remove('hidden');
@@ -1341,7 +1384,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
           if (!mapHost.isConnected) return;
           clearNode(mapHost);
           const center = Array.isArray(terr.centro) ? terr.centro : [-40.5739, -73.1335];
-          territoryMap = L.map(mapHost).setView(center, 16);
+          territoryMap = L.map(mapHost, { preferCanvas: true }).setView(center, 16);
           const osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
             attribution: '&copy; OpenStreetMap',
             maxZoom: 19,

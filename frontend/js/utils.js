@@ -2,6 +2,19 @@
  * Utilidades seguras de DOM (anti-XSS), formato en español, geolocalización y helpers generales.
  */
 
+function appendElChild(node, child) {
+  if (child === undefined || child === null || child === false) return;
+  if (Array.isArray(child)) {
+    for (let i = 0; i < child.length; i += 1) {
+      appendElChild(node, child[i]);
+    }
+  } else if (child instanceof Node) {
+    node.appendChild(child);
+  } else {
+    node.appendChild(document.createTextNode(String(child)));
+  }
+}
+
 export function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
 
@@ -33,19 +46,41 @@ export function el(tag, props = {}, ...children) {
     }
   }
 
-  const appendChild = (child) => {
-    if (child === undefined || child === null || child === false) return;
-    if (Array.isArray(child)) {
-      for (const nested of child) appendChild(nested);
-    } else if (child instanceof Node) {
-      node.appendChild(child);
-    } else {
-      node.appendChild(document.createTextNode(String(child)));
+  appendElChild(node, children);
+  return node;
+}
+
+export function appendBatch(parent, nodes) {
+  if (!parent || !Array.isArray(nodes) || !nodes.length) return;
+  if (typeof document.createDocumentFragment === 'function') {
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < nodes.length; i += 1) {
+      if (nodes[i] instanceof Node) frag.appendChild(nodes[i]);
+    }
+    parent.appendChild(frag);
+    return;
+  }
+  for (let i = 0; i < nodes.length; i += 1) {
+    if (nodes[i] instanceof Node) parent.appendChild(nodes[i]);
+  }
+}
+
+export function debounce(fn, waitMs = 180) {
+  let timer = null;
+  const wrapped = (...args) => {
+    if (timer !== null) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      fn(...args);
+    }, waitMs);
+  };
+  wrapped.cancel = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
     }
   };
-
-  appendChild(children);
-  return node;
+  return wrapped;
 }
 
 export function clearNode(node) {
@@ -252,8 +287,37 @@ export function formatDistanceKm(km) {
   return `${km.toFixed(1).replace('.', ',')} km`;
 }
 
-export function pointInPolygon(lat, lng, ring) {
+const BBOX_CACHE = typeof WeakMap === 'function' ? new WeakMap() : null;
+
+export function getPolygonBBox(ring) {
+  if (!Array.isArray(ring) || ring.length < 3) return null;
+  if (BBOX_CACHE) {
+    const cached = BBOX_CACHE.get(ring);
+    if (cached) return cached;
+  }
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  let minLng = Infinity;
+  let maxLng = -Infinity;
+  for (let i = 0; i < ring.length; i += 1) {
+    const lat = Number(ring[i][0]);
+    const lng = Number(ring[i][1]);
+    if (lat < minLat) minLat = lat;
+    if (lat > maxLat) maxLat = lat;
+    if (lng < minLng) minLng = lng;
+    if (lng > maxLng) maxLng = lng;
+  }
+  const bbox = { minLat, maxLat, minLng, maxLng };
+  if (BBOX_CACHE) BBOX_CACHE.set(ring, bbox);
+  return bbox;
+}
+
+export function pointInPolygon(lat, lng, ring, bbox = null) {
   if (!Array.isArray(ring) || ring.length < 3) return false;
+  const box = bbox || getPolygonBBox(ring);
+  if (box && (lat < box.minLat || lat > box.maxLat || lng < box.minLng || lng > box.maxLng)) {
+    return false;
+  }
   let inside = false;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i, i += 1) {
     const yi = Number(ring[i][0]);
@@ -271,10 +335,25 @@ export function pointInPolygon(lat, lng, ring) {
 /**
  * Distancia mínima aproximada en metros desde un punto (lat, lng) al borde de un polígono.
  * Devuelve 0 si el punto está dentro del polígono (útil para tolerancia de vereda/calle).
+ * Acepta maxMeters opcional para descartar polígonos lejanos en O(1) vía bounding box.
  */
-export function distancePointToPolygonMeters(lat, lng, ring) {
+export function distancePointToPolygonMeters(lat, lng, ring, maxMeters = Infinity, bbox = null) {
   if (!Array.isArray(ring) || ring.length < 3) return Infinity;
-  if (pointInPolygon(lat, lng, ring)) return 0;
+  const box = bbox || getPolygonBBox(ring);
+  if (box && Number.isFinite(maxMeters)) {
+    const padLat = (maxMeters + 5) / 111320;
+    const cosLat = Math.max(0.2, Math.cos((Math.abs(Number(lat)) * Math.PI) / 180));
+    const padLng = padLat / cosLat;
+    if (
+      lat < box.minLat - padLat ||
+      lat > box.maxLat + padLat ||
+      lng < box.minLng - padLng ||
+      lng > box.maxLng + padLng
+    ) {
+      return Infinity;
+    }
+  }
+  if (pointInPolygon(lat, lng, ring, box)) return 0;
   const latScale = 111320;
   const lngScale = 111320 * Math.cos((Number(lat) * Math.PI) / 180);
   const px = Number(lng) * lngScale;

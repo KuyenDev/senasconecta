@@ -24,7 +24,6 @@ import {
   saveCategoryGroup,
   updateGroupMetadata,
 } from '../dataStore.js';
-import { parseImportFile } from '../fileImportClient.js';
 import {
   fetchLatestDeployRun,
   fetchRecentCommits,
@@ -229,6 +228,7 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
       }
 
       try {
+        const { parseImportFile } = await import('../fileImportClient.js');
         const res = await parseImportFile(file);
         if (!res.records.length) {
           importErrBox.textContent = 'No se detectaron fichas con nombre válido en ese archivo.';

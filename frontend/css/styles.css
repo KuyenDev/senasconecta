@@ -1493,10 +1493,10 @@ body.map-expanded-open {
     grid-template-columns: repeat(5, minmax(0, 1fr));
     gap: 2px;
     padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
-    background: rgba(251, 249, 244, 0.96);
-    backdrop-filter: blur(10px);
+    background: rgba(251, 249, 244, 0.98);
     border-top: 1px solid var(--border-subtle);
-    box-shadow: 0 -4px 16px rgba(18, 41, 31, 0.08);
+    box-shadow: 0 -2px 12px rgba(18, 41, 31, 0.08);
+    contain: layout style;
   }
 
   .mobile-nav-item {
@@ -3786,5 +3786,76 @@ body.is-admin-mode .mobile-nav-item {
   .mobile-nav-item {
     font-size: 0.66rem;
     padding: 5px 2px;
+  }
+}
+
+/* ==========================================================================
+   Optimizaciones de rendimiento móvil, clustering de mapa y áreas táctiles
+   ========================================================================== */
+
+button,
+a,
+select,
+summary {
+  touch-action: manipulation;
+}
+
+.person-card {
+  content-visibility: auto;
+  contain-intrinsic-size: 280px 185px;
+}
+
+.cong-territory-card {
+  content-visibility: auto;
+  contain-intrinsic-size: 240px 215px;
+}
+
+.outing-card {
+  content-visibility: auto;
+  contain-intrinsic-size: 300px 210px;
+}
+
+/* Marcador agrupado (cluster espacial) en el Mapa Territorial */
+.map-cluster-pin {
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--forest-900);
+  color: #ffffff;
+  border: 2.5px solid var(--gold-300);
+  box-shadow: 0 2px 8px rgba(15, 35, 26, 0.34);
+  font-size: 0.78rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+@media (max-width: 760px) {
+  .icon-action-btn {
+    width: 40px;
+    height: 40px;
+  }
+
+  .pred-mz-pill {
+    min-height: 44px;
+    padding: 8px 13px;
+  }
+
+  .choice-chip,
+  .chip-btn,
+  .cong-tab-btn,
+  .status-pill-btn {
+    min-height: 40px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

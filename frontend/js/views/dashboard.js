@@ -4,12 +4,6 @@
  * indicadores discretos clicables y resumen equilibrado sin saturación.
  */
 
-import {
-  openLocalidadFormModal,
-  openPersonFormModal,
-  openPrintTerritorySheet,
-  openQuickVisitModal,
-} from '../adminModals.js';
 import { apiFetch } from '../api.js';
 import { renderHorizontalBarChart } from '../charts.js';
 import {
@@ -27,6 +21,17 @@ import {
   fullName,
 } from '../utils.js';
 
+let adminModalsPromise = null;
+function loadAdminModals() {
+  if (!adminModalsPromise) {
+    adminModalsPromise = import('../adminModals.js').catch((err) => {
+      adminModalsPromise = null;
+      throw err;
+    });
+  }
+  return adminModalsPromise;
+}
+
 export async function renderDashboardView(container, { navigateTo }) {
   const isAdmin = Boolean(state.auth?.isAdmin && !state.previewMode);
   clearNode(container);
@@ -38,7 +43,7 @@ export async function renderDashboardView(container, { navigateTo }) {
   try {
     const [dashRes, congRes, salRes] = await Promise.all([
       apiFetch('/api/dashboard'),
-      apiFetch('/api/congregaciones').catch(() => ({ items: [] })),
+      apiFetch('/api/congregaciones?resumen=1').catch(() => ({ items: [] })),
       apiFetch('/api/salidas').catch(() => ({ programadas: [], proxima: null })),
     ]);
     data = dashRes;
@@ -89,7 +94,10 @@ export async function renderDashboardView(container, { navigateTo }) {
           {
             type: 'button',
             className: 'btn btn-primary btn-sm',
-            onClick: () => openPersonFormModal({ onSaved: rerender }),
+            onClick: async () => {
+              const { openPersonFormModal } = await loadAdminModals();
+              openPersonFormModal({ onSaved: rerender });
+            },
           },
           icon('plus', { size: 15 }),
           el('span', { text: 'Nueva persona' })
@@ -111,7 +119,10 @@ export async function renderDashboardView(container, { navigateTo }) {
             type: 'button',
             className: 'btn btn-outline btn-sm',
             title: 'Agregar nueva localidad',
-            onClick: () => openLocalidadFormModal({ onSaved: rerender }),
+            onClick: async () => {
+              const { openLocalidadFormModal } = await loadAdminModals();
+              openLocalidadFormModal({ onSaved: rerender });
+            },
           },
           icon('building', { size: 15 }),
           el('span', { className: 'hide-xs', text: 'Localidad' })
@@ -125,7 +136,10 @@ export async function renderDashboardView(container, { navigateTo }) {
             className: 'btn btn-outline btn-sm',
             title: 'Imprimir directorio completo',
             onClick: async () => {
-              const all = await apiFetch('/api/personas?page=1&limit=1000&sort=localidad&order=asc');
+              const [{ openPrintTerritorySheet }, all] = await Promise.all([
+                loadAdminModals(),
+                apiFetch('/api/personas?page=1&limit=1000&sort=localidad&order=asc'),
+              ]);
               openPrintTerritorySheet({
                 title: 'Directorio completo del territorio',
                 subtitle: state.meta?.grupo || 'Grupo Señas Osorno',
@@ -352,7 +366,10 @@ export async function renderDashboardView(container, { navigateTo }) {
               type: 'button',
               className: 'btn btn-primary btn-sm',
               text: '+ Nueva persona',
-              onClick: () => openPersonFormModal({ onSaved: rerender }),
+              onClick: async () => {
+                const { openPersonFormModal } = await loadAdminModals();
+                openPersonFormModal({ onSaved: rerender });
+              },
             })
           : null
       )
@@ -469,7 +486,10 @@ export async function renderDashboardView(container, { navigateTo }) {
                         className: 'icon-action-btn',
                         title: 'Registrar visita',
                         ariaLabel: `Registrar visita para ${fullName(p)}`,
-                        onClick: () => openQuickVisitModal(p, { onSaved: rerender }),
+                        onClick: async () => {
+                          const { openQuickVisitModal } = await loadAdminModals();
+                          openQuickVisitModal(p, { onSaved: rerender });
+                        },
                       },
                       icon('calendar', { size: 15 })
                     )

@@ -6,11 +6,6 @@
  * - En modo Administrador (@KuyenDev): clic para agregar persona, arrastrar pines, ubicar personas sin GPS y dibujar zonas territoriales.
  */
 
-import {
-  openPersonFormModal,
-  openQuickVisitModal,
-  openTerritorioFormModal,
-} from '../adminModals.js';
 import { apiFetch, refreshReferenceData } from '../api.js';
 import {
   buildCommChips,
@@ -24,10 +19,12 @@ import { icon } from '../icons.js';
 import { loadLeafletAssets } from '../leafletLoader.js';
 import { state } from '../state.js';
 import {
+  appendBatch,
   buildGoogleMapsUrl,
   buildWazeUrl,
   clearNode,
   createBadge,
+  debounce,
   el,
   formatDistanceKm,
   fullName,
@@ -35,6 +32,17 @@ import {
   hasCoords,
   haversineKm,
 } from '../utils.js';
+
+let adminModalsPromise = null;
+function loadAdminModals() {
+  if (!adminModalsPromise) {
+    adminModalsPromise = import('../adminModals.js').catch((err) => {
+      adminModalsPromise = null;
+      throw err;
+    });
+  }
+  return adminModalsPromise;
+}
 
 const STATUS_MARKER_STYLE = {
   confirmado: { fill: '#2a6e44', label: 'Confirmado' },
@@ -487,9 +495,10 @@ export async function renderMapaView(container, { navigateTo }) {
             className: 'btn btn-primary btn-xs',
             disabled: drawPoints.length < 3,
             text: 'Guardar zona',
-            onClick: () => {
+            onClick: async () => {
               const pts = [...drawPoints];
               setMapEditMode('view');
+              const { openTerritorioFormModal } = await loadAdminModals();
               openTerritorioFormModal({
                 presetCoords: pts,
                 onSaved: refreshFromStoreAndRedraw,
@@ -589,6 +598,36 @@ export async function renderMapaView(container, { navigateTo }) {
     );
   }
 
+  function buildZonePopup(zone) {
+    return el(
+      'div',
+      { className: 'map-popup-card' },
+      el('strong', { text: zone.nombre }),
+      el('div', {
+        className: 'activity-meta',
+        text: `${zone.localidad_nombre || 'Territorio'}${zone.sector ? ` · ${zone.sector}` : ''} · ${zone.personas_en_poligono || 0} persona(s)`,
+      }),
+      zone.descripcion
+        ? el('div', { style: { fontSize: '0.8rem', marginTop: '4px' }, text: zone.descripcion.slice(0, 220) + (zone.descripcion.length > 220 ? '…' : '') })
+        : null,
+      isAdmin
+        ? el(
+            'div',
+            { className: 'map-popup-actions' },
+            el('button', {
+              type: 'button',
+              className: 'btn btn-secondary btn-xs',
+              text: 'Editar zona',
+              onClick: async () => {
+                const { openTerritorioFormModal } = await loadAdminModals();
+                openTerritorioFormModal({ territorio: zone, onSaved: refreshFromStoreAndRedraw });
+              },
+            })
+          )
+        : null
+    );
+  }
+
   function renderBoundaryPolygons(focusId = null) {
     if (!mapInstance || !boundariesLayer || !window.L) return;
     boundariesLayer.clearLayers();
@@ -608,31 +647,8 @@ export async function renderMapaView(container, { navigateTo }) {
         weight: focusId === zone.id ? 3 : 2,
       });
 
-      const popup = el(
-        'div',
-        { className: 'map-popup-card' },
-        el('strong', { text: zone.nombre }),
-        el('div', {
-          className: 'activity-meta',
-          text: `${zone.localidad_nombre || 'Territorio'}${zone.sector ? ` · ${zone.sector}` : ''} · ${zone.personas_en_poligono || 0} persona(s)`,
-        }),
-        zone.descripcion ? el('div', { style: { fontSize: '0.8rem', marginTop: '4px' }, text: zone.descripcion.slice(0, 220) + (zone.descripcion.length > 220 ? '…' : '') }) : null,
-        isAdmin
-          ? el(
-              'div',
-              { className: 'map-popup-actions' },
-              el('button', {
-                type: 'button',
-                className: 'btn btn-secondary btn-xs',
-                text: 'Editar zona',
-                onClick: () => openTerritorioFormModal({ territorio: zone, onSaved: refreshFromStoreAndRedraw }),
-              })
-            )
-          : null
-      );
-
       poly.bindTooltip(zone.nombre, { sticky: true });
-      poly.bindPopup(popup);
+      poly.bindPopup(() => buildZonePopup(zone));
       poly.addTo(boundariesLayer);
 
       if (focusId === zone.id) {
@@ -668,14 +684,100 @@ export async function renderMapaView(container, { navigateTo }) {
     }).addTo(userLocationLayer);
   }
 
+  function buildPersonPopup(persona) {
+    const mapsUrl = buildGoogleMapsUrl(persona);
+    const wazeUrl = buildWazeUrl(persona);
+    const distText =
+      userLocation && hasCoords(persona)
+        ? ` · A ${formatDistanceKm(haversineKm(userLocation.lat, userLocation.lng, persona.latitud, persona.longitud))}`
+        : '';
+    const popupComm = buildCommChips(persona, state.categorias, { compact: true, hideEmpty: true });
+
+    return el(
+      'div',
+      { className: 'map-popup-card' },
+      el(
+        'div',
+        { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
+        el('strong', { text: fullName(persona) }),
+        createStatusChip(persona.estado, state.categorias, { compact: true })
+      ),
+      el('div', {
+        className: 'activity-meta',
+        text: `${persona.localidad_nombre}${persona.sector ? ` · ${persona.sector}` : ''}${distText}`,
+      }),
+      persona.direccion ? el('div', { style: { fontSize: '0.82rem' }, text: persona.direccion }) : null,
+      popupComm.length ? el('div', { className: 'person-comm-chips' }, popupComm.slice(0, 2)) : null,
+      el(
+        'div',
+        { className: 'map-popup-actions' },
+        el('button', {
+          type: 'button',
+          className: 'btn btn-secondary btn-xs',
+          text: 'Ver ficha',
+          onClick: () => openPersonDetailModal(persona.id, refreshFromStoreAndRedraw),
+        }),
+        isAdmin
+          ? el('button', {
+              type: 'button',
+              className: 'btn btn-outline btn-xs',
+              text: 'Visita',
+              onClick: async () => {
+                const { openQuickVisitModal } = await loadAdminModals();
+                openQuickVisitModal(persona, { onSaved: refreshFromStoreAndRedraw });
+              },
+            })
+          : null,
+        isAdmin
+          ? el('button', {
+              type: 'button',
+              className: 'btn btn-outline btn-xs',
+              text: 'Editar',
+              onClick: async () => {
+                const { openPersonFormModal } = await loadAdminModals();
+                openPersonFormModal({ person: persona, allPersonas: personas, onSaved: refreshFromStoreAndRedraw });
+              },
+            })
+          : null,
+        mapsUrl
+          ? el('a', {
+              href: mapsUrl,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              className: 'btn btn-primary btn-xs',
+              text: 'Maps',
+            })
+          : null,
+        wazeUrl
+          ? el('a', {
+              href: wazeUrl,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              className: 'btn btn-outline btn-xs',
+              text: 'Waze',
+            })
+          : null
+      )
+    );
+  }
+
+  let cachedFilteredPeople = null;
+  let cachedFilteredLocs = null;
+  let localitiesTabDirty = true;
+
+  function computeFilteredSets() {
+    cachedFilteredPeople = getFilteredPersonas();
+    cachedFilteredLocs = getFilteredLocalidades();
+  }
+
   function renderMapMarkers(fit = true) {
     if (!mapInstance || !markersLayer || !window.L) return;
     const L = window.L;
     markersLayer.clearLayers();
 
-    const filteredPeople = getFilteredPersonas();
+    const filteredPeople = cachedFilteredPeople || getFilteredPersonas();
     const peopleWithCoords = filteredPeople.filter(hasCoords);
-    const locsWithCoords = getFilteredLocalidades().filter(hasCoords);
+    const locsWithCoords = (cachedFilteredLocs || getFilteredLocalidades()).filter(hasCoords);
     const bounds = [];
 
     for (const loc of locsWithCoords) {
@@ -691,17 +793,100 @@ export async function renderMapaView(container, { navigateTo }) {
         weight: 1.5,
       });
 
-      const locPopup = el(
-        'div',
-        { className: 'map-popup-card' },
-        el('strong', { text: `${loc.nombre} (centro referencial)` }),
-        el('div', { text: `Personas registradas: ${loc.personas_count || 0}` }),
-        loc.sectores?.length
-          ? el('div', { text: `Sectores: ${loc.sectores.map((s) => s.nombre).join(', ')}` })
-          : null
+      circle.bindPopup(() =>
+        el(
+          'div',
+          { className: 'map-popup-card' },
+          el('strong', { text: `${loc.nombre} (centro referencial)` }),
+          el('div', { text: `Personas registradas: ${loc.personas_count || 0}` }),
+          loc.sectores?.length
+            ? el('div', { text: `Sectores: ${loc.sectores.map((s) => s.nombre).join(', ')}` })
+            : null
+        )
       );
-      circle.bindPopup(locPopup);
       circle.addTo(markersLayer);
+    }
+
+    for (const persona of peopleWithCoords) {
+      bounds.push([Number(persona.latitud), Number(persona.longitud)]);
+    }
+
+    if (fit) {
+      if (bounds.length === 1) {
+        mapInstance.setView(bounds[0], peopleWithCoords.length ? 15 : 11);
+      } else if (bounds.length > 1) {
+        mapInstance.fitBounds(bounds, { padding: [38, 38], maxZoom: 16 });
+      }
+    }
+
+    const zoom = typeof mapInstance.getZoom === 'function' ? mapInstance.getZoom() : 14;
+    const shouldCluster =
+      !(isAdmin && mapEditMode === 'move_pins') &&
+      peopleWithCoords.length > 18 &&
+      zoom < 15 &&
+      typeof mapInstance.latLngToContainerPoint === 'function';
+
+    if (shouldCluster) {
+      const CELL_PX = 42;
+      const cells = new Map();
+      for (const persona of peopleWithCoords) {
+        const pt = mapInstance.latLngToContainerPoint([Number(persona.latitud), Number(persona.longitud)]);
+        const cellKey = `${Math.floor(pt.x / CELL_PX)}:${Math.floor(pt.y / CELL_PX)}`;
+        let group = cells.get(cellKey);
+        if (!group) {
+          group = [];
+          cells.set(cellKey, group);
+        }
+        group.push(persona);
+      }
+
+      for (const group of cells.values()) {
+        if (group.length === 1) {
+          const persona = group[0];
+          const style = getMarkerStyle(persona.estado);
+          const marker = L.circleMarker([Number(persona.latitud), Number(persona.longitud)], {
+            radius: 9,
+            color: '#ffffff',
+            fillColor: style.fill,
+            fillOpacity: 0.94,
+            weight: 2.5,
+          });
+          marker.bindPopup(() => buildPersonPopup(persona));
+          marker.addTo(markersLayer);
+        } else {
+          let sumLat = 0;
+          let sumLng = 0;
+          const groupCoords = [];
+          for (const p of group) {
+            const la = Number(p.latitud);
+            const lo = Number(p.longitud);
+            sumLat += la;
+            sumLng += lo;
+            groupCoords.push([la, lo]);
+          }
+          const cLat = sumLat / group.length;
+          const cLng = sumLng / group.length;
+          const size = group.length >= 20 ? 36 : group.length >= 10 ? 32 : 28;
+          const clusterIcon = L.divIcon({
+            className: 'map-cluster-pin',
+            html: el('span', { text: String(group.length) }),
+            iconSize: [size, size],
+            iconAnchor: [size / 2, size / 2],
+          });
+          const clusterMarker = L.marker([cLat, cLng], { icon: clusterIcon });
+          clusterMarker.bindTooltip(`${group.length} personas en este sector — toca para acercar`, { direction: 'top' });
+          clusterMarker.on('click', () => {
+            const nextZoom = Math.min(16, zoom + 2);
+            if (groupCoords.length > 1) {
+              mapInstance.fitBounds(groupCoords, { padding: [46, 46], maxZoom: 16 });
+            } else {
+              mapInstance.setView([cLat, cLng], nextZoom);
+            }
+          });
+          clusterMarker.addTo(markersLayer);
+        }
+      }
+      return;
     }
 
     const coordSeenCount = new Map();
@@ -721,17 +906,16 @@ export async function renderMapaView(container, { navigateTo }) {
         lng += Math.cos(angle) * offset;
       }
 
-      bounds.push([lat, lng]);
       const style = getMarkerStyle(persona.estado);
       let marker;
 
       if (isAdmin && mapEditMode === 'move_pins') {
-        const icon = L.divIcon({
+        const dragIcon = L.divIcon({
           className: 'draggable-pin-icon',
           iconSize: [22, 22],
           iconAnchor: [11, 11],
         });
-        marker = L.marker([lat, lng], { draggable: true, icon });
+        marker = L.marker([lat, lng], { draggable: true, icon: dragIcon });
         marker.bindTooltip(`Arrastrar: ${fullName(persona)}`, { direction: 'top' });
         marker.on('dragend', async () => {
           const pos = marker.getLatLng();
@@ -749,6 +933,7 @@ export async function renderMapaView(container, { navigateTo }) {
           updatePersona(persona.id, patch);
           await refreshReferenceData(false);
           await reloadDataFromStore();
+          computeFilteredSets();
           renderStatusAndHints();
           renderUbicacionesList();
           showToast(`Ubicación de ${fullName(persona)} actualizada en el borrador.`, 'success');
@@ -763,96 +948,17 @@ export async function renderMapaView(container, { navigateTo }) {
         });
       }
 
-      const mapsUrl = buildGoogleMapsUrl(persona);
-      const wazeUrl = buildWazeUrl(persona);
-      const distText =
-        userLocation && hasCoords(persona)
-          ? ` · A ${formatDistanceKm(haversineKm(userLocation.lat, userLocation.lng, persona.latitud, persona.longitud))}`
-          : '';
-
-      const popupEl = el(
-        'div',
-        { className: 'map-popup-card' },
-        el(
-          'div',
-          { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
-          el('strong', { text: fullName(persona) }),
-          createStatusChip(persona.estado, state.categorias, { compact: true })
-        ),
-        el('div', {
-          className: 'activity-meta',
-          text: `${persona.localidad_nombre}${persona.sector ? ` · ${persona.sector}` : ''}${distText}`,
-        }),
-        persona.direccion ? el('div', { style: { fontSize: '0.82rem' }, text: persona.direccion }) : null,
-        (() => {
-          const popupComm = buildCommChips(persona, state.categorias, { compact: true, hideEmpty: true });
-          return popupComm.length ? el('div', { className: 'person-comm-chips' }, popupComm.slice(0, 2)) : null;
-        })(),
-        el(
-          'div',
-          { className: 'map-popup-actions' },
-          el('button', {
-            type: 'button',
-            className: 'btn btn-secondary btn-xs',
-            text: 'Ver ficha',
-            onClick: () => openPersonDetailModal(persona.id, refreshFromStoreAndRedraw),
-          }),
-          isAdmin
-            ? el('button', {
-                type: 'button',
-                className: 'btn btn-outline btn-xs',
-                text: 'Visita',
-                onClick: () => openQuickVisitModal(persona, { onSaved: refreshFromStoreAndRedraw }),
-              })
-            : null,
-          isAdmin
-            ? el('button', {
-                type: 'button',
-                className: 'btn btn-outline btn-xs',
-                text: 'Editar',
-                onClick: () => openPersonFormModal({ person: persona, allPersonas: personas, onSaved: refreshFromStoreAndRedraw }),
-              })
-            : null,
-          mapsUrl
-            ? el('a', {
-                href: mapsUrl,
-                target: '_blank',
-                rel: 'noopener noreferrer',
-                className: 'btn btn-primary btn-xs',
-                text: 'Maps',
-              })
-            : null,
-          wazeUrl
-            ? el('a', {
-                href: wazeUrl,
-                target: '_blank',
-                rel: 'noopener noreferrer',
-                className: 'btn btn-outline btn-xs',
-                text: 'Waze',
-              })
-            : null
-        )
-      );
-
-      marker.bindPopup(popupEl);
+      marker.bindPopup(() => buildPersonPopup(persona));
       marker.addTo(markersLayer);
-    }
-
-    if (fit) {
-      if (bounds.length === 1) {
-        mapInstance.setView(bounds[0], peopleWithCoords.length ? 15 : 11);
-      } else if (bounds.length > 1) {
-        mapInstance.fitBounds(bounds, { padding: [38, 38], maxZoom: 16 });
-      }
     }
   }
 
   function renderStatusAndHints() {
-    const filteredPeople = getFilteredPersonas();
+    const filteredPeople = cachedFilteredPeople || getFilteredPersonas();
     const withPersonCoords = filteredPeople.filter(hasCoords);
     const missingCoords = filteredPeople.filter((p) => !hasCoords(p));
     const withMapsOnly = missingCoords.filter((p) => Boolean(buildGoogleMapsUrl(p)));
-    const locsWithCoords = getFilteredLocalidades().filter(hasCoords);
+    const locsWithCoords = (cachedFilteredLocs || getFilteredLocalidades()).filter(hasCoords);
 
     mapSubtitle.textContent = `${withPersonCoords.length} marcador(es) · ${territorios.length} límite(s)${missingCoords.length ? ` · ${missingCoords.length} sin GPS` : ''}`;
 
@@ -896,7 +1002,7 @@ export async function renderMapaView(container, { navigateTo }) {
 
   function renderUbicacionesList() {
     clearNode(locationsListBody);
-    const filteredPeople = getFilteredPersonas();
+    const filteredPeople = cachedFilteredPeople || getFilteredPersonas();
     const withMaps = filteredPeople.filter((p) => Boolean(buildGoogleMapsUrl(p)) || isAdmin);
 
     btnTabRutas.textContent = `Rutas (${withMaps.length})`;
@@ -1028,8 +1134,9 @@ export async function renderMapaView(container, { navigateTo }) {
 
   function renderTerritoryCards() {
     clearNode(cardsGrid);
-    const filtered = getFilteredLocalidades();
+    const filtered = cachedFilteredLocs || getFilteredLocalidades();
     btnTabLocs.textContent = `Localidades (${filtered.length})`;
+    localitiesTabDirty = false;
 
     if (!filtered.length) {
       cardsGrid.appendChild(
@@ -1038,11 +1145,17 @@ export async function renderMapaView(container, { navigateTo }) {
       return;
     }
 
-    for (const loc of filtered) {
+    const locLocatedCounts = new Map();
+    for (const p of personas) {
+      if (p.localidad_id !== null && hasCoords(p)) {
+        locLocatedCounts.set(p.localidad_id, (locLocatedCounts.get(p.localidad_id) || 0) + 1);
+      }
+    }
+
+    const cards = filtered.map((loc) => {
       const hasCoord = hasCoords(loc);
-      const locLocatedPeople = personas.filter((p) => p.localidad_id === loc.id && hasCoords(p)).length;
-      cardsGrid.appendChild(
-        el(
+      const locLocatedPeople = locLocatedCounts.get(loc.id) || 0;
+      return el(
           'article',
           { className: 'territory-card' },
           el(
@@ -1104,15 +1217,21 @@ export async function renderMapaView(container, { navigateTo }) {
               })
             )
           )
-        )
-      );
-    }
+        );
+    });
+    appendBatch(cardsGrid, cards);
   }
 
   function refreshAllSections(fit = true) {
+    computeFilteredSets();
     renderStatusAndHints();
     renderUbicacionesList();
-    renderTerritoryCards();
+    if (bottomTab === 'localidades') {
+      renderTerritoryCards();
+    } else {
+      localitiesTabDirty = true;
+      btnTabLocs.textContent = `Localidades (${(cachedFilteredLocs || []).length})`;
+    }
     renderBoundaryPolygons();
     renderMapMarkers(fit);
   }
@@ -1152,7 +1271,7 @@ export async function renderMapaView(container, { navigateTo }) {
           ? [Number(firstLoc.latitud), Number(firstLoc.longitud)]
           : [-40.5739, -73.1335];
 
-      mapInstance = L.map(mapHost).setView(initialCenter, 12);
+      mapInstance = L.map(mapHost, { preferCanvas: true }).setView(initialCenter, 12);
 
       const osmLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
         attribution: '&copy; OpenStreetMap contributors',
@@ -1183,6 +1302,11 @@ export async function renderMapaView(container, { navigateTo }) {
       userLocationLayer = L.layerGroup().addTo(mapInstance);
       drawLayer = L.layerGroup().addTo(mapInstance);
 
+      const handleZoomCluster = debounce(() => {
+        if (mapInstance) renderMapMarkers(false);
+      }, 90);
+      mapInstance.on('zoomend', handleZoomCluster);
+
       // Clic en el mapa para modos de edición
       mapInstance.on('click', async (ev) => {
         if (!isAdmin) return;
@@ -1192,6 +1316,7 @@ export async function renderMapaView(container, { navigateTo }) {
         if (mapEditMode === 'add_person') {
           const suggestion = suggestTerritoryForPoint(lat, lng);
           setMapEditMode('view');
+          const { openPersonFormModal } = await loadAdminModals();
           openPersonFormModal({
             presetCoords: { latitud: lat, longitud: lng },
             presetLocalidadId: suggestion?.localidad_id ?? (selectedLocId ? Number(selectedLocId) : null),
@@ -1307,10 +1432,11 @@ export async function renderMapaView(container, { navigateTo }) {
     renderActiveFilterChips();
     refreshAllSections(true);
   });
-  inSearch.addEventListener('input', () => {
+  const debouncedMapSearch = debounce(() => {
     searchQuery = inSearch.value.trim();
     refreshAllSections(true);
-  });
+  }, 180);
+  inSearch.addEventListener('input', debouncedMapSearch);
 
   const mapControlsWrap = el(
     'div',
@@ -1473,6 +1599,9 @@ export async function renderMapaView(container, { navigateTo }) {
     btnTabLocs.classList.toggle('is-active', bottomTab === 'localidades');
     locationsListBody.classList.toggle('hidden', bottomTab !== 'rutas');
     localitiesBodyWrap.classList.toggle('hidden', bottomTab !== 'localidades');
+    if (bottomTab === 'localidades' && localitiesTabDirty) {
+      renderTerritoryCards();
+    }
   }
 
   const bottomPanelCard = el(
@@ -1503,6 +1632,7 @@ export async function renderMapaView(container, { navigateTo }) {
   }
 
   return () => {
+    debouncedMapSearch.cancel();
     detachGlobalExpandListeners();
     if (mapInstance) {
       try {
