@@ -117,6 +117,34 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
         for ref_map in ovejeria.get('mapas_referencia', []):
             ref_img = str(ref_map.get('imagen_local') or '')
             self.assertTrue((FRONTEND_DIR / ref_img.removeprefix('./')).exists(), f'Falta mapa ref {ref_img}')
+
+        real_cong = next((c for c in congregaciones if c.get('id') == 'real'), None)
+        self.assertIsNotNone(real_cong, 'Falta Congregación Real en congregaciones_territorios.json')
+        self.assertEqual(len(real_cong.get('territorios', [])), 66)
+        total_mz_real = sum(len(t.get('manzanas', [])) for t in real_cong['territorios'])
+        self.assertEqual(total_mz_real, 444)
+        for terr in real_cong['territorios']:
+            local_img = str(terr.get('imagen_local') or '')
+            if local_img:
+                self.assertTrue(local_img.startswith('./assets/tarjetas/real/'))
+                self.assertTrue((FRONTEND_DIR / local_img.removeprefix('./')).exists(), f'Falta tarjeta {local_img}')
+            for mz in terr.get('manzanas', []):
+                self.assertGreaterEqual(len(mz.get('coordenadas', [])), 3)
+
+        las_quemas = next((c for c in congregaciones if c.get('id') == 'las-quemas'), None)
+        self.assertIsNotNone(las_quemas, 'Falta Congregación Las Quemas en congregaciones_territorios.json')
+        self.assertEqual(len(las_quemas.get('territorios', [])), 34)
+        total_mz_lq = sum(len(t.get('manzanas', [])) for t in las_quemas['territorios'])
+        self.assertEqual(total_mz_lq, 214)
+        for terr in las_quemas['territorios']:
+            local_img = str(terr.get('imagen_local') or '')
+            self.assertTrue(local_img.startswith('./assets/tarjetas/las-quemas/'))
+            self.assertTrue((FRONTEND_DIR / local_img.removeprefix('./')).exists(), f'Falta tarjeta {local_img}')
+            for mz in terr.get('manzanas', []):
+                self.assertGreaterEqual(len(mz.get('coordenadas', [])), 3)
+        for ref_map in las_quemas.get('mapas_referencia', []):
+            ref_img = str(ref_map.get('imagen_local') or '')
+            self.assertTrue((FRONTEND_DIR / ref_img.removeprefix('./')).exists(), f'Falta mapa ref {ref_img}')
         self.assertEqual(meta['app'], 'senasconecta')
         self.assertEqual(meta['grupo'], 'Grupo Señas Osorno')
         self.assertNotIn('seguimientos', meta.get('totales', {}))
