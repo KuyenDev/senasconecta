@@ -1119,6 +1119,7 @@ export async function renderCongregacionesView(container) {
   // ============================================================================
 
   const congTabsBar = el('div', { className: 'cong-tabs-bar' });
+  const congMobilePicker = el('div', { className: 'cong-mobile-picker' });
   const summaryRibbon = el('section', { className: 'cong-summary-ribbon', ariaLabel: 'Resumen de la congregación' });
   const summaryMetrics = el('div', { className: 'cong-metrics-inline' });
   const mapHost = el('div', { id: 'cong-leaflet-host', className: 'map-canvas-box hidden' });
@@ -1207,23 +1208,30 @@ export async function renderCongregacionesView(container) {
   });
   const filterPills = el('div', { className: 'quick-filter-bar' });
 
+  function selectCongregacion(congId) {
+    if (!congId || congId === activeCongId) return;
+    activeCongId = congId;
+    searchQuery = '';
+    inSearch.value = '';
+    statusFilter = '';
+    renderAllActiveCong();
+  }
+
   function renderCongTabs() {
     clearNode(congTabsBar);
+    clearNode(congMobilePicker);
+
+    const activeCong = getActiveCong();
+
     for (const c of congregaciones) {
-      const active = c.id === getActiveCong()?.id;
+      const active = c.id === activeCong?.id;
       congTabsBar.appendChild(
         el(
           'button',
           {
             type: 'button',
             className: `cong-tab-btn ${active ? 'is-active' : ''}`,
-            onClick: () => {
-              activeCongId = c.id;
-              searchQuery = '';
-              inSearch.value = '';
-              statusFilter = '';
-              renderAllActiveCong();
-            },
+            onClick: () => selectCongregacion(c.id),
           },
           el('span', { className: 'map-legend-dot', style: { background: c.color || '#245a8d' } }),
           el('span', { text: c.nombre }),
@@ -1241,6 +1249,73 @@ export async function renderCongregacionesView(container) {
           onClick: () => openCongregacionFormModal(null),
         })
       );
+    }
+
+    // Selector compacto y elegante para teléfono móvil
+    if (congregaciones.length) {
+      const activeCount = activeCong?.resumen?.total_territorios ?? activeCong?.territorios?.length ?? 0;
+      const sel = el(
+        'select',
+        {
+          id: 'cong-mobile-select',
+          className: 'cong-mobile-select',
+          ariaLabel: 'Seleccionar congregación',
+          onChange: (ev) => selectCongregacion(ev.target.value),
+        },
+        congregaciones.map((c) =>
+          el('option', {
+            value: c.id,
+            text: c.nombre,
+            selected: c.id === activeCong?.id,
+          })
+        )
+      );
+      sel.value = activeCong?.id || congregaciones[0].id;
+
+      const selectShell = el(
+        'div',
+        { className: 'cong-mobile-select-shell' },
+        el(
+          'label',
+          { className: 'cong-mobile-label', for: 'cong-mobile-select' },
+          el('span', { text: 'Congregación' }),
+          el('span', { className: 'cong-mobile-total', text: `${congregaciones.length} disponibles` })
+        ),
+        el(
+          'div',
+          { className: 'cong-mobile-control' },
+          el('span', {
+            className: 'cong-mobile-dot',
+            style: { background: activeCong?.color || '#245a8d' },
+            ariaHidden: 'true',
+          }),
+          sel,
+          el(
+            'span',
+            { className: 'cong-mobile-trail', ariaHidden: 'true' },
+            el('span', { className: 'cong-mobile-count-pill', text: String(activeCount) }),
+            icon('chevronDown', { size: 17, className: 'cong-mobile-chevron' })
+          )
+        )
+      );
+
+      congMobilePicker.appendChild(selectShell);
+
+      if (isAdmin) {
+        congMobilePicker.appendChild(
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn-primary cong-mobile-add-btn',
+              title: 'Agregar congregación',
+              ariaLabel: 'Agregar congregación',
+              onClick: () => openCongregacionFormModal(null),
+            },
+            icon('plus', { size: 18 })
+          )
+        );
+      }
     }
   }
 
@@ -1911,6 +1986,7 @@ export async function renderCongregacionesView(container) {
 
   // Construir layout limpio (sin banners repetitivos)
   container.appendChild(congTabsBar);
+  container.appendChild(congMobilePicker);
 
   if (!congregaciones.length) {
     container.appendChild(
