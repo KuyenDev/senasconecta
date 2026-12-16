@@ -2060,15 +2060,21 @@ export function createSalida(input = {}) {
   }
   const congId = String(input.congregacion_id ?? '').trim();
   const terrId = String(input.territorio_id ?? '').trim();
-  if (!congId || !terrId) {
-    throw new Error('Selecciona una congregación y un territorio cargado.');
+  if (!congId && terrId) {
+    throw new Error('Selecciona también la congregación del territorio.');
   }
 
   return applyDraftMutation((snap) => {
-    const cong = asArray(snap.congregaciones).find((c) => c.id === congId);
-    if (!cong) throw new Error('La congregación seleccionada no existe en los datos.');
-    const terr = asArray(cong.territorios).find((t) => t.id === terrId);
-    if (!terr) throw new Error('El territorio seleccionado no pertenece a esa congregación.');
+    let cong = null;
+    let terr = null;
+    if (congId) {
+      cong = asArray(snap.congregaciones).find((c) => c.id === congId);
+      if (!cong) throw new Error('La congregación seleccionada no existe en los datos.');
+      if (terrId) {
+        terr = asArray(cong.territorios).find((t) => t.id === terrId);
+        if (!terr) throw new Error('El territorio seleccionado no pertenece a esa congregación.');
+      }
+    }
 
     if (!Array.isArray(snap.salidas)) snap.salidas = [];
     const now = nowIso();
@@ -2093,8 +2099,8 @@ export function createSalida(input = {}) {
       punto_lat: puntoLat,
       punto_lng: puntoLng,
       punto_mapa_url: puntoUrl,
-      congregacion_id: cong.id,
-      territorio_id: terr.id,
+      congregacion_id: cong ? cong.id : '',
+      territorio_id: terr ? terr.id : '',
       encargado: String(input.encargado ?? '').trim(),
       notas: String(input.notas ?? '').trim(),
       estado: ['programada', 'realizada', 'cancelada'].includes(input.estado) ? input.estado : 'programada',
@@ -2127,11 +2133,24 @@ export function updateSalida(salidaId, patch = {}) {
     if (!punto) throw new Error('El punto de encuentro es obligatorio.');
 
     const congId = patch.congregacion_id !== undefined ? String(patch.congregacion_id).trim() : prev.congregacion_id;
-    const terrId = patch.territorio_id !== undefined ? String(patch.territorio_id).trim() : prev.territorio_id;
-    const cong = asArray(snap.congregaciones).find((c) => c.id === congId);
-    if (!cong) throw new Error('La congregación seleccionada no existe.');
-    const terr = asArray(cong.territorios).find((t) => t.id === terrId);
-    if (!terr) throw new Error('El territorio seleccionado no pertenece a esa congregación.');
+    const terrId =
+      patch.territorio_id !== undefined
+        ? String(patch.territorio_id).trim()
+        : congId
+          ? prev.territorio_id
+          : '';
+    let cong = null;
+    let terr = null;
+    if (congId) {
+      cong = asArray(snap.congregaciones).find((c) => c.id === congId);
+      if (!cong) throw new Error('La congregación seleccionada no existe.');
+      if (terrId) {
+        terr = asArray(cong.territorios).find((t) => t.id === terrId);
+        if (!terr) throw new Error('El territorio seleccionado no pertenece a esa congregación.');
+      }
+    } else if (terrId) {
+      throw new Error('Selecciona también la congregación del territorio.');
+    }
 
     const puntoUrl = patch.punto_mapa_url !== undefined ? asSafeHttpUrl(patch.punto_mapa_url) : prev.punto_mapa_url;
     let puntoLat = patch.punto_lat !== undefined ? asCoord(patch.punto_lat) : prev.punto_lat;
@@ -2157,8 +2176,8 @@ export function updateSalida(salidaId, patch = {}) {
       punto_lat: puntoLat,
       punto_lng: puntoLng,
       punto_mapa_url: puntoUrl,
-      congregacion_id: cong.id,
-      territorio_id: terr.id,
+      congregacion_id: cong ? cong.id : '',
+      territorio_id: terr ? terr.id : '',
       encargado: patch.encargado !== undefined ? String(patch.encargado).trim() : prev.encargado,
       notas: patch.notas !== undefined ? String(patch.notas).trim() : prev.notas,
       estado,

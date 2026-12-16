@@ -1,1 +1,18 @@
-[]
+[
+  {
+    "id": "sal-20261217-1600-fabian",
+    "fecha": "2026-12-17",
+    "hora": "16:00",
+    "punto_encuentro": "Por definir",
+    "punto_lat": null,
+    "punto_lng": null,
+    "punto_mapa_url": "",
+    "congregacion_id": "",
+    "territorio_id": "",
+    "encargado": "Grupo Fabián Martínez",
+    "notas": "Censo en auto",
+    "estado": "programada",
+    "fecha_creacion": "2026-12-16T17:35:00Z",
+    "fecha_actualizacion": "2026-12-16T17:35:00Z"
+  }
+]

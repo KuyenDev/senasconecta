@@ -182,9 +182,25 @@ export async function renderDashboardView(container, { navigateTo }) {
             'div',
             { className: 'home-next-outing-main' },
             el('strong', { text: `${formatDate(proxSalida.fecha)} · ${proxSalida.hora}` }),
-            el('span', { text: ` · ${proxSalida.punto_encuentro}` }),
+            proxSalida.encargado ? el('span', { text: ` · ${proxSalida.encargado}` }) : null,
+            el('span', {
+              text: /^\s*(por definir|sin definir|pendiente|a confirmar|por confirmar)\s*$/i.test(proxSalida.punto_encuentro || '')
+                ? ' · Punto de salida por definir'
+                : ` · ${proxSalida.punto_encuentro}`,
+            }),
             proxSalida.territorio
               ? el('span', { className: 'text-muted', text: ` · ${proxSalida.territorio.nombre} (${proxSalida.congregacion_nombre})` })
+              : el('span', {
+                  className: 'text-muted',
+                  text: proxSalida.congregacion_nombre
+                    ? ` · ${proxSalida.congregacion_nombre} (territorio por definir)`
+                    : ' · Territorio por definir',
+                }),
+            proxSalida.notas
+              ? el('span', {
+                  className: 'text-muted',
+                  text: ` · ${proxSalida.notas.length > 42 ? `${proxSalida.notas.slice(0, 41).trim()}…` : proxSalida.notas}`,
+                })
               : null
           )
         ),

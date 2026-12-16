@@ -105,12 +105,32 @@ function resolveCardImageSrc(terr) {
   return terr?.imagen_local || terr?.imagen_url || '';
 }
 
+function isPendingText(value) {
+  return /^\s*(por definir|sin definir|pendiente|a confirmar|por confirmar)\s*$/i.test(String(value || ''));
+}
+
+function formatOutingPointLabel(salida) {
+  const raw = String(salida.punto_encuentro || '').trim();
+  if (!raw || isPendingText(raw)) return 'Punto de salida por definir';
+  return raw;
+}
+
+function formatOutingTerritoryLabel(salida) {
+  if (salida.territorio) {
+    return `${salida.territorio.nombre} — ${salida.congregacion_nombre}`;
+  }
+  if (salida.congregacion_nombre) {
+    return `${salida.congregacion_nombre} — Territorio por definir`;
+  }
+  return 'Territorio por definir';
+}
+
 function buildMeetingMapsUrl(salida) {
   if (salida.punto_mapa_url) return salida.punto_mapa_url;
   if (typeof salida.punto_lat === 'number' && typeof salida.punto_lng === 'number') {
     return `https://www.google.com/maps/search/?api=1&query=${salida.punto_lat},${salida.punto_lng}`;
   }
-  if (salida.punto_encuentro) {
+  if (salida.punto_encuentro && !isPendingText(salida.punto_encuentro)) {
     const q = `${salida.punto_encuentro}, ${salida.congregacion_localidad || 'Osorno'}, Chile`;
     return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}`;
   }
@@ -358,12 +378,14 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       el(
         'div',
         { className: 'detail-kv-grid' },
-        el('div', {}, el('span', { className: 'detail-label', text: 'Punto de encuentro' }), el('span', { className: 'detail-val', text: salida.punto_encuentro })),
-        el('div', {}, el('span', { className: 'detail-label', text: 'Territorio asignado' }), el('span', { className: 'detail-val', text: terr ? `${terr.nombre} — ${salida.congregacion_nombre}` : 'Territorio no disponible' })),
+        el('div', {}, el('span', { className: 'detail-label', text: 'Punto de salida' }), el('span', { className: 'detail-val', text: salida.punto_encuentro || 'Por definir' })),
+        el('div', {}, el('span', { className: 'detail-label', text: 'Territorio asignado' }), el('span', { className: 'detail-val', text: formatOutingTerritoryLabel(salida) })),
         terr?.sector ? el('div', {}, el('span', { className: 'detail-label', text: 'Sector' }), el('span', { className: 'detail-val', text: terr.sector })) : null,
-        el('div', {}, el('span', { className: 'detail-label', text: 'Personas sordas en el sector' }), el('span', { className: 'detail-val', text: deafCount ? `${deafCount} registrada(s)` : 'Sin registros en este territorio' })),
+        terr
+          ? el('div', {}, el('span', { className: 'detail-label', text: 'Personas sordas en el sector' }), el('span', { className: 'detail-val', text: deafCount ? `${deafCount} registrada(s)` : 'Sin registros en este territorio' }))
+          : null,
         mzTotal > 0 ? el('div', {}, el('span', { className: 'detail-label', text: 'Manzanas' }), el('span', { className: 'detail-val', text: `${mzDone} de ${mzTotal} revisadas` })) : null,
-        salida.encargado ? el('div', {}, el('span', { className: 'detail-label', text: 'Encargado' }), el('span', { className: 'detail-val', text: salida.encargado })) : null
+        salida.encargado ? el('div', {}, el('span', { className: 'detail-label', text: 'Encargado / grupo' }), el('span', { className: 'detail-val', text: salida.encargado })) : null
       ),
       salida.notas
         ? el(
@@ -485,15 +507,11 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
   }
 
   async function openSalidaFormModal(existing = null) {
-    let congsList;
+    let congsList = [];
     try {
       congsList = await ensureCongregacionesLoaded(false);
     } catch (err) {
       showToast(err.message || 'No se pudieron cargar las congregaciones.', 'error');
-      return;
-    }
-    if (!congsList.length) {
-      showToast('Primero carga al menos una congregación con territorios en Manzanas.', 'error');
       return;
     }
 
@@ -521,26 +539,37 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       type: 'text',
       className: 'input',
       value: existing?.punto_encuentro || '',
-      placeholder: 'Ej. Cementerio de Osorno, Plaza de Armas…',
+      placeholder: 'Ej. Cementerio de Osorno o Por definir',
       required: true,
     });
 
     const selCong = el(
       'select',
       { id: 'sal-cong', className: 'select' },
+      el('option', { value: '', text: 'Por definir (sin asignar aún)' }),
       congsList.map((c) => el('option', { value: c.id, text: `${c.nombre} (${c.territorios.length} terr.)` }))
     );
-    selCong.value = existing?.congregacion_id && congsList.some((c) => c.id === existing.congregacion_id)
-      ? existing.congregacion_id
-      : congsList[0].id;
+    selCong.value =
+      existing?.congregacion_id && congsList.some((c) => c.id === existing.congregacion_id)
+        ? existing.congregacion_id
+        : '';
 
     const selTerr = el('select', { id: 'sal-terr', className: 'select' });
     const terrPreview = el('div', { className: 'outing-terr-preview' });
 
-    function populateTerritories(preferredTerrId = '') {
+    function populateTerritories(preferredTerrId = '', { autoSelectFirst = false } = {}) {
       clearNode(selTerr);
-      const cong = congsList.find((c) => c.id === selCong.value) || congsList[0];
-      const terrs = cong?.territorios || [];
+      const cong = congsList.find((c) => c.id === selCong.value) || null;
+      if (!cong) {
+        selTerr.appendChild(el('option', { value: '', text: 'Por definir' }));
+        selTerr.value = '';
+        selTerr.disabled = true;
+        updateTerrPreview();
+        return;
+      }
+      selTerr.disabled = false;
+      selTerr.appendChild(el('option', { value: '', text: 'Territorio por definir' }));
+      const terrs = cong.territorios || [];
       for (const t of terrs) {
         const mzCount = (t.manzanas || []).length;
         const deafCount = (t.personas_dentro || []).length;
@@ -552,8 +581,10 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       }
       if (preferredTerrId && terrs.some((t) => t.id === preferredTerrId)) {
         selTerr.value = preferredTerrId;
-      } else if (terrs.length) {
+      } else if (autoSelectFirst && terrs.length) {
         selTerr.value = terrs[0].id;
+      } else {
+        selTerr.value = '';
       }
       updateTerrPreview();
     }
@@ -562,7 +593,21 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       clearNode(terrPreview);
       const cong = congsList.find((c) => c.id === selCong.value);
       const terr = cong?.territorios?.find((t) => t.id === selTerr.value);
-      if (!terr) return;
+      if (!terr) {
+        terrPreview.appendChild(
+          el(
+            'div',
+            { className: 'outing-preview-chips' },
+            el(
+              'span',
+              { className: 'comm-chip is-muted' },
+              icon('clock', { size: 13 }),
+              el('span', { text: 'Territorio por definir (puedes asignarlo más adelante)' })
+            )
+          )
+        );
+        return;
+      }
       const mzTotal = (terr.manzanas || []).length;
       const deafCount = (terr.personas_dentro || []).length;
       terrPreview.appendChild(
@@ -585,7 +630,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       );
     }
 
-    selCong.addEventListener('change', () => populateTerritories(''));
+    selCong.addEventListener('change', () => populateTerritories('', { autoSelectFirst: true }));
     selTerr.addEventListener('change', updateTerrPreview);
     populateTerritories(existing?.territorio_id || '');
 
@@ -610,14 +655,14 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       type: 'text',
       className: 'input',
       value: existing?.encargado || '',
-      placeholder: 'Ej. Nombre de quien dirige la salida',
+      placeholder: 'Ej. Grupo Fabián Martínez',
     });
     const inNotas = el('textarea', {
       id: 'sal-notas',
       className: 'textarea',
       rows: 2,
       value: existing?.notas || '',
-      placeholder: 'Indicaciones breves opcionales…',
+      placeholder: 'Ej. Censo en auto, indicaciones breves…',
     });
 
     const btnSave = el('button', {
@@ -682,8 +727,8 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
           el(
             'div',
             { className: 'form-grid-2' },
-            el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-cong', text: 'Congregación *' }), selCong),
-            el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-terr', text: 'Territorio *' }), selTerr)
+            el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-cong', text: 'Congregación (opcional)' }), selCong),
+            el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-terr', text: 'Territorio (opcional)' }), selTerr)
           ),
           terrPreview
         ),
@@ -1421,6 +1466,29 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
     const deafCount = terr?.personas_dentro?.length || 0;
     const mzCount = (terr?.manzanas || []).length;
     const meetingUrl = buildMeetingMapsUrl(salida);
+    const shortNote = salida.notas
+      ? salida.notas.length > 48
+        ? `${salida.notas.slice(0, 47).trim()}…`
+        : salida.notas
+      : '';
+
+    const pills = [];
+    if (shortNote) {
+      pills.push(el('span', { className: 'comm-chip' }, icon('tag', { size: 13 }), el('span', { text: shortNote })));
+    }
+    if (terr) {
+      pills.push(
+        el(
+          'span',
+          { className: `comm-chip ${deafCount ? 'is-lsch' : 'is-muted'}` },
+          icon('lsch', { size: 13 }),
+          el('span', { text: deafCount ? `${deafCount} sordo${deafCount > 1 ? 's' : ''} en el sector` : 'Sin registros sordos' })
+        )
+      );
+      if (mzCount > 0) {
+        pills.push(el('span', { className: 'comm-chip' }, icon('grid', { size: 13 }), el('span', { text: `${mzCount} manzanas` })));
+      }
+    }
 
     return el(
       'article',
@@ -1441,31 +1509,13 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
         'div',
         { className: 'outing-facts' },
         el('div', { className: 'outing-fact' }, icon('clock', { size: 15 }), el('strong', { text: salida.hora || '—' })),
-        el('div', { className: 'outing-fact' }, icon('pin', { size: 15 }), el('span', { text: salida.punto_encuentro })),
-        el(
-          'div',
-          { className: 'outing-fact' },
-          icon('map', { size: 15 }),
-          el('span', {
-            text: terr
-              ? `${terr.nombre} — ${salida.congregacion_nombre}`
-              : salida.congregacion_nombre || 'Territorio asignado',
-          })
-        )
-      ),
-      el(
-        'div',
-        { className: 'outing-pills' },
-        el(
-          'span',
-          { className: `comm-chip ${deafCount ? 'is-lsch' : 'is-muted'}` },
-          icon('lsch', { size: 13 }),
-          el('span', { text: deafCount ? `${deafCount} sordo${deafCount > 1 ? 's' : ''} en el sector` : 'Sin registros sordos' })
-        ),
-        mzCount > 0
-          ? el('span', { className: 'comm-chip' }, icon('grid', { size: 13 }), el('span', { text: `${mzCount} manzanas` }))
+        el('div', { className: 'outing-fact' }, icon('pin', { size: 15 }), el('span', { text: formatOutingPointLabel(salida) })),
+        el('div', { className: 'outing-fact' }, icon('map', { size: 15 }), el('span', { text: formatOutingTerritoryLabel(salida) })),
+        salida.encargado
+          ? el('div', { className: 'outing-fact' }, icon('users', { size: 15 }), el('span', { text: salida.encargado }))
           : null
       ),
+      pills.length ? el('div', { className: 'outing-pills' }, ...pills) : null,
       el(
         'div',
         { className: 'outing-card-actions' },
