@@ -11,7 +11,7 @@ android {
 
     defaultConfig {
         applicationId 'io.github.kuyendev.senasosorno'
-        minSdk 23
+        minSdk 24
         targetSdk 35
         versionCode twaVersionCode
         versionName twaVersionName
