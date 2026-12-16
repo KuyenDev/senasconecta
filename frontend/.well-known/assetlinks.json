@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "io.github.kuyendev.senasosorno",
+      "sha256_cert_fingerprints": [
+        "6B:FD:70:F8:6E:9B:4E:85:93:2E:CC:A9:81:F3:DF:91:4B:68:63:60:F7:41:55:7B:A2:E7:13:45:DB:5D:83:0F"
+      ]
+    }
+  }
+]

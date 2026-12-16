@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="predicacion"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_predicacion_short"
+        android:shortcutLongLabel="@string/shortcut_predicacion_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="io.github.kuyendev.senasosorno"
+            android:targetClass="io.github.kuyendev.senasosorno.LauncherActivity"
+            android:data="https://kuyendev.github.io/senasconecta/index.html#predicacion" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="personas"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_personas_short"
+        android:shortcutLongLabel="@string/shortcut_personas_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="io.github.kuyendev.senasosorno"
+            android:targetClass="io.github.kuyendev.senasosorno.LauncherActivity"
+            android:data="https://kuyendev.github.io/senasconecta/index.html#personas" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="mapa"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_mapa_short"
+        android:shortcutLongLabel="@string/shortcut_mapa_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="io.github.kuyendev.senasosorno"
+            android:targetClass="io.github.kuyendev.senasosorno.LauncherActivity"
+            android:data="https://kuyendev.github.io/senasconecta/index.html#mapa" />
+    </shortcut>
+</shortcuts>

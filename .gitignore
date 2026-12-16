@@ -23,3 +23,13 @@ Thumbs.db
 .idea/
 *.swp
 *~
+
+# Android TWA (claves de firma privadas y artefactos de compilación)
+*.jks
+*.keystore
+android-twa/local.properties
+android-twa/.gradle/
+android-twa/build/
+android-twa/app/build/
+android-twa/*.apk
+

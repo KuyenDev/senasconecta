@@ -1,0 +1,3 @@
+-keep class com.google.androidbrowserhelper.** { *; }
+-keep class io.github.kuyendev.senasosorno.** { *; }
+-dontwarn com.google.android.gms.**

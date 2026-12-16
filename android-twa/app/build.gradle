@@ -1,0 +1,81 @@
+plugins {
+    id 'com.android.application'
+}
+
+def twaVersionCode = (project.findProperty('twaVersionCode') ?: System.getenv('TWA_VERSION_CODE') ?: '1') as Integer
+def twaVersionName = (project.findProperty('twaVersionName') ?: System.getenv('TWA_VERSION_NAME') ?: '1.0.0') as String
+
+android {
+    namespace 'io.github.kuyendev.senasosorno'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'io.github.kuyendev.senasosorno'
+        minSdk 23
+        targetSdk 35
+        versionCode twaVersionCode
+        versionName twaVersionName
+
+        resValue 'string', 'appName', 'Señas Osorno'
+        resValue 'string', 'launcherName', 'Señas Osorno'
+        resValue 'string', 'hostName', 'kuyendev.github.io'
+        resValue 'string', 'launchUrl', 'https://kuyendev.github.io/senasconecta/index.html#dashboard'
+        resValue 'string', 'providerAuthority', 'io.github.kuyendev.senasosorno.fileprovider'
+        resValue 'string', 'fallbackType', 'customtabs'
+        resValue 'string', 'orientation', 'default'
+        resValue 'string', 'fullScopeUrl', 'https://kuyendev.github.io/senasconecta/'
+        resValue 'string', 'webManifestUrl', 'https://kuyendev.github.io/senasconecta/manifest.webmanifest'
+        resValue 'string', 'assetStatements', '''[{
+            "relation": ["delegate_permission/common.handle_all_urls"],
+            "target": {
+                "namespace": "web",
+                "site": "https://kuyendev.github.io"
+            }
+        }]'''
+    }
+
+    signingConfigs {
+        release {
+            def ksPath = System.getenv('TWA_KEYSTORE_PATH')
+            if (ksPath && file(ksPath).exists()) {
+                storeFile file(ksPath)
+                storePassword System.getenv('TWA_KEYSTORE_PASSWORD') ?: ''
+                keyAlias System.getenv('TWA_KEY_ALIAS') ?: 'senas-osorno'
+                keyPassword System.getenv('TWA_KEY_PASSWORD') ?: ''
+                enableV1Signing true
+                enableV2Signing true
+                enableV3Signing true
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (signingConfigs.release.storeFile != null) {
+                signingConfig signingConfigs.release
+            }
+        }
+        debug {
+            applicationIdSuffix '.debug'
+            versionNameSuffix '-debug'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+}
+
+dependencies {
+    implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.6.2'
+    implementation 'com.google.androidbrowserhelper:locationdelegation:1.1.2'
+}
