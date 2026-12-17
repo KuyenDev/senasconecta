@@ -37,7 +37,15 @@ import {
 import { icon } from '../icons.js';
 import { openProposalsInboxModal } from '../proposalsPanel.js';
 import { state } from '../state.js';
-import { createUserAvatarNode, getGenderLabel, normalizeUserGender, resolveAssignedUser } from '../userDirectory.js';
+import {
+  PRIVILEGE_DEFS,
+  createUserAvatarNode,
+  getGenderLabel,
+  getUserPrivilegeLabels,
+  normalizeUserGender,
+  normalizeUserPermissions,
+  resolveAssignedUser,
+} from '../userDirectory.js';
 import {
   clearNode,
   createBadge,
@@ -661,21 +669,94 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
           btnToggleNewPwd.textContent = showing ? 'Ver' : 'Ocultar';
         },
       });
+      function createPrivilegesEditor({ initialPermisos = {}, genero = 'M', idPrefix = 'perm' } = {}) {
+        let curGenero = normalizeUserGender(genero);
+        const statePerms = normalizeUserPermissions(initialPermisos, curGenero, 'member');
+        const rowsByKey = new Map();
+        const inputsByKey = new Map();
+
+        const listNode = el('div', { style: { display: 'grid', gap: '8px' } });
+        for (const def of PRIVILEGE_DEFS) {
+          const chkId = `${idPrefix}-${def.key}`;
+          const chk = el('input', {
+            type: 'checkbox',
+            id: chkId,
+            checked: Boolean(statePerms[def.key]),
+            onChange: () => {
+              statePerms[def.key] = Boolean(chk.checked);
+            },
+          });
+          const row = el(
+            'label',
+            {
+              className: 'checkbox-row',
+              for: chkId,
+              style: { alignItems: 'flex-start', padding: '8px 10px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-subtle)' },
+            },
+            chk,
+            el(
+              'span',
+              { style: { display: 'grid', gap: '2px' } },
+              el('strong', { style: { fontSize: '0.86rem' }, text: def.label }),
+              el('span', { className: 'field-hint', style: { margin: 0, fontSize: '0.78rem' }, text: def.description })
+            )
+          );
+          rowsByKey.set(def.key, row);
+          inputsByKey.set(def.key, chk);
+          listNode.appendChild(row);
+        }
+
+        function setGenero(nextGenero) {
+          curGenero = normalizeUserGender(nextGenero);
+          const isF = curGenero === 'F';
+          for (const def of PRIVILEGE_DEFS) {
+            const row = rowsByKey.get(def.key);
+            const chk = inputsByKey.get(def.key);
+            if (!row || !chk) continue;
+            const hide = isF && def.brotherOnly;
+            row.classList.toggle('hidden', hide);
+            if (hide) {
+              chk.checked = false;
+              statePerms[def.key] = false;
+            }
+          }
+        }
+
+        function reset() {
+          for (const def of PRIVILEGE_DEFS) {
+            const chk = inputsByKey.get(def.key);
+            if (chk) chk.checked = false;
+            statePerms[def.key] = false;
+          }
+        }
+
+        setGenero(curGenero);
+
+        const wrap = el(
+          'div',
+          { style: { display: 'grid', gap: '6px' } },
+          el('span', { className: 'field-label', text: 'Privilegios asignados (opcional)' }),
+          el('p', {
+            className: 'field-hint',
+            style: { margin: 0, fontSize: '0.78rem' },
+            text: 'Tú eres el único administrador total. Cualquier cambio hecho con estos privilegios quedará pendiente hasta tu confirmación.',
+          }),
+          listNode
+        );
+
+        return {
+          node: wrap,
+          setGenero,
+          reset,
+          getValue: () => normalizeUserPermissions(statePerms, curGenero, 'member'),
+        };
+      }
+
       let newGenero = 'M';
-      const optNewRoleAdmin = el('option', {
-        value: 'admin',
-        text: 'Administrador (organizar predicación, reuniones y territorios)',
-      });
-      const selNewRole = el(
-        'select',
-        { className: 'select' },
-        el('option', { value: 'member', text: 'Cuenta personal (solo consulta)' }),
-        optNewRoleAdmin
-      );
       const genderHint = el('p', {
         className: 'field-hint',
         style: { margin: '0' },
-        text: 'Los hombres pueden capitanear salidas, ser encargados de territorio, atender video/Zoom y organizar asignaciones.',
+        text: 'Los hombres pueden capitanear salidas (y reportar su territorio) y recibir privilegios de organización.',
       });
 
       const btnGenM = el('button', {
@@ -691,22 +772,11 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
         text: 'Mujer',
       });
 
-      const chkNewPermReuniones = el('input', { type: 'checkbox', id: 'new-user-perm-reuniones' });
-      const newPermReunionesRow = el(
-        'label',
-        { className: 'checkbox-row', for: 'new-user-perm-reuniones' },
-        chkNewPermReuniones,
-        el('span', { text: 'Puede proponer asignaciones de reuniones (manual o Excel · requiere tu confirmación)' })
-      );
-
-      function syncNewPermVisibility() {
-        const isF = newGenero === 'F';
-        const isAdm = selNewRole.value === 'admin';
-        newPermReunionesRow.classList.toggle('hidden', isF || isAdm);
-        if (isF) chkNewPermReuniones.checked = false;
-      }
-
-      selNewRole.addEventListener('change', syncNewPermVisibility);
+      const newPrivilegesEditor = createPrivilegesEditor({
+        initialPermisos: {},
+        genero: 'M',
+        idPrefix: 'new-user-perm',
+      });
 
       function setNewGenero(next) {
         newGenero = next === 'F' ? 'F' : 'M';
@@ -715,17 +785,14 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
         btnGenM.setAttribute('aria-pressed', String(!isF));
         btnGenF.classList.toggle('is-active', isF);
         btnGenF.setAttribute('aria-pressed', String(isF));
-        optNewRoleAdmin.disabled = isF;
         if (isF) {
-          selNewRole.value = 'member';
-          chkNewPermReuniones.checked = false;
           genderHint.textContent =
-            'Las cuentas de hermanas (mujeres) quedan disponibles para interpretación LSCh y asignaciones generales de demostración.';
+            'Las cuentas de hermanas quedan disponibles para interpretación LSCh y asignaciones generales (y pueden recibir permiso para proponer fichas sordas si deseas).';
         } else {
           genderHint.textContent =
-            'Los hombres pueden capitanear salidas (y reportar su territorio), atender video/Zoom y organizar asignaciones.';
+            'Los hombres pueden capitanear salidas (y reportar su territorio) y recibir privilegios de organización.';
         }
-        syncNewPermVisibility();
+        newPrivilegesEditor.setGenero(newGenero);
       }
 
       btnGenM.addEventListener('click', () => setNewGenero('M'));
@@ -755,15 +822,13 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
               apellido,
               password,
               genero: newGenero,
-              role: newGenero === 'F' ? 'member' : selNewRole.value,
-              permisos: { reuniones: newGenero === 'M' && chkNewPermReuniones.checked },
+              permisos: newPrivilegesEditor.getValue(),
             });
             inNewNombre.value = '';
             inNewApellido.value = '';
             inNewPwd.value = '';
-            chkNewPermReuniones.checked = false;
+            newPrivilegesEditor.reset();
             setNewGenero('M');
-            selNewRole.value = 'member';
             userFormMsg.className = 'alert alert-info';
             userFormMsg.textContent = `Cuenta creada para ${nombre} ${apellido}.`;
             showToast(`Cuenta de ${nombre} ${apellido} creada.`, 'success');
@@ -784,17 +849,6 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
         const isMe = Number(targetUser.id) === Number(state.auth.user?.id);
         let editGenero = normalizeUserGender(targetUser.genero);
         const modalErr = el('div', { className: 'alert alert-error hidden', role: 'alert' });
-        const optRoleAdmin = el('option', {
-          value: 'admin',
-          text: 'Administrador (organizar predicación, reuniones y territorios)',
-        });
-        const selEditRole = el(
-          'select',
-          { id: 'edit-user-role', className: 'select', disabled: isMe },
-          el('option', { value: 'member', text: 'Cuenta personal (solo consulta)' }),
-          optRoleAdmin
-        );
-        selEditRole.value = targetUser.role === 'admin' ? 'admin' : 'member';
 
         const hintEl = el('p', { className: 'field-hint', style: { margin: 0 } });
         const btnM = el('button', {
@@ -810,26 +864,11 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
           text: 'Mujer',
         });
 
-        const chkEditPermReu = el('input', {
-          type: 'checkbox',
-          id: 'edit-user-perm-reuniones',
-          checked: Boolean(targetUser.permisos?.reuniones),
-          disabled: isMe,
+        const editPrivilegesEditor = createPrivilegesEditor({
+          initialPermisos: targetUser.permisos || {},
+          genero: editGenero,
+          idPrefix: `edit-user-${targetUser.id}-perm`,
         });
-        const editPermReuRow = el(
-          'label',
-          { className: 'checkbox-row', for: 'edit-user-perm-reuniones' },
-          chkEditPermReu,
-          el('span', { text: 'Encargado de asignaciones de reuniones (manual o Excel · requiere confirmación)' })
-        );
-
-        function syncEditPermVisibility() {
-          const isF = editGenero === 'F';
-          const isAdm = selEditRole.value === 'admin';
-          editPermReuRow.classList.toggle('hidden', isF || isAdm);
-          if (isF) chkEditPermReu.checked = false;
-        }
-        selEditRole.addEventListener('change', syncEditPermVisibility);
 
         function applyEditGenero(next) {
           editGenero = next === 'F' ? 'F' : 'M';
@@ -838,17 +877,14 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
           btnM.setAttribute('aria-pressed', String(!isF));
           btnF.classList.toggle('is-active', isF);
           btnF.setAttribute('aria-pressed', String(isF));
-          optRoleAdmin.disabled = isF;
           if (isF) {
-            selEditRole.value = 'member';
-            chkEditPermReu.checked = false;
             hintEl.textContent =
               'Disponible para interpretación LSCh y asignaciones generales; no aparece como capitán de salida ni encargado de territorio.';
           } else {
             hintEl.textContent =
-              'Disponible para capitanear salidas (y reportar su territorio), ser encargado de territorio, equipo técnico, discursos y organizar reuniones.';
+              'Disponible para capitanear salidas (y reportar su territorio), equipo técnico, discursos y recibir privilegios de organización.';
           }
-          syncEditPermVisibility();
+          editPrivilegesEditor.setGenero(editGenero);
         }
         btnM.addEventListener('click', () => applyEditGenero('M'));
         btnF.addEventListener('click', () => applyEditGenero('F'));
@@ -857,7 +893,7 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
         const btnSaveEdit = el('button', {
           type: 'button',
           className: 'btn btn-primary',
-          text: 'Guardar cambios',
+          text: 'Guardar privilegios',
           onClick: async () => {
             modalErr.classList.add('hidden');
             btnSaveEdit.disabled = true;
@@ -867,11 +903,10 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
                 token: state.auth.token,
                 userId: targetUser.id,
                 genero: editGenero,
-                role: editGenero === 'F' ? 'member' : selEditRole.value,
-                permisos: { reuniones: editGenero === 'M' && chkEditPermReu.checked },
+                permisos: editPrivilegesEditor.getValue(),
               });
               closeModal();
-              showToast(`Cuenta de ${targetUser.fullName} actualizada.`, 'success');
+              showToast(`Privilegios de ${targetUser.fullName} actualizados.`, 'success');
               syncRemoteDataFromCloud({ forceReload: true }).catch(() => {});
               loadUsersList();
               loadAuditHistory();
@@ -879,17 +914,17 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
               modalErr.textContent = err.message || 'No se pudo actualizar la cuenta.';
               modalErr.classList.remove('hidden');
               btnSaveEdit.disabled = false;
-              btnSaveEdit.textContent = 'Guardar cambios';
+              btnSaveEdit.textContent = 'Guardar privilegios';
             }
           },
         });
 
         openModal({
-          title: `Editar cuenta · ${targetUser.fullName}`,
-          size: 'sm',
+          title: `Privilegios · ${targetUser.fullName}`,
+          size: 'md',
           body: el(
             'div',
-            { style: { display: 'grid', gap: '12px' } },
+            { style: { display: 'grid', gap: '14px' } },
             modalErr,
             el(
               'div',
@@ -898,13 +933,7 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
               el('div', { className: 'choice-chips', role: 'group', ariaLabel: 'Sexo' }, btnM, btnF),
               hintEl
             ),
-            el(
-              'div',
-              { className: 'field' },
-              el('label', { className: 'field-label', for: 'edit-user-role', text: 'Permisos de la cuenta' }),
-              selEditRole
-            ),
-            editPermReuRow
+            editPrivilegesEditor.node
           ),
           footer: el(
             'div',
@@ -933,6 +962,8 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
                 const isMe = Number(u.id) === Number(state.auth.user?.id);
                 const gLabel = getGenderLabel(u.genero);
                 const isFemale = normalizeUserGender(u.genero) === 'F';
+                const privFull = getUserPrivilegeLabels(u, { short: false });
+                const privShort = getUserPrivilegeLabels(u, { short: true });
                 return el(
                   'li',
                   { className: 'activity-item' },
@@ -946,28 +977,25 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
                       el('strong', { style: { fontSize: '0.88rem' }, text: `${u.fullName}${isMe ? ' (Tú)' : ''}` }),
                       el('div', {
                         className: 'activity-meta',
-                        text: `${gLabel} · ${
-                          u.role === 'admin'
-                            ? 'Administrador'
-                            : u.permisos?.reuniones
-                              ? 'Encargado de reuniones'
-                              : 'Consulta'
-                        }`,
+                        text: `${gLabel} · ${privFull.length ? privFull.join(', ') : 'Solo consulta'}`,
                       })
                     )
                   ),
                   el(
                     'div',
-                    { className: 'row-actions' },
+                    { className: 'row-actions', style: { flexWrap: 'wrap' } },
                     createBadge(gLabel, isFemale ? 'badge-neutral' : 'badge-info'),
-                    u.role !== 'admin' && u.permisos?.reuniones ? createBadge('Reuniones', 'badge-warning') : null,
-                    createBadge(u.role === 'admin' ? 'Admin' : 'Usuario', u.role === 'admin' ? 'badge-success' : 'badge-neutral'),
+                    u.role === 'admin'
+                      ? createBadge('Admin principal', 'badge-success')
+                      : privShort.length
+                        ? privShort.map((lbl) => createBadge(lbl, 'badge-warning'))
+                        : createBadge('Consulta', 'badge-neutral'),
                     !isMe
                       ? el('button', {
                           type: 'button',
                           className: 'btn btn-outline btn-xs',
-                          text: 'Editar',
-                          title: 'Cambiar sexo o permisos de la cuenta',
+                          text: 'Privilegios',
+                          title: 'Asignar o quitar privilegios de esta cuenta',
                           onClick: () => openEditUserModal(u),
                         })
                       : null,
@@ -1197,8 +1225,7 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
                 el('div', { className: 'access-name-grid' }, inNewNombre, inNewApellido),
                 el('div', { style: { display: 'grid', gap: '6px' } }, newGeneroRow, genderHint),
                 el('div', { style: { display: 'flex', gap: '8px' } }, inNewPwd, btnToggleNewPwd),
-                selNewRole,
-                newPermReunionesRow,
+                newPrivilegesEditor.node,
                 el('div', { style: { display: 'flex', justifyContent: 'flex-end' } }, btnCreateUser)
               )
             )

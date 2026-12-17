@@ -528,7 +528,11 @@ function normalizeSnapshot(raw) {
         role: u.role === 'admin' ? 'admin' : 'member',
         genero: String(u.genero ?? 'M').trim().toUpperCase() === 'F' ? 'F' : 'M',
         permisos: {
+          territorios: u.role === 'admin' || (String(u.genero ?? 'M').trim().toUpperCase() !== 'F' && Boolean(u.permisos?.territorios)),
           reuniones: u.role === 'admin' || (String(u.genero ?? 'M').trim().toUpperCase() !== 'F' && Boolean(u.permisos?.reuniones)),
+          predicacion: u.role === 'admin' || (String(u.genero ?? 'M').trim().toUpperCase() !== 'F' && Boolean(u.permisos?.predicacion)),
+          anuncios: u.role === 'admin' || (String(u.genero ?? 'M').trim().toUpperCase() !== 'F' && Boolean(u.permisos?.anuncios)),
+          personas: u.role === 'admin' || Boolean(u.permisos?.personas),
         },
         avatar_data: String(u.avatar_data ?? '').trim(),
       };

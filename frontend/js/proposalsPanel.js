@@ -19,11 +19,20 @@ import { renderUserChip } from './userDirectory.js';
 import { clearNode, createBadge, el, formatDate, formatDateTime } from './utils.js';
 
 const TIPO_META = {
-  reporte_territorio: { label: 'Reporte de territorio', iconName: 'map', badgeClass: 'badge-info' },
+  reporte_territorio: { label: 'Territorio', iconName: 'map', badgeClass: 'badge-info' },
   reunion_crear: { label: 'Nueva reunión', iconName: 'calendar', badgeClass: 'badge-info' },
   reunion_editar: { label: 'Editar reunión', iconName: 'edit', badgeClass: 'badge-warning' },
   reunion_eliminar: { label: 'Eliminar reunión', iconName: 'trash', badgeClass: 'badge-danger' },
   reuniones_lote: { label: 'Planilla de reuniones', iconName: 'upload', badgeClass: 'badge-info' },
+  salida_crear: { label: 'Nueva predicación', iconName: 'compass', badgeClass: 'badge-info' },
+  salida_editar: { label: 'Editar predicación', iconName: 'edit', badgeClass: 'badge-warning' },
+  salida_eliminar: { label: 'Eliminar predicación', iconName: 'trash', badgeClass: 'badge-danger' },
+  anuncio_crear: { label: 'Nuevo anuncio', iconName: 'megaphone', badgeClass: 'badge-info' },
+  anuncio_editar: { label: 'Editar anuncio', iconName: 'edit', badgeClass: 'badge-warning' },
+  anuncio_eliminar: { label: 'Eliminar anuncio', iconName: 'trash', badgeClass: 'badge-danger' },
+  persona_crear: { label: 'Nueva ficha sorda', iconName: 'user', badgeClass: 'badge-info' },
+  persona_editar: { label: 'Actualizar ficha', iconName: 'edit', badgeClass: 'badge-warning' },
+  persona_visita: { label: 'Registrar visita', iconName: 'calendar', badgeClass: 'badge-success' },
 };
 
 const ESTADO_META = {
@@ -38,7 +47,8 @@ function renderProposalDetails(proposal) {
   if (proposal.tipo === 'reporte_territorio') {
     const done = Array.isArray(p.manzanas_completadas) ? p.manzanas_completadas : [];
     const pending = Array.isArray(p.manzanas_pendientes) ? p.manzanas_pendientes : [];
-    const isFinal = p.estado_territorio === 'completado';
+    const isReopen = p.accion === 'reabrir';
+    const isFinal = !isReopen && p.estado_territorio === 'completado';
 
     return el(
       'div',
@@ -46,7 +56,10 @@ function renderProposalDetails(proposal) {
       el(
         'div',
         { className: 'outing-pills' },
-        createBadge(isFinal ? 'Territorio finalizado' : 'Quedaron manzanas pendientes', isFinal ? 'badge-success' : 'badge-warning'),
+        createBadge(
+          isReopen ? 'Iniciar nueva vuelta' : isFinal ? 'Territorio finalizado' : 'Quedaron manzanas pendientes',
+          isReopen ? 'badge-info' : isFinal ? 'badge-success' : 'badge-warning'
+        ),
         p.marcar_salida_realizada ? createBadge('También marca salida realizada', 'badge-info') : null,
         p.fecha ? createBadge(`Fecha: ${formatDate(p.fecha)}`, 'badge-neutral') : null
       ),
@@ -134,6 +147,48 @@ function renderProposalDetails(proposal) {
           )
         )
       )
+    );
+  }
+
+  if (proposal.tipo === 'anuncio_crear' || proposal.tipo === 'anuncio_editar') {
+    const a = p.anuncio || {};
+    return el(
+      'div',
+      { style: { display: 'grid', gap: '6px', marginTop: '6px' } },
+      el(
+        'div',
+        { className: 'outing-pills' },
+        createBadge(a.prioridad === 'urgente' ? 'Urgente' : a.prioridad === 'importante' ? 'Importante' : 'Aviso', a.prioridad === 'urgente' ? 'badge-danger' : a.prioridad === 'importante' ? 'badge-warning' : 'badge-info'),
+        a.fijado ? createBadge('Fijado arriba', 'badge-neutral') : null,
+        a.expira_en ? createBadge(`Hasta ${formatDate(a.expira_en)}`, 'badge-neutral') : null
+      ),
+      a.mensaje ? el('div', { className: 'detail-note-callout', style: { margin: 0, whiteSpace: 'pre-line' } }, el('span', { text: a.mensaje })) : null
+    );
+  }
+
+  if (proposal.tipo === 'persona_crear' || proposal.tipo === 'persona_editar') {
+    const per = p.persona || {};
+    const lines = [
+      per.sector ? `Sector: ${per.sector}` : '',
+      per.direccion ? `Dirección: ${per.direccion}` : '',
+      per.telefono ? `Teléfono: ${per.telefono}` : '',
+      per.disponibilidad ? `Disponibilidad: ${per.disponibilidad}` : '',
+      per.observaciones ? `Notas: ${per.observaciones}` : '',
+    ].filter(Boolean);
+    return el(
+      'div',
+      { style: { display: 'grid', gap: '4px', marginTop: '6px' } },
+      ...lines.map((txt) => el('div', { className: 'activity-meta', text: txt }))
+    );
+  }
+
+  if (proposal.tipo === 'persona_visita') {
+    return el(
+      'div',
+      { style: { display: 'grid', gap: '4px', marginTop: '6px' } },
+      el('div', { className: 'activity-meta', text: `Fecha: ${formatDate(p.fecha_visita)}` }),
+      p.nota ? el('div', { className: 'detail-note-callout', style: { margin: 0 } }, el('span', { text: p.nota })) : null,
+      p.proxima_accion ? el('div', { className: 'activity-meta', text: `Próxima acción: ${p.proxima_accion}` }) : null
     );
   }
 

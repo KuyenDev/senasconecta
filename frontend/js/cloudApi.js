@@ -400,18 +400,28 @@ export async function listAdminUsers(token) {
   return Array.isArray(data?.items) ? data.items : [];
 }
 
+function sanitizePermisosPayload(permisos, genero = 'M') {
+  const isF = String(genero || 'M').trim().toUpperCase() === 'F';
+  const obj = permisos && typeof permisos === 'object' ? permisos : {};
+  return {
+    territorios: !isF && Boolean(obj.territorios),
+    reuniones: !isF && Boolean(obj.reuniones),
+    predicacion: !isF && Boolean(obj.predicacion),
+    anuncios: !isF && Boolean(obj.anuncios),
+    personas: Boolean(obj.personas),
+  };
+}
+
 export async function createAdminUser({
   token,
   nombre,
   apellido,
   password,
-  role = 'member',
   genero = 'M',
   permisos = null,
 } = {}) {
   const sessionToken = token || loadCloudSession()?.token;
   const cleanGenero = String(genero || 'M').trim().toUpperCase() === 'F' ? 'F' : 'M';
-  const cleanRole = cleanGenero === 'F' ? 'member' : role === 'admin' ? 'admin' : 'member';
   const { data } = await cloudFetch('/api/admin/users', {
     method: 'POST',
     token: sessionToken,
@@ -420,24 +430,22 @@ export async function createAdminUser({
       apellido: String(apellido ?? '').trim(),
       password: String(password ?? ''),
       genero: cleanGenero,
-      role: cleanRole,
-      permisos: cleanGenero === 'F' ? { reuniones: false } : { reuniones: Boolean(permisos?.reuniones) },
+      permisos: sanitizePermisosPayload(permisos, cleanGenero),
     },
   });
   return data.user;
 }
 
-export async function updateAdminUser({ token, userId, genero, role, permisos } = {}) {
+export async function updateAdminUser({ token, userId, genero, permisos } = {}) {
   const sessionToken = token || loadCloudSession()?.token;
   const body = {};
-  if (genero !== undefined) {
-    body.genero = String(genero).trim().toUpperCase() === 'F' ? 'F' : 'M';
-  }
-  if (role !== undefined) {
-    body.role = role === 'admin' ? 'admin' : 'member';
+  const cleanGenero =
+    genero !== undefined ? (String(genero).trim().toUpperCase() === 'F' ? 'F' : 'M') : undefined;
+  if (cleanGenero !== undefined) {
+    body.genero = cleanGenero;
   }
   if (permisos !== undefined) {
-    body.permisos = { reuniones: Boolean(permisos?.reuniones) };
+    body.permisos = sanitizePermisosPayload(permisos, cleanGenero || 'M');
   }
   const { data } = await cloudFetch(`/api/admin/users/${Number(userId)}`, {
     method: 'PUT',

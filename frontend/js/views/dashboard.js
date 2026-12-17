@@ -4,8 +4,9 @@
  * indicadores discretos clicables y resumen equilibrado sin saturación.
  */
 
-import { apiFetch, refreshReferenceData } from '../api.js';
+import { apiFetch, refreshReferenceData, syncRemoteDataFromCloud } from '../api.js';
 import { renderHorizontalBarChart } from '../charts.js';
+import { isCloudBackendEnabled, submitProposal } from '../cloudApi.js';
 import {
   closeModal,
   createStatusChip,
@@ -19,7 +20,11 @@ import { createAnuncio, deleteAnuncio, updateAnuncio } from '../dataStore.js';
 import { getInitials, icon } from '../icons.js';
 import { renderPendingProposalsBanner } from '../proposalsPanel.js';
 import { state } from '../state.js';
-import { renderUserChip } from '../userDirectory.js';
+import {
+  canCurrentUserManageAnuncios,
+  canCurrentUserManagePersonas,
+  renderUserChip,
+} from '../userDirectory.js';
 import {
   clearNode,
   createBadge,
@@ -41,6 +46,9 @@ function loadAdminModals() {
 
 export async function renderDashboardView(container, { navigateTo }) {
   const isAdmin = Boolean(state.auth?.isAdmin && !state.previewMode);
+  const canManageAnuncios = Boolean(isAdmin || (isCloudBackendEnabled() && canCurrentUserManageAnuncios()));
+  const anunciosRequireApproval = Boolean(!isAdmin && canManageAnuncios);
+  const canManagePersonas = Boolean(isAdmin || (isCloudBackendEnabled() && canCurrentUserManagePersonas()));
   clearNode(container);
   container.appendChild(renderLoading('Cargando inicio…'));
 
@@ -163,7 +171,13 @@ export async function renderDashboardView(container, { navigateTo }) {
     const btnSave = el('button', {
       type: 'button',
       className: 'btn btn-primary btn-sm',
-      text: isEdit ? 'Guardar cambios' : 'Publicar en mural',
+      text: anunciosRequireApproval
+        ? isEdit
+          ? 'Enviar cambios para confirmación'
+          : 'Enviar anuncio para confirmación'
+        : isEdit
+          ? 'Guardar cambios'
+          : 'Publicar en mural',
       onClick: async () => {
         errBox.classList.add('hidden');
         try {
@@ -182,17 +196,33 @@ export async function renderDashboardView(container, { navigateTo }) {
           if (!payload.titulo && !payload.mensaje) {
             throw new Error('Escribe al menos un título o un mensaje para publicar.');
           }
-          if (isEdit) {
-            updateAnuncio(existing.id, payload);
-            showToast('Anuncio actualizado en el mural.', 'success');
+          if (anunciosRequireApproval) {
+            btnSave.disabled = true;
+            await submitProposal({
+              tipo: isEdit ? 'anuncio_editar' : 'anuncio_crear',
+              payload: isEdit ? { anuncio_id: existing.id, anuncio: payload } : { anuncio: payload },
+            });
+            await syncRemoteDataFromCloud({ forceReload: true }).catch(() => {
+              state.meta = {
+                ...(state.meta || {}),
+                pending_proposals: Number(state.meta?.pending_proposals || 0) + 1,
+              };
+            });
+            showToast('Anuncio enviado. Se publicará cuando el administrador lo confirme.', 'success');
           } else {
-            createAnuncio(payload);
-            showToast('Anuncio publicado en el mural.', 'success');
+            if (isEdit) {
+              updateAnuncio(existing.id, payload);
+              showToast('Anuncio actualizado en el mural.', 'success');
+            } else {
+              createAnuncio(payload);
+              showToast('Anuncio publicado en el mural.', 'success');
+            }
+            await refreshReferenceData(false);
           }
-          await refreshReferenceData(false);
           closeModal();
           await rerender();
         } catch (err) {
+          btnSave.disabled = false;
           errBox.textContent = err.message || 'No se pudo guardar el anuncio.';
           errBox.classList.remove('hidden');
         }
@@ -205,6 +235,13 @@ export async function renderDashboardView(container, { navigateTo }) {
       body: el(
         'div',
         { className: 'admin-form-stack' },
+        anunciosRequireApproval
+          ? el('div', {
+              className: 'alert alert-info',
+              style: { margin: 0 },
+              text: 'Tu anuncio quedará pendiente hasta que el administrador lo confirme.',
+            })
+          : null,
         errBox,
         el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'anu-titulo', text: 'Título *' }), inTitulo),
         el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'anu-mensaje', text: 'Mensaje' }), inMensaje),
@@ -268,11 +305,11 @@ export async function renderDashboardView(container, { navigateTo }) {
             : null,
           archived ? createBadge(a.activo === false ? 'Oculto' : 'Vencido', 'badge-neutral') : null
         ),
-        isAdmin
+        canManageAnuncios
           ? el(
               'div',
               { className: 'row-actions' },
-              archived
+              archived && isAdmin
                 ? el('button', {
                     type: 'button',
                     className: 'btn btn-secondary btn-xs',
@@ -284,28 +321,30 @@ export async function renderDashboardView(container, { navigateTo }) {
                       await rerender();
                     },
                   })
-                : el(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'icon-action-btn',
-                      title: a.fijado ? 'Desfijar anuncio' : 'Fijar arriba',
-                      ariaLabel: a.fijado ? 'Desfijar anuncio' : 'Fijar arriba',
-                      onClick: async () => {
-                        updateAnuncio(a.id, { fijado: !a.fijado });
-                        await refreshReferenceData(false);
-                        await rerender();
+                : !archived && isAdmin
+                  ? el(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'icon-action-btn',
+                        title: a.fijado ? 'Desfijar anuncio' : 'Fijar arriba',
+                        ariaLabel: a.fijado ? 'Desfijar anuncio' : 'Fijar arriba',
+                        onClick: async () => {
+                          updateAnuncio(a.id, { fijado: !a.fijado });
+                          await refreshReferenceData(false);
+                          await rerender();
+                        },
                       },
-                    },
-                    icon('bookmark', { size: 14 })
-                  ),
+                      icon('bookmark', { size: 14 })
+                    )
+                  : null,
               el(
                 'button',
                 {
                   type: 'button',
                   className: 'icon-action-btn',
-                  title: 'Editar anuncio',
-                  ariaLabel: 'Editar anuncio',
+                  title: anunciosRequireApproval ? 'Proponer edición de anuncio' : 'Editar anuncio',
+                  ariaLabel: anunciosRequireApproval ? 'Proponer edición de anuncio' : 'Editar anuncio',
                   onClick: () => openAnuncioFormModal(a),
                 },
                 icon('edit', { size: 14 })
@@ -315,19 +354,35 @@ export async function renderDashboardView(container, { navigateTo }) {
                 {
                   type: 'button',
                   className: 'icon-action-btn',
-                  title: 'Eliminar anuncio',
-                  ariaLabel: 'Eliminar anuncio',
+                  title: anunciosRequireApproval ? 'Proponer quitar anuncio' : 'Eliminar anuncio',
+                  ariaLabel: anunciosRequireApproval ? 'Proponer quitar anuncio' : 'Eliminar anuncio',
                   onClick: async () => {
                     const { openConfirmModal } = await loadAdminModals();
                     openConfirmModal({
-                      title: 'Eliminar anuncio',
-                      message: `¿Quitar "${a.titulo}" del mural de Inicio?`,
-                      confirmLabel: 'Eliminar',
+                      title: anunciosRequireApproval ? 'Proponer eliminar anuncio' : 'Eliminar anuncio',
+                      message: anunciosRequireApproval
+                        ? `¿Enviar solicitud al administrador para quitar "${a.titulo}" del mural?`
+                        : `¿Quitar "${a.titulo}" del mural de Inicio?`,
+                      confirmLabel: anunciosRequireApproval ? 'Enviar solicitud' : 'Eliminar',
                       danger: true,
                       onConfirm: async () => {
-                        deleteAnuncio(a.id);
-                        await refreshReferenceData(false);
-                        showToast('Anuncio eliminado del mural.', 'info');
+                        if (anunciosRequireApproval) {
+                          await submitProposal({
+                            tipo: 'anuncio_eliminar',
+                            payload: { anuncio_id: a.id },
+                          });
+                          await syncRemoteDataFromCloud({ forceReload: true }).catch(() => {
+                            state.meta = {
+                              ...(state.meta || {}),
+                              pending_proposals: Number(state.meta?.pending_proposals || 0) + 1,
+                            };
+                          });
+                          showToast('Solicitud de eliminación enviada para confirmación.', 'success');
+                        } else {
+                          deleteAnuncio(a.id);
+                          await refreshReferenceData(false);
+                          showToast('Anuncio eliminado del mural.', 'info');
+                        }
                         await rerender();
                       },
                     });
@@ -388,7 +443,7 @@ export async function renderDashboardView(container, { navigateTo }) {
                 ? createBadge(String(anunciosActivos.length), 'badge-info')
                 : null
             ),
-            isAdmin
+            canManageAnuncios
               ? el(
                   'button',
                   {
@@ -397,7 +452,7 @@ export async function renderDashboardView(container, { navigateTo }) {
                     onClick: () => openAnuncioFormModal(null),
                   },
                   icon('plus', { size: 13 }),
-                  el('span', { text: 'Nuevo anuncio' })
+                  el('span', { text: anunciosRequireApproval ? 'Proponer anuncio' : 'Nuevo anuncio' })
                 )
               : null
           ),
@@ -449,7 +504,7 @@ export async function renderDashboardView(container, { navigateTo }) {
   const heroActions = el(
     'div',
     { className: 'home-hero-actions' },
-    isAdmin
+    canManagePersonas
       ? el(
           'button',
           {
@@ -461,7 +516,7 @@ export async function renderDashboardView(container, { navigateTo }) {
             },
           },
           icon('plus', { size: 15 }),
-          el('span', { text: 'Nueva persona' })
+          el('span', { text: isAdmin ? 'Nueva persona' : 'Proponer persona' })
         )
       : el(
           'button',
@@ -473,13 +528,15 @@ export async function renderDashboardView(container, { navigateTo }) {
           icon('map', { size: 15 }),
           el('span', { text: 'Ver mapa' })
         ),
-    isAdmin
+    canManageAnuncios
       ? el(
           'button',
           {
             type: 'button',
             className: 'btn btn-secondary btn-sm',
-            title: 'Publicar un anuncio importante en el mural de Inicio',
+            title: anunciosRequireApproval
+              ? 'Proponer un anuncio importante en el mural de Inicio'
+              : 'Publicar un anuncio importante en el mural de Inicio',
             onClick: () => openAnuncioFormModal(null),
           },
           icon('megaphone', { size: 15 }),
@@ -939,13 +996,13 @@ export async function renderDashboardView(container, { navigateTo }) {
               el(
                 'div',
                 { className: 'row-actions' },
-                isAdmin
+                canManagePersonas
                   ? el(
                       'button',
                       {
                         type: 'button',
                         className: 'icon-action-btn',
-                        title: 'Registrar visita',
+                        title: isAdmin ? 'Registrar visita' : 'Proponer visita',
                         ariaLabel: `Registrar visita para ${fullName(p)}`,
                         onClick: async () => {
                           const { openQuickVisitModal } = await loadAdminModals();

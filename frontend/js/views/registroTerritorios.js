@@ -7,7 +7,8 @@
  *   individuales, anotar observaciones y exportar el registro en CSV.
  */
 
-import { apiFetch, refreshReferenceData } from '../api.js';
+import { apiFetch, refreshReferenceData, syncRemoteDataFromCloud } from '../api.js';
+import { isCloudBackendEnabled, submitProposal } from '../cloudApi.js';
 import {
   closeModal,
   openModal,
@@ -24,8 +25,9 @@ import {
   updateCongregacionTerritorio,
 } from '../dataStore.js';
 import { icon } from '../icons.js';
+import { renderPendingProposalsBanner } from '../proposalsPanel.js';
 import { state } from '../state.js';
-import { createUserPicker, renderUserChip } from '../userDirectory.js';
+import { canCurrentUserManageTerritorios, createUserPicker, renderUserChip } from '../userDirectory.js';
 import {
   appendBatch,
   clearNode,
@@ -208,16 +210,18 @@ function escapeCsvField(val) {
 
 export async function renderRegistroTerritoriosView(container, { navigateTo } = {}) {
   const isAdmin = Boolean(state.auth?.isAdmin && !state.previewMode);
+  const canManageTerritorios = Boolean(isAdmin || (isCloudBackendEnabled() && canCurrentUserManageTerritorios()));
+  const requiresApproval = Boolean(!isAdmin && canManageTerritorios);
   clearNode(container);
 
-  if (!isAdmin) {
+  if (!canManageTerritorios) {
     container.appendChild(
       el(
         'section',
         { className: 'card' },
         renderEmptyState(
-          'Sección exclusiva del administrador',
-          'Inicia sesión con tu cuenta de administrador para acceder al registro privado de territorios, visitas y manzanas pendientes.',
+          'Sección de control territorial',
+          'Esta vista está habilitada para el administrador y para hermanos con privilegio de Encargado de territorios.',
           navigateTo
             ? el('button', {
                 type: 'button',
@@ -561,6 +565,61 @@ export async function renderRegistroTerritoriosView(container, { navigateTo } = 
     );
 
     // 2. Checklist interactivo de manzanas + acciones rápidas
+    const draftDoneSet = new Set(manzanas.filter((m) => m.completada).map((m) => String(m.numero)));
+    const mzGridHost = el('div', { className: 'manzana-grid' });
+    const mzTitleEl = el('h3', {
+      className: 'form-section-title',
+      style: { margin: 0 },
+      text: manzanas.length
+        ? `Manzanas (${doneCount}/${manzanas.length} completadas · ${manzanas.length - doneCount} pend.)`
+        : 'Manzanas del territorio',
+    });
+
+    function renderDraftMzGrid() {
+      clearNode(mzGridHost);
+      const curDone = requiresApproval ? draftDoneSet.size : doneCount;
+      mzTitleEl.textContent = manzanas.length
+        ? `Manzanas (${curDone}/${manzanas.length} completadas · ${manzanas.length - curDone} pend.)`
+        : 'Manzanas del territorio';
+      for (const m of manzanas) {
+        const isMzDone = requiresApproval ? draftDoneSet.has(String(m.numero)) : Boolean(m.completada);
+        mzGridHost.appendChild(
+          el(
+            'button',
+            {
+              type: 'button',
+              className: `manzana-pill ${isMzDone ? 'is-done' : ''}`,
+              title: isMzDone
+                ? `Completada${m.fecha ? ` el ${formatDate(m.fecha)}` : ''} — tocar para marcar pendiente`
+                : 'Tocar para marcar manzana completada',
+              onClick: async () => {
+                if (requiresApproval) {
+                  const key = String(m.numero);
+                  if (draftDoneSet.has(key)) draftDoneSet.delete(key);
+                  else draftDoneSet.add(key);
+                  selEstado.value =
+                    draftDoneSet.size === manzanas.length
+                      ? 'completado'
+                      : draftDoneSet.size > 0
+                        ? 'en_progreso'
+                        : 'pendiente';
+                  renderDraftMzGrid();
+                  return;
+                }
+                toggleTerritorioManzana(cong.id, terr.id, m.numero);
+                await refreshReferenceData(false);
+                await refreshAll();
+                openTerritorioRegistryModal(cong.id, terr.id);
+              },
+            },
+            el('span', { className: 'manzana-check', text: isMzDone ? '✓' : '☐' }),
+            el('strong', { text: `Mz ${m.numero}` }),
+            m.fecha && !requiresApproval ? el('span', { className: 'manzana-date', text: formatDate(m.fecha) }) : null
+          )
+        );
+      }
+    }
+
     const inMzSpec = el('input', {
       id: 'reg-mz-spec',
       type: 'text',
@@ -575,45 +634,47 @@ export async function renderRegistroTerritoriosView(container, { navigateTo } = 
       el(
         'div',
         { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '10px' } },
-        el('h3', {
-          className: 'form-section-title',
-          style: { margin: 0 },
-          text: manzanas.length
-            ? `Manzanas (${doneCount}/${manzanas.length} completadas · ${manzanas.length - doneCount} pend.)`
-            : 'Manzanas del territorio',
-        }),
+        mzTitleEl,
         manzanas.length
           ? el(
               'div',
               { className: 'row-actions' },
-              doneCount < manzanas.length
-                ? el('button', {
-                    type: 'button',
-                    className: 'btn btn-secondary btn-xs',
-                    text: 'Marcar todas',
-                    onClick: async () => {
-                      markTerritorioCompletado(cong.id, terr.id, { fecha: todayIsoDate() });
-                      await refreshReferenceData(false);
-                      showToast(`Todas las manzanas de ${terr.nombre} marcadas.`, 'success');
-                      await refreshAll();
-                      openTerritorioRegistryModal(cong.id, terr.id);
-                    },
-                  })
-                : null,
-              doneCount > 0
-                ? el('button', {
-                    type: 'button',
-                    className: 'btn btn-outline btn-xs',
-                    text: 'Desmarcar todas',
-                    onClick: async () => {
-                      reopenTerritorio(cong.id, terr.id, { resetManzanas: true, conservarFecha: true });
-                      await refreshReferenceData(false);
-                      showToast(`Manzanas de ${terr.nombre} reiniciadas para nueva vuelta.`, 'info');
-                      await refreshAll();
-                      openTerritorioRegistryModal(cong.id, terr.id);
-                    },
-                  })
-                : null
+              el('button', {
+                type: 'button',
+                className: 'btn btn-secondary btn-xs',
+                text: 'Marcar todas',
+                onClick: async () => {
+                  if (requiresApproval) {
+                    manzanas.forEach((m) => draftDoneSet.add(String(m.numero)));
+                    selEstado.value = 'completado';
+                    renderDraftMzGrid();
+                    return;
+                  }
+                  markTerritorioCompletado(cong.id, terr.id, { fecha: todayIsoDate() });
+                  await refreshReferenceData(false);
+                  showToast(`Todas las manzanas de ${terr.nombre} marcadas.`, 'success');
+                  await refreshAll();
+                  openTerritorioRegistryModal(cong.id, terr.id);
+                },
+              }),
+              el('button', {
+                type: 'button',
+                className: 'btn btn-outline btn-xs',
+                text: 'Desmarcar todas',
+                onClick: async () => {
+                  if (requiresApproval) {
+                    draftDoneSet.clear();
+                    selEstado.value = 'pendiente';
+                    renderDraftMzGrid();
+                    return;
+                  }
+                  reopenTerritorio(cong.id, terr.id, { resetManzanas: true, conservarFecha: true });
+                  await refreshReferenceData(false);
+                  showToast(`Manzanas de ${terr.nombre} reiniciadas para nueva vuelta.`, 'info');
+                  await refreshAll();
+                  openTerritorioRegistryModal(cong.id, terr.id);
+                },
+              })
             )
           : null
       ),
@@ -625,58 +686,38 @@ export async function renderRegistroTerritoriosView(container, { navigateTo } = 
           )
         : null,
       manzanas.length
-        ? el(
-            'div',
-            { className: 'manzana-grid' },
-            manzanas.map((m) =>
-              el(
-                'button',
-                {
-                  type: 'button',
-                  className: `manzana-pill ${m.completada ? 'is-done' : ''}`,
-                  title: m.completada
-                    ? `Completada el ${formatDate(m.fecha)} — tocar para marcar pendiente`
-                    : 'Tocar para marcar manzana completada hoy',
-                  onClick: async () => {
-                    toggleTerritorioManzana(cong.id, terr.id, m.numero);
-                    await refreshReferenceData(false);
-                    await refreshAll();
-                    openTerritorioRegistryModal(cong.id, terr.id);
-                  },
-                },
-                el('span', { className: 'manzana-check', text: m.completada ? '✓' : '☐' }),
-                el('strong', { text: `Mz ${m.numero}` }),
-                m.fecha ? el('span', { className: 'manzana-date', text: formatDate(m.fecha) }) : null
-              )
-            )
-          )
+        ? mzGridHost
         : el('p', {
             className: 'field-hint',
             style: { margin: '0 0 8px' },
-            text: 'Mira la imagen de arriba y escribe cuántas manzanas tiene (ej. 5) para llevar el control manzana por manzana.',
+            text: isAdmin
+              ? 'Mira la imagen de arriba y escribe cuántas manzanas tiene (ej. 5) para llevar el control manzana por manzana.'
+              : 'Este territorio usa tarjeta visual; puedes indicar en notas qué manzanas quedaron pendientes.',
           }),
-      el(
-        'details',
-        { className: 'clean-disclosure', open: !manzanas.length, style: { marginTop: '10px' } },
-        el('summary', {}, el('span', { text: manzanas.length ? 'Editar lista de manzanas' : 'Definir manzanas numeradas' }), icon('chevronDown', { size: 15 })),
-        el(
-          'div',
-          { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
-          inMzSpec,
-          el('button', {
-            type: 'button',
-            className: 'btn btn-secondary btn-xs',
-            text: 'Guardar manzanas',
-            onClick: async () => {
-              setTerritorioManzanas(cong.id, terr.id, inMzSpec.value);
-              await refreshReferenceData(false);
-              showToast('Manzanas actualizadas en borrador.', 'success');
-              await refreshAll();
-              openTerritorioRegistryModal(cong.id, terr.id);
-            },
-          })
-        )
-      )
+      isAdmin
+        ? el(
+            'details',
+            { className: 'clean-disclosure', open: !manzanas.length, style: { marginTop: '10px' } },
+            el('summary', {}, el('span', { text: manzanas.length ? 'Editar lista de manzanas' : 'Definir manzanas numeradas' }), icon('chevronDown', { size: 15 })),
+            el(
+              'div',
+              { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
+              inMzSpec,
+              el('button', {
+                type: 'button',
+                className: 'btn btn-secondary btn-xs',
+                text: 'Guardar manzanas',
+                onClick: async () => {
+                  setTerritorioManzanas(cong.id, terr.id, inMzSpec.value);
+                  await refreshReferenceData(false);
+                  showToast('Manzanas actualizadas en borrador.', 'success');
+                  await refreshAll();
+                  openTerritorioRegistryModal(cong.id, terr.id);
+                },
+              })
+            )
+          )
+        : null
     );
 
     // 3. Datos de visita y notas
@@ -688,6 +729,7 @@ export async function renderRegistroTerritoriosView(container, { navigateTo } = 
       el('option', { value: 'completado', text: 'Completado' })
     );
     selEstado.value = terr.estado || 'pendiente';
+    renderDraftMzGrid();
 
     const inFecha = el('input', {
       id: 'reg-fecha',
@@ -740,6 +782,13 @@ export async function renderRegistroTerritoriosView(container, { navigateTo } = 
       ),
       el('div', { className: 'field', style: { marginTop: '8px' } }, el('label', { className: 'field-label', for: 'reg-encargado', text: 'Encargado de territorio (hermanos)' }), encargadoPicker.node),
       el('div', { className: 'field', style: { marginTop: '8px' } }, el('label', { className: 'field-label', for: 'reg-notas', text: 'Notas / pendientes' }), inNotas),
+      requiresApproval
+        ? el('div', {
+            className: 'alert alert-info',
+            style: { margin: '10px 0 0' },
+            text: 'Tus cambios se enviarán al administrador para confirmación antes de quedar aplicados en el registro oficial.',
+          })
+        : null,
       el(
         'div',
         { className: 'row-actions', style: { marginTop: '12px', justifyContent: 'space-between', flexWrap: 'wrap' } },
@@ -747,9 +796,30 @@ export async function renderRegistroTerritoriosView(container, { navigateTo } = 
           ? el('button', {
               type: 'button',
               className: 'btn btn-outline btn-sm',
-              text: 'Iniciar nueva vuelta',
+              text: requiresApproval ? 'Proponer nueva vuelta' : 'Iniciar nueva vuelta',
               title: 'Vuelve a Pendiente y desmarca manzanas conservando la última fecha',
               onClick: async () => {
+                if (requiresApproval) {
+                  await submitProposal({
+                    tipo: 'reporte_territorio',
+                    payload: {
+                      accion: 'reabrir',
+                      congregacion_id: cong.id,
+                      territorio_id: terr.id,
+                      notas: inNotas.value.trim(),
+                    },
+                  });
+                  await syncRemoteDataFromCloud({ forceReload: true }).catch(() => {
+                    state.meta = {
+                      ...(state.meta || {}),
+                      pending_proposals: Number(state.meta?.pending_proposals || 0) + 1,
+                    };
+                  });
+                  closeModal();
+                  showToast('Propuesta de nueva vuelta enviada para confirmación.', 'success');
+                  await refreshAll();
+                  return;
+                }
                 reopenTerritorio(cong.id, terr.id, { resetManzanas: true, conservarFecha: true });
                 await refreshReferenceData(false);
                 showToast(`${terr.nombre} reabierto para nueva vuelta.`, 'info');
@@ -763,6 +833,29 @@ export async function renderRegistroTerritoriosView(container, { navigateTo } = 
                 type: 'button',
                 className: 'btn btn-secondary btn-sm',
                 onClick: async () => {
+                  if (requiresApproval) {
+                    await submitProposal({
+                      tipo: 'reporte_territorio',
+                      payload: {
+                        congregacion_id: cong.id,
+                        territorio_id: terr.id,
+                        estado_territorio: 'completado',
+                        fecha: inFecha.value || todayIsoDate(),
+                        manzanas_completadas: manzanas.map((m) => String(m.numero)),
+                        notas: inNotas.value.trim(),
+                      },
+                    });
+                    await syncRemoteDataFromCloud({ forceReload: true }).catch(() => {
+                      state.meta = {
+                        ...(state.meta || {}),
+                        pending_proposals: Number(state.meta?.pending_proposals || 0) + 1,
+                      };
+                    });
+                    closeModal();
+                    showToast(`Propuesta de ${terr.nombre} completado enviada para confirmación.`, 'success');
+                    await refreshAll();
+                    return;
+                  }
                   const encVal = encargadoPicker.getValue();
                   markTerritorioCompletado(cong.id, terr.id, {
                     fecha: inFecha.value || todayIsoDate(),
@@ -777,13 +870,45 @@ export async function renderRegistroTerritoriosView(container, { navigateTo } = 
                 },
               },
               icon('checkCircle', { size: 14 }),
-              el('span', { text: 'Marcar completado' })
+              el('span', { text: requiresApproval ? 'Proponer completado' : 'Marcar completado' })
             ),
         el('button', {
           type: 'button',
           className: 'btn btn-primary btn-sm',
-          text: 'Guardar cambios',
+          text: requiresApproval ? 'Enviar reporte para confirmación' : 'Guardar cambios',
           onClick: async () => {
+            if (requiresApproval) {
+              const mode = selEstado.value === 'completado' ? 'completado' : selEstado.value === 'pendiente' ? 'reabrir' : 'en_progreso';
+              await submitProposal({
+                tipo: 'reporte_territorio',
+                payload:
+                  mode === 'reabrir'
+                    ? {
+                        accion: 'reabrir',
+                        congregacion_id: cong.id,
+                        territorio_id: terr.id,
+                        notas: inNotas.value.trim(),
+                      }
+                    : {
+                        congregacion_id: cong.id,
+                        territorio_id: terr.id,
+                        estado_territorio: mode,
+                        fecha: inFecha.value || todayIsoDate(),
+                        manzanas_completadas: mode === 'completado' ? manzanas.map((m) => String(m.numero)) : Array.from(draftDoneSet),
+                        notas: inNotas.value.trim(),
+                      },
+              });
+              await syncRemoteDataFromCloud({ forceReload: true }).catch(() => {
+                state.meta = {
+                  ...(state.meta || {}),
+                  pending_proposals: Number(state.meta?.pending_proposals || 0) + 1,
+                };
+              });
+              closeModal();
+              showToast(`Reporte de ${terr.nombre} enviado para confirmación.`, 'success');
+              await refreshAll();
+              return;
+            }
             const encVal = encargadoPicker.getValue();
             updateCongregacionTerritorio(cong.id, terr.id, {
               estado: selEstado.value,
@@ -830,20 +955,22 @@ export async function renderRegistroTerritoriosView(container, { navigateTo } = 
                       .join(' · '),
                   })
                 ),
-                el('button', {
-                  type: 'button',
-                  className: 'btn btn-ghost btn-xs',
-                  text: 'Quitar',
-                  title: 'Quitar entrada del historial',
-                  onClick: async () => {
-                    const nextHist = historyList.filter((_, i) => i !== hIdx);
-                    updateCongregacionTerritorio(cong.id, terr.id, { historial_trabajo: nextHist });
-                    await refreshReferenceData(false);
-                    showToast('Entrada quitada del historial.', 'info');
-                    await refreshAll();
-                    openTerritorioRegistryModal(cong.id, terr.id);
-                  },
-                })
+                isAdmin
+                  ? el('button', {
+                      type: 'button',
+                      className: 'btn btn-ghost btn-xs',
+                      text: 'Quitar',
+                      title: 'Quitar entrada del historial',
+                      onClick: async () => {
+                        const nextHist = historyList.filter((_, i) => i !== hIdx);
+                        updateCongregacionTerritorio(cong.id, terr.id, { historial_trabajo: nextHist });
+                        await refreshReferenceData(false);
+                        showToast('Entrada quitada del historial.', 'info');
+                        await refreshAll();
+                        openTerritorioRegistryModal(cong.id, terr.id);
+                      },
+                    })
+                  : null
               )
             )
           )
@@ -1181,13 +1308,28 @@ export async function renderRegistroTerritoriosView(container, { navigateTo } = 
             className: 'btn btn-outline btn-xs',
             title: 'Iniciar una nueva vuelta (desmarca manzanas y conserva la última fecha)',
             onClick: async () => {
+              if (requiresApproval) {
+                await submitProposal({
+                  tipo: 'reporte_territorio',
+                  payload: { accion: 'reabrir', congregacion_id: cong.id, territorio_id: terr.id },
+                });
+                await syncRemoteDataFromCloud({ forceReload: true }).catch(() => {
+                  state.meta = {
+                    ...(state.meta || {}),
+                    pending_proposals: Number(state.meta?.pending_proposals || 0) + 1,
+                  };
+                });
+                showToast(`Propuesta de nueva vuelta para ${terr.nombre} enviada para confirmación.`, 'success');
+                await refreshAll();
+                return;
+              }
               reopenTerritorio(cong.id, terr.id, { resetManzanas: true, conservarFecha: true });
               await refreshReferenceData(false);
               showToast(`${terr.nombre} reabierto para nueva vuelta.`, 'info');
               await refreshAll();
             },
           },
-          el('span', { text: 'Nueva vuelta' })
+          el('span', { text: requiresApproval ? 'Proponer vuelta' : 'Nueva vuelta' })
         )
       : el(
           'button',
@@ -1196,6 +1338,27 @@ export async function renderRegistroTerritoriosView(container, { navigateTo } = 
             className: 'btn btn-primary btn-xs',
             title: 'Marcar territorio como completado hoy',
             onClick: async () => {
+              if (requiresApproval) {
+                await submitProposal({
+                  tipo: 'reporte_territorio',
+                  payload: {
+                    congregacion_id: cong.id,
+                    territorio_id: terr.id,
+                    estado_territorio: 'completado',
+                    fecha: todayIsoDate(),
+                    manzanas_completadas: (terr.manzanas || []).map((m) => String(m.numero)),
+                  },
+                });
+                await syncRemoteDataFromCloud({ forceReload: true }).catch(() => {
+                  state.meta = {
+                    ...(state.meta || {}),
+                    pending_proposals: Number(state.meta?.pending_proposals || 0) + 1,
+                  };
+                });
+                showToast(`Propuesta de ${terr.nombre} completado enviada para confirmación.`, 'success');
+                await refreshAll();
+                return;
+              }
               markTerritorioCompletado(cong.id, terr.id, { fecha: todayIsoDate() });
               await refreshReferenceData(false);
               showToast(`${terr.nombre} marcado como completado.`, 'success');
@@ -1203,7 +1366,7 @@ export async function renderRegistroTerritoriosView(container, { navigateTo } = 
             },
           },
           icon('check', { size: 13 }),
-          el('span', { text: 'Completar' })
+          el('span', { text: requiresApproval ? 'Proponer completo' : 'Completar' })
         );
 
     return el(
@@ -1317,6 +1480,7 @@ export async function renderRegistroTerritoriosView(container, { navigateTo } = 
   }
 
   function renderAll() {
+    renderPendingBanner();
     renderCongSelectors();
     const { base, items } = getFilteredAndSortedEntries();
     renderSummaryAndFilters(base);
@@ -1360,6 +1524,14 @@ export async function renderRegistroTerritoriosView(container, { navigateTo } = 
     )
   );
 
+  const pendingBannerHost = el('div', { style: { marginBottom: '10px' } });
+  function renderPendingBanner() {
+    clearNode(pendingBannerHost);
+    const b = renderPendingProposalsBanner({ onResolved: refreshAll });
+    if (b) pendingBannerHost.appendChild(b);
+  }
+
+  container.appendChild(pendingBannerHost);
   container.appendChild(congTabsBar);
   container.appendChild(congMobilePicker);
   container.appendChild(summaryHost);

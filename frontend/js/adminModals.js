@@ -18,6 +18,7 @@ import {
   isCloudBackendEnabled,
   revealOwnPassword,
   signInWithAccount,
+  submitProposal,
   updateOwnProfile,
 } from './cloudApi.js';
 import { closeModal, openModal, showToast } from './components.js';
@@ -1306,10 +1307,17 @@ export function openPersonFormModal({
     checked: person ? Boolean(person.consentimiento_registrado) : true,
   });
 
+  const requiresApproval = Boolean(!state.auth?.isAdmin && isCloudBackendEnabled());
   const btnSave = el('button', {
     type: 'button',
     className: 'btn btn-primary',
-    text: isEdit ? 'Guardar cambios en borrador' : 'Agregar persona al borrador',
+    text: requiresApproval
+      ? isEdit
+        ? 'Enviar cambios para confirmación'
+        : 'Enviar ficha para confirmación'
+      : isEdit
+        ? 'Guardar cambios'
+        : 'Agregar persona',
   });
 
   btnSave.addEventListener('click', async () => {
@@ -1343,17 +1351,37 @@ export function openPersonFormModal({
         consentimiento_registrado: chkConsent.checked ? 1 : 0,
       };
 
+      if (requiresApproval) {
+        if (!payload.nombre) throw new Error('Ingresa el nombre de la persona.');
+        btnSave.disabled = true;
+        await submitProposal({
+          tipo: isEdit ? 'persona_editar' : 'persona_crear',
+          payload: isEdit ? { persona_id: person.id, persona: payload } : { persona: payload },
+        });
+        await syncRemoteDataFromCloud({ forceReload: true }).catch(() => {
+          state.meta = {
+            ...(state.meta || {}),
+            pending_proposals: Number(state.meta?.pending_proposals || 0) + 1,
+          };
+        });
+        closeModal();
+        showToast('Propuesta enviada. Se aplicará cuando el administrador la confirme.', 'success');
+        if (onSaved) await onSaved(null);
+        return;
+      }
+
       const saved = isEdit ? updatePersona(person.id, payload) : createPersona(payload);
       await refreshReferenceData(false);
       closeModal();
       showToast(
         isEdit
-          ? `Ficha de ${fullName(saved)} actualizada (pendiente de publicar en GitHub).`
-          : `${fullName(saved)} (${saved.codigo_interno}) agregada al borrador.`,
+          ? `Ficha de ${fullName(saved)} actualizada.`
+          : `${fullName(saved)} (${saved.codigo_interno}) agregada.`,
         'success'
       );
       if (onSaved) await onSaved(saved);
     } catch (err) {
+      btnSave.disabled = false;
       errorBox.textContent = err.message || 'Revisa los datos ingresados.';
       errorBox.classList.remove('hidden');
     }
@@ -1402,6 +1430,13 @@ export function openPersonFormModal({
   const body = el(
     'div',
     { className: 'admin-form-stack' },
+    requiresApproval
+      ? el('div', {
+          className: 'alert alert-info',
+          style: { margin: 0 },
+          text: 'Esta ficha se enviará al administrador para su confirmación antes de quedar guardada oficialmente.',
+        })
+      : null,
     errorBox,
     sectorDatalist,
     el(
@@ -1555,12 +1590,37 @@ export function openQuickVisitModal(person, { onSaved } = {}) {
     placeholder: 'Ej. Volver el sábado con video en LSCh',
   });
 
+  const visitRequiresApproval = Boolean(!state.auth?.isAdmin && isCloudBackendEnabled());
   const btnSave = el('button', {
     type: 'button',
     className: 'btn btn-primary',
-    text: 'Registrar visita',
+    text: visitRequiresApproval ? 'Enviar visita para confirmación' : 'Registrar visita',
     onClick: async () => {
       try {
+        if (visitRequiresApproval) {
+          btnSave.disabled = true;
+          await submitProposal({
+            tipo: 'persona_visita',
+            payload: {
+              persona_id: person.id,
+              fecha_visita: inFecha.value || todayIsoDate(),
+              tipo_visita: tipoChips.getValue(),
+              estado: estadoChips.getValue(),
+              nota: inNotas.value.trim(),
+              proxima_accion: inProx.value.trim(),
+            },
+          });
+          await syncRemoteDataFromCloud({ forceReload: true }).catch(() => {
+            state.meta = {
+              ...(state.meta || {}),
+              pending_proposals: Number(state.meta?.pending_proposals || 0) + 1,
+            };
+          });
+          closeModal();
+          showToast('Visita enviada para confirmación del administrador.', 'success');
+          if (onSaved) await onSaved(null);
+          return;
+        }
         const updated = addPersonaVisit(person.id, {
           fecha: inFecha.value || todayIsoDate(),
           tipo: tipoChips.getValue(),
@@ -1573,6 +1633,7 @@ export function openQuickVisitModal(person, { onSaved } = {}) {
         showToast(`Visita registrada para ${fullName(updated)}.`, 'success');
         if (onSaved) await onSaved(updated);
       } catch (err) {
+        btnSave.disabled = false;
         showToast(err.message || 'No se pudo registrar la visita.', 'error');
       }
     },
@@ -1581,6 +1642,13 @@ export function openQuickVisitModal(person, { onSaved } = {}) {
   const body = el(
     'div',
     { style: { display: 'grid', gap: '12px' } },
+    visitRequiresApproval
+      ? el('div', {
+          className: 'alert alert-info',
+          style: { margin: 0 },
+          text: 'Esta visita se enviará al administrador para confirmación antes de quedar guardada.',
+        })
+      : null,
     el(
       'div',
       { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },

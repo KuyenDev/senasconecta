@@ -32,6 +32,11 @@ import {
   undoDraftChange,
 } from './dataStore.js';
 import { state } from './state.js';
+import {
+  canCurrentUserManageTerritorios,
+  getCurrentAccountUser,
+  getUserPrivilegeLabels,
+} from './userDirectory.js';
 import { clearNode, el, formatDate } from './utils.js';
 
 let adminModalsModulePromise = null;
@@ -239,16 +244,22 @@ export function updateAuthAndDraftUi() {
   btnSidebarLogin?.classList?.toggle('hidden', hasAccount);
   btnSidebarLogout?.classList?.toggle('hidden', !hasAccount);
   btnSidebarLock?.classList?.toggle('hidden', !isCloud || hasAccount);
-  sidebarAdminDivider?.classList?.toggle('hidden', !isAdmin);
-  sidebarAdminGroupLabel?.classList?.toggle('hidden', !isAdmin);
-  navRegistroTerritorios?.classList?.toggle('hidden', !isAdmin);
+  const canSeeTerrControl = isAdmin || (isCloud && canCurrentUserManageTerritorios());
+  sidebarAdminDivider?.classList?.toggle('hidden', !canSeeTerrControl);
+  sidebarAdminGroupLabel?.classList?.toggle('hidden', !canSeeTerrControl);
+  navRegistroTerritorios?.classList?.toggle('hidden', !canSeeTerrControl);
 
   if (hasAccount && user) {
     const displayName = user.fullName || `${user.nombre || ''} ${user.apellido || ''}`.trim() || 'Mi cuenta';
     if (topbarAdminHandle) topbarAdminHandle.textContent = displayName;
     if (sidebarAdminHandle) sidebarAdminHandle.textContent = displayName;
     if (sidebarAdminRole) {
-      sidebarAdminRole.textContent = isAdmin ? 'Administrador · Cloudflare D1' : 'Cuenta personal';
+      if (isAdmin) {
+        sidebarAdminRole.textContent = 'Administrador · Cloudflare D1';
+      } else {
+        const privs = getUserPrivilegeLabels(getCurrentAccountUser(), { short: true });
+        sidebarAdminRole.textContent = privs.length ? privs.join(' · ') : 'Cuenta personal';
+      }
     }
     applyAvatarDisplay(topbarAdminAvatar, topbarAvatarInitials, user);
     applyAvatarDisplay(sidebarAdminAvatar, sidebarAvatarInitials, user);
@@ -440,7 +451,7 @@ function renderDataLoadError(routeName, err) {
 
 async function navigateTo(routeName, pushHash = true) {
   let key = ROUTES[routeName] ? routeName : 'dashboard';
-  if (ROUTES[key]?.adminOnly && !state.auth?.isAdmin) {
+  if (ROUTES[key]?.adminOnly && !state.auth?.isAdmin && !(key === 'registro-territorios' && canCurrentUserManageTerritorios())) {
     key = 'dashboard';
   }
   if (!dataLoaded) {

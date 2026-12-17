@@ -3,9 +3,11 @@
  */
 
 import { apiFetch, refreshReferenceData } from './api.js';
+import { isCloudBackendEnabled } from './cloudApi.js';
 import { deletePersonaVisit, duplicatePersona } from './dataStore.js';
 import { getInitials, icon } from './icons.js';
 import { state } from './state.js';
+import { canCurrentUserManagePersonas } from './userDirectory.js';
 import {
   buildGoogleMapsUrl,
   buildWazeUrl,
@@ -697,6 +699,41 @@ export async function openPersonDetailModal(personId, onMutated = null) {
           },
           icon('edit', { size: 14 }),
           el('span', { text: 'Editar' })
+        )
+      );
+    } else if (isCloudBackendEnabled() && canCurrentUserManagePersonas()) {
+      const adminModals = await import('./adminModals.js');
+      footer.push(
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-secondary btn-sm',
+            onClick: () =>
+              adminModals.openQuickVisitModal(persona, {
+                onSaved: async () => {
+                  if (onMutated) await onMutated();
+                },
+              }),
+          },
+          icon('calendar', { size: 14 }),
+          el('span', { text: 'Proponer visita' })
+        ),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-primary btn-sm',
+            onClick: () =>
+              adminModals.openPersonFormModal({
+                person: persona,
+                onSaved: async () => {
+                  if (onMutated) await onMutated();
+                },
+              }),
+          },
+          icon('edit', { size: 14 }),
+          el('span', { text: 'Proponer edición' })
         )
       );
     } else {

@@ -39,28 +39,116 @@ export function isBrotherOnlyMeetingPart(partText) {
   return BROTHER_ONLY_MEETING_RE.test(clean);
 }
 
+export const PRIVILEGE_DEFS = [
+  {
+    key: 'territorios',
+    label: 'Encargado de territorios',
+    shortLabel: 'Territorios',
+    description: 'Reportar territorios completados, manzanas faltantes y abrir Control de territorios.',
+    brotherOnly: true,
+  },
+  {
+    key: 'reuniones',
+    label: 'Organizar reuniones',
+    shortLabel: 'Reuniones',
+    description: 'Programar reuniones, asignaciones y subir planillas Excel.',
+    brotherOnly: true,
+  },
+  {
+    key: 'predicacion',
+    label: 'Organizar predicación',
+    shortLabel: 'Predicación',
+    description: 'Crear, editar, cambiar modalidad o cancelar salidas de predicación.',
+    brotherOnly: true,
+  },
+  {
+    key: 'anuncios',
+    label: 'Publicar en el mural',
+    shortLabel: 'Mural',
+    description: 'Publicar, editar o quitar avisos en el mural de Inicio.',
+    brotherOnly: true,
+  },
+  {
+    key: 'personas',
+    label: 'Actualizar fichas sordas',
+    shortLabel: 'Fichas',
+    description: 'Proponer nuevas fichas, editar datos de personas sordas o registrar visitas.',
+    brotherOnly: false,
+  },
+];
+
+export function normalizeUserPermissions(raw, genero = 'M', role = 'member') {
+  const isF = normalizeUserGender(genero) === 'F';
+  const isAdm = role === 'admin';
+  const obj = raw && typeof raw === 'object' ? raw : {};
+  const out = {};
+  for (const def of PRIVILEGE_DEFS) {
+    if (isAdm) {
+      out[def.key] = true;
+    } else if (isF && def.brotherOnly) {
+      out[def.key] = false;
+    } else {
+      out[def.key] = Boolean(obj[def.key]);
+    }
+  }
+  return out;
+}
+
+export function getUserPrivilegeLabels(user, { short = false } = {}) {
+  if (!user) return [];
+  if (user.role === 'admin') return ['Administrador principal'];
+  const perms = normalizeUserPermissions(user.permisos, user.genero, user.role);
+  return PRIVILEGE_DEFS.filter((d) => perms[d.key]).map((d) => (short ? d.shortLabel : d.label));
+}
+
 export function getCurrentAccountUser() {
   if (!state.auth?.user || state.auth?.isGuest) return null;
   const list = Array.isArray(state.usuarios) ? state.usuarios : [];
   const fromDir = list.find((u) => Number(u.id) === Number(state.auth.user.id));
-  const merged = fromDir ? { ...fromDir, ...state.auth.user, permisos: state.auth.user.permisos || fromDir.permisos } : state.auth.user;
+  const merged = fromDir
+    ? {
+        ...fromDir,
+        ...state.auth.user,
+        permisos: fromDir.permisos || state.auth.user.permisos,
+      }
+    : state.auth.user;
+  const genero = normalizeUserGender(merged.genero);
   return {
     ...merged,
-    genero: normalizeUserGender(merged.genero),
-    permisos: {
-      reuniones:
-        merged.role === 'admin' ||
-        (normalizeUserGender(merged.genero) !== 'F' && Boolean(merged.permisos?.reuniones)),
-    },
+    genero,
+    permisos: normalizeUserPermissions(merged.permisos, genero, merged.role),
   };
 }
 
-export function canCurrentUserManageReuniones() {
+export function currentUserHasPrivilege(key) {
   if (state.previewMode) return false;
   if (state.auth?.isAdmin) return true;
   const me = getCurrentAccountUser();
   if (!me) return false;
-  return me.genero === 'M' && Boolean(me.permisos?.reuniones);
+  const def = PRIVILEGE_DEFS.find((d) => d.key === key);
+  if (!def) return false;
+  if (def.brotherOnly && me.genero !== 'M') return false;
+  return Boolean(me.permisos?.[key]);
+}
+
+export function canCurrentUserManageTerritorios() {
+  return currentUserHasPrivilege('territorios');
+}
+
+export function canCurrentUserManageReuniones() {
+  return currentUserHasPrivilege('reuniones');
+}
+
+export function canCurrentUserManagePredicacion() {
+  return currentUserHasPrivilege('predicacion');
+}
+
+export function canCurrentUserManageAnuncios() {
+  return currentUserHasPrivilege('anuncios');
+}
+
+export function canCurrentUserManagePersonas() {
+  return currentUserHasPrivilege('personas');
 }
 
 export function isCurrentUserAssigned({ usuarioId = null, name = '' } = {}) {

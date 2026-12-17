@@ -5,6 +5,7 @@
  */
 
 import { apiFetch, refreshReferenceData } from '../api.js';
+import { isCloudBackendEnabled } from '../cloudApi.js';
 import {
   buildCommChips,
   createStatusChip,
@@ -17,6 +18,7 @@ import {
 import { bulkDeletePersonas } from '../dataStore.js';
 import { getInitials, icon } from '../icons.js';
 import { state } from '../state.js';
+import { canCurrentUserManagePersonas } from '../userDirectory.js';
 import {
   appendBatch,
   buildGoogleMapsUrl,
@@ -43,6 +45,7 @@ function loadAdminModals() {
 
 export async function renderPersonasView(container) {
   const isAdmin = Boolean(state.auth?.isAdmin && !state.previewMode);
+  const canManagePersonas = Boolean(isAdmin || (isCloudBackendEnabled() && canCurrentUserManagePersonas()));
 
   const filters = {
     q: state.personasFilterPreset?.q || '',
@@ -292,7 +295,7 @@ export async function renderPersonasView(container) {
     el('div', { className: 'segment-control', role: 'group', ariaLabel: 'Modo de vista' }, btnModeCards, btnModeTable),
     btnPrint,
     btnExport,
-    isAdmin
+    canManagePersonas
       ? el(
           'button',
           {
@@ -309,7 +312,7 @@ export async function renderPersonasView(container) {
             },
           },
           icon('plus', { size: 15 }),
-          el('span', { text: 'Nueva' })
+          el('span', { text: isAdmin ? 'Nueva' : 'Proponer' })
         )
       : null
   );

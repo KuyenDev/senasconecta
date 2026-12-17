@@ -33,7 +33,13 @@ import { icon } from '../icons.js';
 import { loadLeafletAssets } from '../leafletLoader.js';
 import { renderPendingProposalsBanner } from '../proposalsPanel.js';
 import { state } from '../state.js';
-import { createUserPicker, isCurrentUserCaptainOfSalida, renderUserChip } from '../userDirectory.js';
+import {
+  canCurrentUserManagePredicacion,
+  canCurrentUserManageTerritorios,
+  createUserPicker,
+  isCurrentUserCaptainOfSalida,
+  renderUserChip,
+} from '../userDirectory.js';
 import { renderReunionesSection } from './reunionesPanel.js';
 import {
   appendBatch,
@@ -233,6 +239,11 @@ function createChoiceChips(options, initialValue, onChange) {
 
 export async function renderPredicacionView(container, { navigateTo } = {}) {
   const isAdmin = Boolean(state.auth?.isAdmin && !state.previewMode);
+  const canManagePredicacion = Boolean(isAdmin || (isCloudBackendEnabled() && canCurrentUserManagePredicacion()));
+  const predicacionRequiresApproval = Boolean(!isAdmin && canManagePredicacion);
+  const canManageTerritorios = Boolean(isAdmin || (isCloudBackendEnabled() && canCurrentUserManageTerritorios()));
+  const canReportOutingTerritory = (salida) =>
+    Boolean(!isAdmin && isCloudBackendEnabled() && salida?.territorio && (isCurrentUserCaptainOfSalida(salida) || canManageTerritorios));
   const preset = state.predicacionPreset || null;
   state.predicacionPreset = null;
 
@@ -556,25 +567,38 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
     );
 
     const footer = [];
-    if (isAdmin) {
+    if (canManagePredicacion) {
       footer.push(
         el('button', {
           type: 'button',
           className: 'btn btn-danger btn-sm',
           style: { marginRight: 'auto' },
-          text: 'Eliminar',
+          text: predicacionRequiresApproval ? 'Proponer eliminar' : 'Eliminar',
           onClick: async () => {
             const { openConfirmModal } = await loadAdminModals();
             openConfirmModal({
-              title: 'Eliminar salida',
-              message: `¿Deseas eliminar la salida del ${formatOutingDayShort(salida.fecha)} (${salida.punto_encuentro})?`,
-              confirmLabel: 'Eliminar',
+              title: predicacionRequiresApproval ? 'Proponer eliminar salida' : 'Eliminar salida',
+              message: predicacionRequiresApproval
+                ? `¿Enviar solicitud al administrador para eliminar la salida del ${formatOutingDayShort(salida.fecha)} (${salida.punto_encuentro})?`
+                : `¿Deseas eliminar la salida del ${formatOutingDayShort(salida.fecha)} (${salida.punto_encuentro})?`,
+              confirmLabel: predicacionRequiresApproval ? 'Enviar solicitud' : 'Eliminar',
               danger: true,
               onConfirm: async () => {
-                deleteSalida(salida.id);
-                await refreshReferenceData(false);
-                if (activeTerritorySalidaId === salida.id) activeTerritorySalidaId = null;
-                showToast('Salida eliminada del borrador.', 'info');
+                if (predicacionRequiresApproval) {
+                  await submitProposal({ tipo: 'salida_eliminar', payload: { salida_id: salida.id } });
+                  await syncRemoteDataFromCloud({ forceReload: true }).catch(() => {
+                    state.meta = {
+                      ...(state.meta || {}),
+                      pending_proposals: Number(state.meta?.pending_proposals || 0) + 1,
+                    };
+                  });
+                  showToast('Solicitud de eliminación enviada para confirmación.', 'success');
+                } else {
+                  deleteSalida(salida.id);
+                  await refreshReferenceData(false);
+                  if (activeTerritorySalidaId === salida.id) activeTerritorySalidaId = null;
+                  showToast('Salida eliminada del borrador.', 'info');
+                }
                 await refreshAndRender();
               },
             });
@@ -590,93 +614,111 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
             onClick: async () => {
               const { openConfirmModal } = await loadAdminModals();
               openConfirmModal({
-                title: 'Cancelar salida programada',
-                message: `¿Marcar la salida del ${formatOutingDayShort(salida.fecha)} como cancelada?`,
-                confirmLabel: 'Marcar cancelada',
+                title: predicacionRequiresApproval ? 'Proponer cancelar salida' : 'Cancelar salida programada',
+                message: predicacionRequiresApproval
+                  ? `¿Enviar propuesta al administrador para marcar la salida del ${formatOutingDayShort(salida.fecha)} como cancelada?`
+                  : `¿Marcar la salida del ${formatOutingDayShort(salida.fecha)} como cancelada?`,
+                confirmLabel: predicacionRequiresApproval ? 'Enviar propuesta' : 'Marcar cancelada',
                 danger: true,
                 onConfirm: async () => {
-                  updateSalida(salida.id, { estado: 'cancelada' });
-                  await refreshReferenceData(false);
-                  showToast('Salida marcada como cancelada.', 'info');
+                  if (predicacionRequiresApproval) {
+                    await submitProposal({
+                      tipo: 'salida_editar',
+                      payload: { salida_id: salida.id, salida: { ...salida, estado: 'cancelada' } },
+                    });
+                    await syncRemoteDataFromCloud({ forceReload: true }).catch(() => {
+                      state.meta = {
+                        ...(state.meta || {}),
+                        pending_proposals: Number(state.meta?.pending_proposals || 0) + 1,
+                      };
+                    });
+                    showToast('Propuesta de cancelación enviada para confirmación.', 'success');
+                  } else {
+                    updateSalida(salida.id, { estado: 'cancelada' });
+                    await refreshReferenceData(false);
+                    showToast('Salida marcada como cancelada.', 'info');
+                  }
                   await refreshAndRender();
                 },
               });
             },
           }),
-          el(
-            'button',
-            {
-              type: 'button',
-              className: 'btn btn-secondary btn-sm',
-              onClick: async () => {
-                if (terr && terr.estado !== 'completado') {
-                  openModal({
-                    title: 'Finalizar salida de predicación',
-                    size: 'sm',
-                    body: el(
-                      'div',
-                      { style: { display: 'grid', gap: '10px' } },
-                      el('p', {
-                        style: { margin: 0 },
-                        text: `¿También se completó ${terr.nombre} (${salida.congregacion_nombre}) en esta salida?`,
-                      }),
-                      el('p', {
-                        className: 'field-hint',
-                        style: { margin: 0 },
-                        text: 'Si quedaron manzanas pendientes, marca solo la salida y podrás ajustar las manzanas después en Control de territorios.',
-                      })
-                    ),
-                    footer: [
-                      el('button', {
-                        type: 'button',
-                        className: 'btn btn-outline btn-sm',
-                        text: 'Solo la salida',
-                        onClick: async () => {
-                          updateSalida(salida.id, { estado: 'realizada' });
-                          await refreshReferenceData(false);
-                          closeModal();
-                          showToast('Salida marcada como realizada.', 'success');
-                          await refreshAndRender();
-                        },
-                      }),
-                      el(
-                        'button',
-                        {
-                          type: 'button',
-                          className: 'btn btn-primary btn-sm',
-                          onClick: async () => {
-                            updateSalida(salida.id, { estado: 'realizada' });
-                            markTerritorioCompletado(salida.congregacion_id, terr.id, {
-                              fecha: salida.fecha || todayIsoDate(),
-                              encargado: salida.encargado || undefined,
-                              encargado_usuario_id: salida.encargado_usuario_id || null,
-                            });
-                            await refreshReferenceData(false);
-                            closeModal();
-                            showToast(`Salida realizada y ${terr.nombre} marcado como completado.`, 'success');
-                            await refreshAndRender();
-                          },
-                        },
-                        icon('checkCircle', { size: 14 }),
-                        el('span', { text: 'Salida y territorio completado' })
-                      ),
-                    ],
-                  });
-                  return;
-                }
-                updateSalida(salida.id, { estado: 'realizada' });
-                await refreshReferenceData(false);
-                closeModal();
-                showToast('Salida marcada como realizada.', 'success');
-                await refreshAndRender();
-              },
-            },
-            icon('checkCircle', { size: 14 }),
-            el('span', { text: 'Realizada' })
-          )
+          isAdmin
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'btn btn-secondary btn-sm',
+                  onClick: async () => {
+                    if (terr && terr.estado !== 'completado') {
+                      openModal({
+                        title: 'Finalizar salida de predicación',
+                        size: 'sm',
+                        body: el(
+                          'div',
+                          { style: { display: 'grid', gap: '10px' } },
+                          el('p', {
+                            style: { margin: 0 },
+                            text: `¿También se completó ${terr.nombre} (${salida.congregacion_nombre}) en esta salida?`,
+                          }),
+                          el('p', {
+                            className: 'field-hint',
+                            style: { margin: 0 },
+                            text: 'Si quedaron manzanas pendientes, marca solo la salida y podrás ajustar las manzanas después en Control de territorios.',
+                          })
+                        ),
+                        footer: [
+                          el('button', {
+                            type: 'button',
+                            className: 'btn btn-outline btn-sm',
+                            text: 'Solo la salida',
+                            onClick: async () => {
+                              updateSalida(salida.id, { estado: 'realizada' });
+                              await refreshReferenceData(false);
+                              closeModal();
+                              showToast('Salida marcada como realizada.', 'success');
+                              await refreshAndRender();
+                            },
+                          }),
+                          el(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'btn btn-primary btn-sm',
+                              onClick: async () => {
+                                updateSalida(salida.id, { estado: 'realizada' });
+                                markTerritorioCompletado(salida.congregacion_id, terr.id, {
+                                  fecha: salida.fecha || todayIsoDate(),
+                                  encargado: salida.encargado || undefined,
+                                  encargado_usuario_id: salida.encargado_usuario_id || null,
+                                });
+                                await refreshReferenceData(false);
+                                closeModal();
+                                showToast(`Salida realizada y ${terr.nombre} marcado como completado.`, 'success');
+                                await refreshAndRender();
+                              },
+                            },
+                            icon('checkCircle', { size: 14 }),
+                            el('span', { text: 'Salida y territorio completado' })
+                          ),
+                        ],
+                      });
+                      return;
+                    }
+                    updateSalida(salida.id, { estado: 'realizada' });
+                    await refreshReferenceData(false);
+                    closeModal();
+                    showToast('Salida marcada como realizada.', 'success');
+                    await refreshAndRender();
+                  },
+                },
+                icon('checkCircle', { size: 14 }),
+                el('span', { text: 'Realizada' })
+              )
+            : null
         );
       }
-      if (terr && terr.estado !== 'completado') {
+      if (isAdmin && terr && terr.estado !== 'completado') {
         footer.push(
           el(
             'button',
@@ -714,9 +756,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       );
     }
 
-    const isCaptainReporter = Boolean(
-      !isAdmin && isCloudBackendEnabled() && terr && isCurrentUserCaptainOfSalida(salida)
-    );
+    const isCaptainReporter = canReportOutingTerritory(salida);
     if (isCaptainReporter) {
       footer.push(
         el(
@@ -1377,10 +1417,17 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
     const btnSave = el('button', {
       type: 'button',
       className: 'btn btn-primary',
-      text: isEdit ? 'Guardar cambios' : 'Programar salida',
+      text: predicacionRequiresApproval
+        ? isEdit
+          ? 'Enviar cambios para confirmación'
+          : 'Enviar salida para confirmación'
+        : isEdit
+          ? 'Guardar cambios'
+          : 'Programar salida',
       onClick: async () => {
         errorBox.classList.add('hidden');
         try {
+          if (!inFecha.value) throw new Error('Selecciona la fecha de la salida.');
           const tipo = tipoChips.getValue();
           const chosenEncargado = encargadoPicker.getValue();
           const payload = {
@@ -1397,17 +1444,33 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
             encargado_usuario_id: chosenEncargado.usuario_id,
             notas: inNotas.value.trim(),
           };
-          if (isEdit) {
-            updateSalida(existing.id, payload);
-            showToast('Salida actualizada en el borrador.', 'success');
+          if (predicacionRequiresApproval) {
+            btnSave.disabled = true;
+            await submitProposal({
+              tipo: isEdit ? 'salida_editar' : 'salida_crear',
+              payload: isEdit ? { salida_id: existing.id, salida: payload } : { salida: payload },
+            });
+            await syncRemoteDataFromCloud({ forceReload: true }).catch(() => {
+              state.meta = {
+                ...(state.meta || {}),
+                pending_proposals: Number(state.meta?.pending_proposals || 0) + 1,
+              };
+            });
+            showToast('Propuesta enviada. Se publicará cuando el administrador la confirme.', 'success');
           } else {
-            createSalida(payload);
-            showToast('Salida programada en el borrador.', 'success');
+            if (isEdit) {
+              updateSalida(existing.id, payload);
+              showToast('Salida actualizada en el borrador.', 'success');
+            } else {
+              createSalida(payload);
+              showToast('Salida programada en el borrador.', 'success');
+            }
+            await refreshReferenceData(false);
           }
-          await refreshReferenceData(false);
           closeModal();
           await refreshAndRender();
         } catch (err) {
+          btnSave.disabled = false;
           errorBox.textContent = err.message || 'Revisa los datos de la salida.';
           errorBox.classList.remove('hidden');
         }
@@ -1421,6 +1484,13 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       body: el(
         'div',
         { className: 'admin-form-stack' },
+        predicacionRequiresApproval
+          ? el('div', {
+              className: 'alert alert-info',
+              style: { margin: 0 },
+              text: 'Tu propuesta quedará pendiente hasta que el administrador la confirme.',
+            })
+          : null,
         errorBox,
         quickPresetsRow,
         el(
@@ -1565,7 +1635,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
                 el('span', { text: 'Waze' })
               )
             : null,
-          !isAdmin && isCloudBackendEnabled() && isCurrentUserCaptainOfSalida(salida)
+          canReportOutingTerritory(salida)
             ? el(
                 'button',
                 {
@@ -1982,7 +2052,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
                 el('span', { text: 'Completado · Reabrir' })
               )
             : null,
-          !isAdmin && isCloudBackendEnabled() && isCurrentUserCaptainOfSalida(salida)
+          canReportOutingTerritory(salida)
             ? el(
                 'button',
                 {
@@ -2376,7 +2446,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
               el('span', { text: `Ver lista (${personasVisitar.length})` })
             )
           : null,
-        isDatosSordos && !personasVisitar.length && isAdmin
+        isDatosSordos && !personasVisitar.length && canManagePredicacion
           ? el(
               'button',
               {
@@ -2411,7 +2481,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
               isZoomCartas ? el('span', { text: 'Zoom' }) : null
             )
           : null,
-        !isAdmin && isCloudBackendEnabled() && terr && isCurrentUserCaptainOfSalida(salida)
+        canReportOutingTerritory(salida)
           ? el(
               'button',
               {
@@ -2446,14 +2516,14 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
               el('span', { text: 'Completar' })
             )
           : null,
-        isAdmin
+        canManagePredicacion
           ? el(
               'button',
               {
                 type: 'button',
                 className: 'icon-action-btn',
-                title: 'Editar salida',
-                ariaLabel: 'Editar salida',
+                title: predicacionRequiresApproval ? 'Proponer edición de salida' : 'Editar salida',
+                ariaLabel: predicacionRequiresApproval ? 'Proponer edición de salida' : 'Editar salida',
                 onClick: () => openSalidaFormModal(salida),
               },
               icon('edit', { size: 15 })
@@ -2558,7 +2628,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       'div',
       { className: 'predicacion-topbar' },
       el('div', { className: 'segment-control', role: 'tablist', ariaLabel: 'Filtro de salidas' }, btnTabProx, btnTabHist),
-      isAdmin
+      canManagePredicacion
         ? el(
             'button',
             {
@@ -2567,7 +2637,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
               onClick: () => openSalidaFormModal(null),
             },
             icon('plus', { size: 15 }),
-            el('span', { text: 'Nueva salida' })
+            el('span', { text: predicacionRequiresApproval ? 'Proponer salida' : 'Nueva salida' })
           )
         : null
     );
@@ -2582,10 +2652,10 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
             { className: 'card' },
             renderEmptyState(
               'No hay salidas programadas todavía',
-              isAdmin
+              canManagePredicacion
                 ? 'Programa la próxima salida indicando fecha, hora, punto de encuentro y territorio.'
                 : 'Cuando se programe la próxima salida aparecerá aquí con su punto de encuentro y territorio.',
-              isAdmin
+              canManagePredicacion
                 ? el(
                     'button',
                     {
@@ -2594,7 +2664,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
                       onClick: () => openSalidaFormModal(null),
                     },
                     icon('plus', { size: 15 }),
-                    el('span', { text: 'Programar salida' })
+                    el('span', { text: predicacionRequiresApproval ? 'Proponer salida' : 'Programar salida' })
                   )
                 : navigateTo
                   ? el(

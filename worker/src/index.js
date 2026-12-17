@@ -130,13 +130,26 @@ function genderLabelEs(genero) {
   return normalizeGender(genero) === 'F' ? 'Mujer' : 'Hombre';
 }
 
+const ALL_PRIVILEGE_KEYS = ['territorios', 'reuniones', 'predicacion', 'anuncios', 'personas'];
+const BROTHER_ONLY_PRIVILEGES = new Set(['territorios', 'reuniones', 'predicacion', 'anuncios']);
+const PRIVILEGE_LABELS_ES = {
+  territorios: 'Encargado de territorios',
+  reuniones: 'Organizar reuniones',
+  predicacion: 'Organizar predicación',
+  anuncios: 'Publicar anuncios',
+  personas: 'Actualizar fichas sordas',
+};
+
 function normalizePermissions(raw, genero = 'M', role = 'member') {
   const g = normalizeGender(genero);
   if (role === 'admin') {
-    return { reuniones: true };
-  }
-  if (g === 'F') {
-    return { reuniones: false };
+    return {
+      territorios: true,
+      reuniones: true,
+      predicacion: true,
+      anuncios: true,
+      personas: true,
+    };
   }
   let parsed = raw;
   if (typeof raw === 'string') {
@@ -147,9 +160,21 @@ function normalizePermissions(raw, genero = 'M', role = 'member') {
     }
   }
   const obj = parsed && typeof parsed === 'object' ? parsed : {};
-  return {
-    reuniones: Boolean(obj.reuniones),
-  };
+  const out = {};
+  for (const key of ALL_PRIVILEGE_KEYS) {
+    if (g === 'F' && BROTHER_ONLY_PRIVILEGES.has(key)) {
+      out[key] = false;
+    } else {
+      out[key] = Boolean(obj[key]);
+    }
+  }
+  return out;
+}
+
+function formatPermissionsSummary(permisos, role = 'member') {
+  if (role === 'admin') return 'Administrador principal';
+  const active = ALL_PRIVILEGE_KEYS.filter((k) => Boolean(permisos?.[k])).map((k) => PRIVILEGE_LABELS_ES[k]);
+  return active.length ? active.join(', ') : 'Solo consulta';
 }
 
 function serializeUser(row) {
@@ -837,15 +862,8 @@ async function handleCreateUser(request, env, session, origin) {
   const apellido = normalizeNamePart(body.apellido);
   const password = String(body.password ?? '');
   const genero = normalizeGender(body.genero);
-  const requestedRole = body.role === 'admin' ? 'admin' : 'member';
-  if (genero === 'F' && requestedRole === 'admin') {
-    return jsonResponse(
-      { error: 'Los permisos de organización y administración corresponden solo a cuentas de hermanos (hombres).' },
-      400,
-      origin
-    );
-  }
-  const role = genero === 'F' ? 'member' : requestedRole;
+  // Solo el administrador principal controla toda la plataforma; las cuentas creadas son usuarios con privilegios asignables.
+  const role = 'member';
   const permisos = normalizePermissions(body.permisos, genero, role);
 
   if (!nombre || !apellido) {
@@ -898,7 +916,7 @@ async function handleCreateUser(request, env, session, origin) {
     .first();
 
   await bumpDatasetRevision(env);
-  const permDesc = role === 'admin' ? 'Administrador' : permisos.reuniones ? 'Encargado de reuniones' : 'Consulta';
+  const permDesc = formatPermissionsSummary(permisos, role);
   await logAudit(
     env,
     session.user?.fullName || 'Administrador',
@@ -924,26 +942,11 @@ async function handleUpdateUser(userId, request, env, session, origin) {
 
   const body = await readJsonBody(request);
   const nextGenero = body.genero !== undefined ? normalizeGender(body.genero) : normalizeGender(target.genero);
-  let nextRole = body.role !== undefined ? (body.role === 'admin' ? 'admin' : 'member') : target.role === 'admin' ? 'admin' : 'member';
+  // Mantener intacto el rol de la cuenta (solo el administrador principal tiene rol admin).
+  const nextRole = target.role === 'admin' ? 'admin' : 'member';
 
-  if (targetId === Number(session.uid)) {
-    if (nextRole !== 'admin') {
-      return jsonResponse({ error: 'No puedes quitarte el rol de administrador a tu propia cuenta.' }, 400, origin);
-    }
-    if (nextGenero === 'F') {
-      return jsonResponse({ error: 'Tu cuenta activa es administradora; no puede cambiar a Mujer.' }, 400, origin);
-    }
-  }
-
-  if (nextGenero === 'F' && nextRole === 'admin') {
-    if (body.role === 'admin') {
-      return jsonResponse(
-        { error: 'Los permisos de organización y administración corresponden solo a cuentas de hermanos (hombres).' },
-        400,
-        origin
-      );
-    }
-    nextRole = 'member';
+  if (targetId === Number(session.uid) && nextGenero === 'F') {
+    return jsonResponse({ error: 'Tu cuenta principal administradora debe mantenerse como Hombre.' }, 400, origin);
   }
 
   const nextPermisos = normalizePermissions(
@@ -952,8 +955,7 @@ async function handleUpdateUser(userId, request, env, session, origin) {
     nextRole
   );
 
-  const roleChanged = nextRole !== (target.role === 'admin' ? 'admin' : 'member');
-  const nextTv = roleChanged ? Number(target.token_version || 1) + 1 : Number(target.token_version || 1);
+  const nextTv = Number(target.token_version || 1);
   const now = new Date().toISOString();
 
   await env.DB.prepare(
@@ -970,7 +972,7 @@ async function handleUpdateUser(userId, request, env, session, origin) {
   const user = serializeUser(updated);
 
   await bumpDatasetRevision(env);
-  const permDesc = user.role === 'admin' ? 'Administrador' : user.permisos?.reuniones ? 'Encargado de reuniones' : 'Consulta';
+  const permDesc = formatPermissionsSummary(user.permisos, user.role);
   await logAudit(
     env,
     session.user?.fullName || 'Administrador',
@@ -1147,6 +1149,124 @@ function sanitizeReunionPayload(raw, fallbackId = '', nowIso = new Date().toISOS
   };
 }
 
+function sanitizeSalidaPayload(raw, fallbackId, nowIso) {
+  const s = raw && typeof raw === 'object' ? raw : {};
+  const fecha = String(s.fecha ?? '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) {
+    throw new Error('La fecha de la salida debe tener formato AAAA-MM-DD.');
+  }
+  const hm = /^(\d{1,2}):(\d{2})/.exec(String(s.hora ?? '').trim());
+  const hora = hm ? `${hm[1].padStart(2, '0')}:${hm[2]}` : '16:00';
+  const rawTipo = String(s.tipo ?? '').trim().toLowerCase();
+  const tipo = rawTipo === 'datos_sordos' ? 'datos_sordos' : rawTipo === 'zoom_cartas' ? 'zoom_cartas' : 'territorio';
+  const rawEstado = String(s.estado ?? 'programada').trim().toLowerCase();
+  const estado = ['programada', 'realizada', 'cancelada'].includes(rawEstado) ? rawEstado : 'programada';
+  const rand = crypto.randomUUID().slice(0, 6);
+  const id = String(fallbackId || s.id || `sal-${fecha.replace(/-/g, '')}-${hora.replace(':', '')}-${rand}`).trim();
+  const puntoUrl = String(s.punto_mapa_url ?? '').trim();
+  const safeUrl = /^https?:\/\//i.test(puntoUrl) ? puntoUrl.slice(0, 500) : '';
+  const puntoLat = Number.isFinite(Number(s.punto_lat)) && s.punto_lat !== null && s.punto_lat !== '' ? Number(s.punto_lat) : null;
+  const puntoLng = Number.isFinite(Number(s.punto_lng)) && s.punto_lng !== null && s.punto_lng !== '' ? Number(s.punto_lng) : null;
+  const personas_ids =
+    tipo === 'datos_sordos' && Array.isArray(s.personas_ids)
+      ? Array.from(new Set(s.personas_ids.map((v) => Number(v)).filter((v) => Number.isInteger(v) && v > 0)))
+      : [];
+  return {
+    id,
+    fecha,
+    hora,
+    tipo,
+    punto_encuentro: String(s.punto_encuentro ?? '').trim().slice(0, 180) || (tipo === 'zoom_cartas' ? 'Zoom' : 'Por definir'),
+    punto_lat: puntoLat,
+    punto_lng: puntoLng,
+    punto_mapa_url: safeUrl,
+    congregacion_id: tipo === 'territorio' ? String(s.congregacion_id ?? '').trim().slice(0, 100) : '',
+    territorio_id: tipo === 'territorio' ? String(s.territorio_id ?? '').trim().slice(0, 100) : '',
+    personas_ids,
+    encargado: String(s.encargado ?? '').trim().slice(0, 120),
+    encargado_usuario_id: asPositiveIntOrNull(s.encargado_usuario_id),
+    notas: String(s.notas ?? '').trim().slice(0, 800),
+    estado,
+    fecha_creacion: String(s.fecha_creacion || nowIso),
+    fecha_actualizacion: nowIso,
+  };
+}
+
+function sanitizeAnuncioPayload(raw, fallbackId, autorUser, nowIso) {
+  const a = raw && typeof raw === 'object' ? raw : {};
+  const titulo = String(a.titulo ?? '').trim().slice(0, 140);
+  const mensaje = String(a.mensaje ?? '').trim().slice(0, 2000);
+  if (!titulo && !mensaje) {
+    throw new Error('Escribe al menos un título o mensaje para el anuncio.');
+  }
+  const rawPrio = String(a.prioridad ?? 'informativo').trim().toLowerCase();
+  const prioridad = ['informativo', 'importante', 'urgente'].includes(rawPrio) ? rawPrio : 'informativo';
+  const expRaw = String(a.expira_en ?? '').slice(0, 10);
+  const expira_en = /^\d{4}-\d{2}-\d{2}$/.test(expRaw) ? expRaw : '';
+  const urlRaw = String(a.enlace_url ?? '').trim();
+  const enlace_url = /^https?:\/\//i.test(urlRaw) ? urlRaw.slice(0, 500) : '';
+  const rand = crypto.randomUUID().slice(0, 6);
+  const id = String(fallbackId || a.id || `anu-${nowIso.slice(0, 10).replace(/-/g, '')}-${rand}`).trim();
+  return {
+    id,
+    titulo: titulo || 'Anuncio importante',
+    mensaje,
+    prioridad,
+    fijado: Boolean(a.fijado),
+    activo: a.activo === false ? false : true,
+    expira_en,
+    enlace_url,
+    enlace_texto: String(a.enlace_texto ?? '').trim().slice(0, 80),
+    autor: String(a.autor || autorUser?.fullName || '').trim().slice(0, 100),
+    autor_usuario_id: asPositiveIntOrNull(a.autor_usuario_id) || asPositiveIntOrNull(autorUser?.id),
+    fecha_creacion: String(a.fecha_creacion || nowIso),
+    fecha_actualizacion: nowIso,
+  };
+}
+
+function sanitizeTriFlag(v) {
+  if (v === 1 || v === '1' || v === true) return 1;
+  if (v === 0 || v === '0' || v === false) return 0;
+  return null;
+}
+
+function sanitizePersonaFields(raw) {
+  const p = raw && typeof raw === 'object' ? raw : {};
+  const lat = p.latitud !== null && p.latitud !== undefined && p.latitud !== '' && Number.isFinite(Number(p.latitud)) ? Number(p.latitud) : null;
+  const lng = p.longitud !== null && p.longitud !== undefined && p.longitud !== '' && Number.isFinite(Number(p.longitud)) ? Number(p.longitud) : null;
+  const rawMapUrl = String(p.mapa_url ?? p.google_maps_url ?? '').trim();
+  const safeMapUrl = /^https?:\/\//i.test(rawMapUrl) ? rawMapUrl.slice(0, 500) : '';
+  const etiquetas = Array.isArray(p.etiquetas)
+    ? Array.from(new Set(p.etiquetas.map((t) => String(t ?? '').trim().slice(0, 40)).filter(Boolean))).slice(0, 20)
+    : [];
+  return {
+    nombre: String(p.nombre ?? '').trim().slice(0, 120),
+    apellido: String(p.apellido ?? '').trim().slice(0, 120),
+    localidad_id: asPositiveIntOrNull(p.localidad_id),
+    sector: String(p.sector ?? '').trim().slice(0, 140),
+    direccion: String(p.direccion ?? '').trim().slice(0, 260),
+    referencia_acceso: String(p.referencia_acceso ?? '').trim().slice(0, 300),
+    telefono: String(p.telefono ?? '').trim().slice(0, 100),
+    disponibilidad: String(p.disponibilidad ?? '').trim().slice(0, 180),
+    latitud: lat,
+    longitud: lng,
+    mapa_url: safeMapUrl,
+    usa_lsch: sanitizeTriFlag(p.usa_lsch),
+    nivel_lsch: String(p.nivel_lsch ?? 'por_confirmar').trim().slice(0, 60) || 'por_confirmar',
+    medio_comunicacion: String(p.medio_comunicacion ?? 'por_confirmar').trim().slice(0, 60) || 'por_confirmar',
+    prefiere_escrita: sanitizeTriFlag(p.prefiere_escrita),
+    necesita_interpretacion: sanitizeTriFlag(p.necesita_interpretacion),
+    observaciones_comunicacion: String(p.observaciones_comunicacion ?? '').trim().slice(0, 600),
+    estado: String(p.estado ?? 'por_confirmar').trim().slice(0, 60) || 'por_confirmar',
+    fecha_incorporacion: /^\d{4}-\d{2}-\d{2}/.test(String(p.fecha_incorporacion ?? '')) ? String(p.fecha_incorporacion).slice(0, 10) : '',
+    fecha_ultima_visita: /^\d{4}-\d{2}-\d{2}/.test(String(p.fecha_ultima_visita ?? '')) ? String(p.fecha_ultima_visita).slice(0, 10) : '',
+    proxima_accion: String(p.proxima_accion ?? '').trim().slice(0, 300),
+    etiquetas,
+    observaciones: String(p.observaciones ?? '').trim().slice(0, 2500),
+    consentimiento_registrado: p.consentimiento_registrado ? 1 : 0,
+  };
+}
+
 function serializeProposalRow(row) {
   let payload = {};
   try {
@@ -1232,7 +1352,7 @@ async function handleCreateProposal(request, env, session, origin) {
       if (salRow) salidaObj = JSON.parse(salRow.data_json);
     }
 
-    // Verificar autorización: admin, capitán de la salida o encargado asignado del territorio
+    // Verificar autorización: admin, encargado de territorios, capitán de la salida o encargado asignado del territorio
     const userKey = buildLoginKey(user.nombre, user.apellido);
     const isOutingCaptain =
       salidaObj &&
@@ -1241,34 +1361,45 @@ async function handleCreateProposal(request, env, session, origin) {
     const isTerrCaptain =
       Number(terrObj.encargado_usuario_id) === Number(user.id) ||
       (terrObj.encargado && buildLoginKey(terrObj.encargado, '') === userKey);
+    const hasTerrPrivilege = user.genero === 'M' && Boolean(user.permisos?.territorios);
 
-    if (session.role !== 'admin' && !isOutingCaptain && !isTerrCaptain) {
+    if (session.role !== 'admin' && !hasTerrPrivilege && !isOutingCaptain && !isTerrCaptain) {
       return jsonResponse(
-        { error: 'Solo el hermano asignado para capitanear esta salida o territorio puede reportar su avance.' },
+        { error: 'Solo el encargado de territorios o el hermano asignado para capitanear esta salida puede reportar su avance.' },
         403,
         origin
       );
     }
 
-    const estadoTerr = payload.estado_territorio === 'completado' ? 'completado' : 'en_progreso';
+    const accion = payload.accion === 'reabrir' ? 'reabrir' : 'reportar';
+    const estadoTerr =
+      accion === 'reabrir'
+        ? 'pendiente'
+        : payload.estado_territorio === 'completado'
+          ? 'completado'
+          : 'en_progreso';
     const fecha = /^\d{4}-\d{2}-\d{2}$/.test(String(payload.fecha ?? '').slice(0, 10))
       ? String(payload.fecha).slice(0, 10)
       : now.slice(0, 10);
-    const marcarSalida = Boolean(payload.marcar_salida_realizada);
+    const marcarSalida = accion === 'reabrir' ? false : Boolean(payload.marcar_salida_realizada);
     const notas = String(payload.notas ?? '').trim().slice(0, 800);
 
     const existingMzs = Array.isArray(terrObj.manzanas) ? terrObj.manzanas : [];
     const validNums = new Set(existingMzs.map((m) => String(m.numero)));
-    let doneList = Array.isArray(payload.manzanas_completadas)
-      ? Array.from(new Set(payload.manzanas_completadas.map((n) => String(n).trim()).filter((n) => validNums.has(n))))
-      : [];
-    if (estadoTerr === 'completado' && existingMzs.length) {
+    let doneList =
+      accion === 'reabrir'
+        ? []
+        : Array.isArray(payload.manzanas_completadas)
+          ? Array.from(new Set(payload.manzanas_completadas.map((n) => String(n).trim()).filter((n) => validNums.has(n))))
+          : [];
+    if (accion !== 'reabrir' && estadoTerr === 'completado' && existingMzs.length) {
       doneList = existingMzs.map((m) => String(m.numero));
     }
     const doneSet = new Set(doneList);
     const pendingList = existingMzs.map((m) => String(m.numero)).filter((n) => !doneSet.has(n));
 
     cleanPayload = {
+      accion,
       salida_id: salidaObj ? salidaObj.id : '',
       salida_fecha: salidaObj ? salidaObj.fecha : fecha,
       congregacion_id: congObj.id,
@@ -1285,15 +1416,18 @@ async function handleCreateProposal(request, env, session, origin) {
       notas,
     };
 
-    const statusLabel = estadoTerr === 'completado' ? 'Finalizado' : 'Parcial';
+    const statusLabel = accion === 'reabrir' ? 'Reabrir nueva vuelta' : estadoTerr === 'completado' ? 'Finalizado' : 'Parcial';
     titulo = `${cleanPayload.territorio_nombre} · ${congObj.nombre} (${statusLabel})`;
-    const mzSummary = existingMzs.length
-      ? pendingList.length
-        ? `${doneList.length}/${existingMzs.length} manzanas completadas · Faltaron: ${pendingList.join(', ')}`
-        : `Todas las manzanas completadas (${existingMzs.length}/${existingMzs.length})`
-      : estadoTerr === 'completado'
-        ? 'Marcado como finalizado'
-        : 'Marcado con trabajo pendiente';
+    const mzSummary =
+      accion === 'reabrir'
+        ? 'Reiniciar manzanas para nueva vuelta conservando última fecha'
+        : existingMzs.length
+          ? pendingList.length
+            ? `${doneList.length}/${existingMzs.length} manzanas completadas · Faltaron: ${pendingList.join(', ')}`
+            : `Todas las manzanas completadas (${existingMzs.length}/${existingMzs.length})`
+          : estadoTerr === 'completado'
+            ? 'Marcado como finalizado'
+            : 'Marcado con trabajo pendiente';
     resumen = [mzSummary, notas ? `Notas: ${notas}` : ''].filter(Boolean).join(' · ');
   } else if (['reunion_crear', 'reunion_editar', 'reunion_eliminar', 'reuniones_lote'].includes(tipo)) {
     const canManageMeetings =
@@ -1354,6 +1488,128 @@ async function handleCreateProposal(request, env, session, origin) {
       titulo = `Planilla de reuniones (${reuniones.length})`;
       resumen = `${fileName} · Del ${fechas[0]} al ${fechas[fechas.length - 1]}`;
     }
+  } else if (['salida_crear', 'salida_editar', 'salida_eliminar'].includes(tipo)) {
+    const canManagePredicacion =
+      session.role === 'admin' || (user.genero === 'M' && Boolean(user.permisos?.predicacion));
+    if (!canManagePredicacion) {
+      return jsonResponse({ error: 'No tienes privilegio habilitado para organizar predicaciones.' }, 403, origin);
+    }
+    const modeLabel = (t) => (t === 'zoom_cartas' ? 'Cartas / llamadas Zoom' : t === 'datos_sordos' ? 'Datos sordos' : 'Censo en auto');
+    if (tipo === 'salida_crear') {
+      const sal = sanitizeSalidaPayload(payload.salida || payload, '', now);
+      cleanPayload = { salida: sal };
+      titulo = `Nueva predicación · ${sal.fecha} (${sal.hora})`;
+      resumen = [modeLabel(sal.tipo), sal.punto_encuentro, sal.encargado].filter(Boolean).join(' · ');
+    } else if (tipo === 'salida_editar') {
+      const targetId = String(payload.salida_id || payload.salida?.id || '').trim();
+      if (!targetId) return jsonResponse({ error: 'Falta el identificador de la salida.' }, 400, origin);
+      const existingRow = await env.DB.prepare('SELECT id, data_json FROM salidas WHERE id = ?').bind(targetId).first();
+      if (!existingRow) return jsonResponse({ error: 'La salida indicada no existe.' }, 404, origin);
+      const prevSal = JSON.parse(existingRow.data_json);
+      const sal = sanitizeSalidaPayload({ ...prevSal, ...(payload.salida || payload) }, targetId, now);
+      cleanPayload = { salida_id: targetId, salida: sal };
+      titulo = `Editar predicación · ${sal.fecha} (${sal.hora})`;
+      resumen = [modeLabel(sal.tipo), sal.punto_encuentro, sal.estado !== 'programada' ? `Estado: ${sal.estado}` : '', sal.encargado]
+        .filter(Boolean)
+        .join(' · ');
+    } else if (tipo === 'salida_eliminar') {
+      const targetId = String(payload.salida_id || '').trim();
+      if (!targetId) return jsonResponse({ error: 'Falta el identificador de la salida.' }, 400, origin);
+      const existingRow = await env.DB.prepare('SELECT id, data_json FROM salidas WHERE id = ?').bind(targetId).first();
+      if (!existingRow) return jsonResponse({ error: 'La salida indicada no existe.' }, 404, origin);
+      const prevSal = JSON.parse(existingRow.data_json);
+      cleanPayload = { salida_id: targetId, fecha: prevSal.fecha, hora: prevSal.hora, punto_encuentro: prevSal.punto_encuentro || '' };
+      titulo = `Eliminar predicación · ${prevSal.fecha} (${prevSal.hora})`;
+      resumen = prevSal.punto_encuentro || 'Salida programada';
+    }
+  } else if (['anuncio_crear', 'anuncio_editar', 'anuncio_eliminar'].includes(tipo)) {
+    const canManageAnuncios =
+      session.role === 'admin' || (user.genero === 'M' && Boolean(user.permisos?.anuncios));
+    if (!canManageAnuncios) {
+      return jsonResponse({ error: 'No tienes privilegio habilitado para publicar anuncios en el mural.' }, 403, origin);
+    }
+    if (tipo === 'anuncio_crear') {
+      const anu = sanitizeAnuncioPayload(payload.anuncio || payload, '', user, now);
+      cleanPayload = { anuncio: anu };
+      titulo = `Nuevo anuncio · ${anu.titulo}`;
+      resumen = anu.mensaje.slice(0, 220) || 'Aviso para el mural de Inicio';
+    } else if (tipo === 'anuncio_editar') {
+      const targetId = String(payload.anuncio_id || payload.anuncio?.id || '').trim();
+      if (!targetId) return jsonResponse({ error: 'Falta el identificador del anuncio.' }, 400, origin);
+      const existingRow = await env.DB.prepare('SELECT id, data_json FROM anuncios WHERE id = ?').bind(targetId).first();
+      if (!existingRow) return jsonResponse({ error: 'El anuncio indicado no existe.' }, 404, origin);
+      const prevAnu = JSON.parse(existingRow.data_json);
+      const anu = sanitizeAnuncioPayload({ ...prevAnu, ...(payload.anuncio || payload) }, targetId, user, now);
+      cleanPayload = { anuncio_id: targetId, anuncio: anu };
+      titulo = `Editar anuncio · ${anu.titulo}`;
+      resumen = anu.mensaje.slice(0, 220) || 'Actualización en el mural';
+    } else if (tipo === 'anuncio_eliminar') {
+      const targetId = String(payload.anuncio_id || '').trim();
+      if (!targetId) return jsonResponse({ error: 'Falta el identificador del anuncio.' }, 400, origin);
+      const existingRow = await env.DB.prepare('SELECT id, data_json FROM anuncios WHERE id = ?').bind(targetId).first();
+      if (!existingRow) return jsonResponse({ error: 'El anuncio indicado no existe.' }, 404, origin);
+      const prevAnu = JSON.parse(existingRow.data_json);
+      cleanPayload = { anuncio_id: targetId, titulo: prevAnu.titulo || 'Anuncio' };
+      titulo = `Eliminar anuncio · ${prevAnu.titulo || 'Mural'}`;
+      resumen = (prevAnu.mensaje || '').slice(0, 200);
+    }
+  } else if (['persona_crear', 'persona_editar', 'persona_visita'].includes(tipo)) {
+    const canManagePersonas = session.role === 'admin' || Boolean(user.permisos?.personas);
+    if (!canManagePersonas) {
+      return jsonResponse({ error: 'No tienes privilegio habilitado para actualizar fichas de personas sordas.' }, 403, origin);
+    }
+    if (tipo === 'persona_crear') {
+      const fields = sanitizePersonaFields(payload.persona || payload);
+      if (!fields.nombre) {
+        return jsonResponse({ error: 'El nombre de la persona es obligatorio.' }, 400, origin);
+      }
+      cleanPayload = { persona: fields };
+      const full = `${fields.nombre} ${fields.apellido}`.trim();
+      titulo = `Nueva ficha sorda · ${full}`;
+      resumen = [fields.sector, fields.direccion, fields.observaciones?.slice(0, 120)].filter(Boolean).join(' · ') || 'Nueva persona sorda';
+    } else if (tipo === 'persona_editar') {
+      const targetId = Number(payload.persona_id || payload.persona?.id || 0);
+      if (!Number.isInteger(targetId) || targetId <= 0) {
+        return jsonResponse({ error: 'Falta el identificador de la persona.' }, 400, origin);
+      }
+      const existingRow = await env.DB.prepare('SELECT id, data_json FROM personas WHERE id = ?').bind(targetId).first();
+      if (!existingRow) return jsonResponse({ error: 'La persona indicada no existe.' }, 404, origin);
+      const prevPer = JSON.parse(existingRow.data_json);
+      const fields = sanitizePersonaFields({ ...prevPer, ...(payload.persona || payload) });
+      if (!fields.nombre) return jsonResponse({ error: 'El nombre de la persona es obligatorio.' }, 400, origin);
+      cleanPayload = { persona_id: targetId, codigo_interno: prevPer.codigo_interno || '', persona: fields };
+      const full = `${fields.nombre} ${fields.apellido}`.trim();
+      titulo = `Actualizar ficha · ${full}${prevPer.codigo_interno ? ` (${prevPer.codigo_interno})` : ''}`;
+      resumen = [fields.sector, fields.direccion, fields.observaciones?.slice(0, 120)].filter(Boolean).join(' · ') || 'Actualización de ficha';
+    } else if (tipo === 'persona_visita') {
+      const targetId = Number(payload.persona_id || 0);
+      if (!Number.isInteger(targetId) || targetId <= 0) {
+        return jsonResponse({ error: 'Falta el identificador de la persona.' }, 400, origin);
+      }
+      const existingRow = await env.DB.prepare('SELECT id, data_json FROM personas WHERE id = ?').bind(targetId).first();
+      if (!existingRow) return jsonResponse({ error: 'La persona indicada no existe.' }, 404, origin);
+      const prevPer = JSON.parse(existingRow.data_json);
+      const fecha = /^\d{4}-\d{2}-\d{2}/.test(String(payload.fecha_visita || payload.fecha || ''))
+        ? String(payload.fecha_visita || payload.fecha).slice(0, 10)
+        : now.slice(0, 10);
+      const tipoVisita = String(payload.tipo_visita || payload.tipo || 'visita_presencial').trim().slice(0, 40);
+      const estado = String(payload.estado || prevPer.estado || 'por_confirmar').trim().slice(0, 60);
+      const nota = String(payload.nota ?? payload.notas ?? '').trim().slice(0, 800);
+      const proximaAccion = String(payload.proxima_accion ?? '').trim().slice(0, 300);
+      const full = `${prevPer.nombre || ''} ${prevPer.apellido || ''}`.trim();
+      cleanPayload = {
+        persona_id: targetId,
+        persona_nombre: full,
+        codigo_interno: prevPer.codigo_interno || '',
+        fecha_visita: fecha,
+        tipo_visita: tipoVisita,
+        estado,
+        nota,
+        proxima_accion: proximaAccion,
+      };
+      titulo = `Registrar visita · ${full}`;
+      resumen = [fecha, nota || 'Sin notas adicionales'].filter(Boolean).join(' · ');
+    }
   } else {
     return jsonResponse({ error: 'Tipo de propuesta no soportado.' }, 400, origin);
   }
@@ -1405,57 +1661,65 @@ async function handleApproveProposal(proposalId, request, env, session, origin) 
     }
 
     const reportFecha = /^\d{4}-\d{2}-\d{2}$/.test(String(payload.fecha || '')) ? payload.fecha : now.slice(0, 10);
-    const doneSet = new Set((payload.manzanas_completadas || []).map((n) => String(n)));
-    const isCompleted = payload.estado_territorio === 'completado';
     const mzs = Array.isArray(terr.manzanas) ? terr.manzanas : [];
+    const isReopen = payload.accion === 'reabrir';
 
-    for (const m of mzs) {
-      const done = isCompleted || doneSet.has(String(m.numero));
-      m.completada = done;
-      if (done && !m.fecha) {
-        m.fecha = reportFecha;
-      }
-      if (!done) {
+    if (isReopen) {
+      for (const m of mzs) {
+        m.completada = false;
         m.fecha = '';
       }
+      terr.estado = 'pendiente';
+    } else {
+      const doneSet = new Set((payload.manzanas_completadas || []).map((n) => String(n)));
+      const isCompleted = payload.estado_territorio === 'completado';
+      for (const m of mzs) {
+        const done = isCompleted || doneSet.has(String(m.numero));
+        m.completada = done;
+        if (done && !m.fecha) {
+          m.fecha = reportFecha;
+        }
+        if (!done) {
+          m.fecha = '';
+        }
+      }
+      const doneCount = mzs.filter((m) => m.completada).length;
+      terr.estado = isCompleted || (mzs.length > 0 && doneCount === mzs.length) ? 'completado' : 'en_progreso';
+      terr.fecha_ultimo_trabajo = reportFecha;
+      terr.encargado = row.autor_nombre;
+      terr.encargado_usuario_id = Number(row.autor_usuario_id);
+
+      const reportNote = String(payload.notas || '').trim();
+      const pendingList = mzs.filter((m) => !m.completada).map((m) => String(m.numero));
+      const histNoteParts = [];
+      if (pendingList.length) histNoteParts.push(`Faltaron Mz: ${pendingList.join(', ')}`);
+      if (reportNote) histNoteParts.push(reportNote);
+      const histNotes = histNoteParts.join(' · ');
+
+      if (reportNote) {
+        const prevNotes = String(terr.notas || '').trim();
+        const stamp = `Reporte ${reportFecha} (${row.autor_nombre}): ${reportNote}`;
+        terr.notas = prevNotes && !prevNotes.includes(reportNote) ? `${prevNotes}\n${stamp}` : prevNotes || stamp;
+      }
+
+      if (!Array.isArray(terr.historial_trabajo)) terr.historial_trabajo = [];
+      terr.historial_trabajo.unshift({
+        fecha: reportFecha,
+        tipo: terr.estado === 'completado' ? 'completado' : 'parcial',
+        encargado: row.autor_nombre,
+        encargado_usuario_id: Number(row.autor_usuario_id),
+        notas: histNotes,
+        ...(mzs.length ? { manzanas_completadas: doneCount, manzanas_total: mzs.length } : {}),
+      });
+      terr.historial_trabajo = terr.historial_trabajo.slice(0, 30);
     }
-
-    const doneCount = mzs.filter((m) => m.completada).length;
-    terr.estado = isCompleted || (mzs.length > 0 && doneCount === mzs.length) ? 'completado' : 'en_progreso';
-    terr.fecha_ultimo_trabajo = reportFecha;
-    terr.encargado = row.autor_nombre;
-    terr.encargado_usuario_id = Number(row.autor_usuario_id);
-
-    const reportNote = String(payload.notas || '').trim();
-    const pendingList = mzs.filter((m) => !m.completada).map((m) => String(m.numero));
-    const histNoteParts = [];
-    if (pendingList.length) histNoteParts.push(`Faltaron Mz: ${pendingList.join(', ')}`);
-    if (reportNote) histNoteParts.push(reportNote);
-    const histNotes = histNoteParts.join(' · ');
-
-    if (reportNote) {
-      const prevNotes = String(terr.notas || '').trim();
-      const stamp = `Reporte ${reportFecha} (${row.autor_nombre}): ${reportNote}`;
-      terr.notas = prevNotes && !prevNotes.includes(reportNote) ? `${prevNotes}\n${stamp}` : prevNotes || stamp;
-    }
-
-    if (!Array.isArray(terr.historial_trabajo)) terr.historial_trabajo = [];
-    terr.historial_trabajo.unshift({
-      fecha: reportFecha,
-      tipo: terr.estado === 'completado' ? 'completado' : 'parcial',
-      encargado: row.autor_nombre,
-      encargado_usuario_id: Number(row.autor_usuario_id),
-      notas: histNotes,
-      ...(mzs.length ? { manzanas_completadas: doneCount, manzanas_total: mzs.length } : {}),
-    });
-    terr.historial_trabajo = terr.historial_trabajo.slice(0, 30);
     cong.fecha_actualizacion = now;
 
     await env.DB.prepare('UPDATE congregaciones SET data_json = ?, updated_at = ? WHERE id = ?')
       .bind(JSON.stringify(cong), now, cong.id)
       .run();
 
-    if (payload.marcar_salida_realizada && payload.salida_id) {
+    if (!isReopen && payload.marcar_salida_realizada && payload.salida_id) {
       const salRow = await env.DB.prepare('SELECT id, data_json FROM salidas WHERE id = ?')
         .bind(String(payload.salida_id))
         .first();
@@ -1511,6 +1775,143 @@ async function handleApproveProposal(proposalId, request, env, session, origin) 
     if (stmts.length) {
       await runBatchedStatements(env.DB, stmts, 40);
     }
+  } else if (row.tipo === 'salida_crear') {
+    const sal = sanitizeSalidaPayload(payload.salida, '', now);
+    await env.DB.prepare('INSERT OR REPLACE INTO salidas (id, fecha, estado, data_json, updated_at) VALUES (?, ?, ?, ?, ?)')
+      .bind(sal.id, sal.fecha, sal.estado, JSON.stringify(sal), now)
+      .run();
+  } else if (row.tipo === 'salida_editar') {
+    const targetId = String(payload.salida_id || payload.salida?.id || '');
+    const existingRow = await env.DB.prepare('SELECT id, data_json FROM salidas WHERE id = ?').bind(targetId).first();
+    const prev = existingRow ? JSON.parse(existingRow.data_json) : {};
+    const sal = sanitizeSalidaPayload({ ...prev, ...(payload.salida || {}), fecha_creacion: prev.fecha_creacion || now }, targetId, now);
+    await env.DB.prepare('INSERT OR REPLACE INTO salidas (id, fecha, estado, data_json, updated_at) VALUES (?, ?, ?, ?, ?)')
+      .bind(sal.id, sal.fecha, sal.estado, JSON.stringify(sal), now)
+      .run();
+  } else if (row.tipo === 'salida_eliminar') {
+    await env.DB.prepare('DELETE FROM salidas WHERE id = ?').bind(String(payload.salida_id || '')).run();
+  } else if (row.tipo === 'anuncio_crear') {
+    const anu = sanitizeAnuncioPayload(payload.anuncio, '', { id: row.autor_usuario_id, fullName: row.autor_nombre }, now);
+    await env.DB.prepare('INSERT OR REPLACE INTO anuncios (id, fijado, activo, data_json, updated_at) VALUES (?, ?, ?, ?, ?)')
+      .bind(anu.id, anu.fijado ? 1 : 0, anu.activo === false ? 0 : 1, JSON.stringify(anu), now)
+      .run();
+  } else if (row.tipo === 'anuncio_editar') {
+    const targetId = String(payload.anuncio_id || payload.anuncio?.id || '');
+    const existingRow = await env.DB.prepare('SELECT id, data_json FROM anuncios WHERE id = ?').bind(targetId).first();
+    const prev = existingRow ? JSON.parse(existingRow.data_json) : {};
+    const anu = sanitizeAnuncioPayload(
+      { ...prev, ...(payload.anuncio || {}), fecha_creacion: prev.fecha_creacion || now },
+      targetId,
+      { id: row.autor_usuario_id, fullName: row.autor_nombre },
+      now
+    );
+    await env.DB.prepare('INSERT OR REPLACE INTO anuncios (id, fijado, activo, data_json, updated_at) VALUES (?, ?, ?, ?, ?)')
+      .bind(anu.id, anu.fijado ? 1 : 0, anu.activo === false ? 0 : 1, JSON.stringify(anu), now)
+      .run();
+  } else if (row.tipo === 'anuncio_eliminar') {
+    await env.DB.prepare('DELETE FROM anuncios WHERE id = ?').bind(String(payload.anuncio_id || '')).run();
+  } else if (row.tipo === 'persona_crear') {
+    const maxRow = await env.DB.prepare('SELECT COALESCE(MAX(id), 0) AS max_id FROM personas').first();
+    const nextId = Number(maxRow?.max_id || 0) + 1;
+    const codigo = `SC-${String(nextId).padStart(4, '0')}`;
+    const fields = sanitizePersonaFields(payload.persona);
+    const created = {
+      id: nextId,
+      codigo_interno: codigo,
+      ...fields,
+      fuente_origen: `propuesta:${row.autor_nombre}`,
+      fecha_creacion: now,
+      fecha_actualizacion: now,
+    };
+    await env.DB.prepare(
+      'INSERT OR REPLACE INTO personas (id, codigo_interno, nombre, apellido, localidad_id, sector, estado, data_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    )
+      .bind(
+        created.id,
+        created.codigo_interno,
+        created.nombre,
+        created.apellido,
+        created.localidad_id,
+        created.sector,
+        created.estado,
+        JSON.stringify(created),
+        now
+      )
+      .run();
+  } else if (row.tipo === 'persona_editar') {
+    const targetId = Number(payload.persona_id || 0);
+    const existingRow = await env.DB.prepare('SELECT id, data_json FROM personas WHERE id = ?').bind(targetId).first();
+    if (!existingRow) {
+      return jsonResponse({ error: 'La ficha asociada ya no existe.' }, 404, origin);
+    }
+    const prev = JSON.parse(existingRow.data_json);
+    const fields = sanitizePersonaFields({ ...prev, ...(payload.persona || {}) });
+    const updated = {
+      ...prev,
+      ...fields,
+      id: prev.id,
+      codigo_interno: prev.codigo_interno || `SC-${String(prev.id).padStart(4, '0')}`,
+      fecha_creacion: prev.fecha_creacion || now,
+      fecha_actualizacion: now,
+    };
+    await env.DB.prepare(
+      'INSERT OR REPLACE INTO personas (id, codigo_interno, nombre, apellido, localidad_id, sector, estado, data_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    )
+      .bind(
+        updated.id,
+        updated.codigo_interno,
+        updated.nombre,
+        updated.apellido,
+        updated.localidad_id,
+        updated.sector,
+        updated.estado,
+        JSON.stringify(updated),
+        now
+      )
+      .run();
+  } else if (row.tipo === 'persona_visita') {
+    const targetId = Number(payload.persona_id || 0);
+    const existingRow = await env.DB.prepare('SELECT id, data_json FROM personas WHERE id = ?').bind(targetId).first();
+    if (!existingRow) {
+      return jsonResponse({ error: 'La ficha asociada ya no existe.' }, 404, origin);
+    }
+    const prev = JSON.parse(existingRow.data_json);
+    const fecha = /^\d{4}-\d{2}-\d{2}/.test(String(payload.fecha_visita || '')) ? String(payload.fecha_visita).slice(0, 10) : now.slice(0, 10);
+    const nextEstado = String(payload.estado || prev.estado || 'por_confirmar').trim();
+    const nota = String(payload.nota || '').trim();
+    const proximaAccion = String(payload.proxima_accion || '').trim();
+    const prevVisits = Array.isArray(prev.visitas) ? [...prev.visitas] : [];
+    prevVisits.unshift({
+      id: `vis-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      fecha,
+      tipo: String(payload.tipo_visita || 'visita_presencial'),
+      notas: nota ? `${nota} (${row.autor_nombre})` : `Registrada por ${row.autor_nombre}`,
+      proxima_accion: proximaAccion,
+      creado_en: now,
+    });
+    const updated = {
+      ...prev,
+      estado: nextEstado,
+      fecha_ultima_visita: fecha,
+      proxima_accion: proximaAccion || prev.proxima_accion || '',
+      visitas: prevVisits.slice(0, 60),
+      fecha_actualizacion: now,
+    };
+    await env.DB.prepare(
+      'INSERT OR REPLACE INTO personas (id, codigo_interno, nombre, apellido, localidad_id, sector, estado, data_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    )
+      .bind(
+        updated.id,
+        updated.codigo_interno || '',
+        updated.nombre || '',
+        updated.apellido || '',
+        updated.localidad_id === undefined ? null : updated.localidad_id,
+        updated.sector || '',
+        updated.estado,
+        JSON.stringify(updated),
+        now
+      )
+      .run();
   }
 
   await env.DB.prepare(
