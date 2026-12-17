@@ -64,10 +64,10 @@ class FrontendStaticE2ETests(unittest.TestCase):
             url = f'http://127.0.0.1:{port}'
             for rel in (
                 'index.html',
-                'manifest.webmanifest',
                 'sw.js',
                 'css/styles.css',
                 'js/app.js',
+                'js/appDownloads.js',
                 'js/cloudApi.js',
                 'js/userDirectory.js',
                 'js/githubSync.js',
@@ -133,14 +133,16 @@ class FrontendStaticE2ETests(unittest.TestCase):
         server, port = serve_directory(FRONTEND_DIR)
         try:
             url = f'http://127.0.0.1:{port}'
-            with urllib.request.urlopen(f'{url}/manifest.webmanifest', timeout=5) as resp:
-                self.assertEqual(resp.status, 200)
-                manifest_raw = resp.read().decode('utf-8')
-                self.assertIn('"standalone"', manifest_raw)
             with urllib.request.urlopen(f'{url}/sw.js', timeout=5) as resp:
                 self.assertEqual(resp.status, 200)
                 sw_raw = resp.read().decode('utf-8')
-                self.assertIn('senasconecta-shell-', sw_raw)
+                self.assertIn('unregister()', sw_raw)
+            with urllib.request.urlopen(f'{url}/js/appDownloads.js', timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                dl_raw = resp.read().decode('utf-8')
+                self.assertIn('SenasOsorno.apk', dl_raw)
+                self.assertIn('SenasOsorno-Setup.exe', dl_raw)
+                self.assertIn('SenasOsorno.flatpak', dl_raw)
             with urllib.request.urlopen(f'{url}/assets/icon-192.png', timeout=5) as resp:
                 self.assertEqual(resp.status, 200)
                 self.assertTrue(resp.read().startswith(b'\x89PNG\r\n\x1a\n'))

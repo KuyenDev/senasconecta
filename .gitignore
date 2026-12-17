@@ -33,3 +33,13 @@ android-twa/build/
 android-twa/app/build/
 android-twa/*.apk
 
+# Apps de escritorio (artefactos locales de compilación)
+desktop-linux/.flatpak-builder/
+desktop-linux/build-dir/
+desktop-linux/repo/
+desktop-linux/senas-osorno
+desktop-linux/*.flatpak
+desktop-windows/src-tauri/target/
+desktop-windows/src-tauri/gen/
+desktop-windows/*.exe
+

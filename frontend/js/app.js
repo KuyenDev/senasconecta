@@ -1,6 +1,6 @@
 /**
  * Controlador principal de Señas Osorno:
- * - Acceso como Invitado mediante clave del grupo (modo consulta, offline PWA).
+ * - Acceso como Invitado mediante clave del grupo (modo consulta).
  * - Acceso con cuenta personal (Nombre, Apellido y contraseña) con perfil, foto,
  *   gestión de contraseña y guardado automático instantáneo en Cloudflare D1.
  */
@@ -13,6 +13,12 @@ import {
   syncDraftToCloudNow,
 } from './api.js';
 import {
+  getDownloadForCurrentPlatform,
+  isRunningInsideInstalledApp,
+  openAppDownloadsModal,
+  triggerAppDownload,
+} from './appDownloads.js';
+import {
   clearCloudSession,
   isCloudBackendEnabled,
   loadCloudSession,
@@ -21,7 +27,7 @@ import {
   updateStoredCloudSession,
   verifyCloudSession,
 } from './cloudApi.js';
-import { closeModal, openModal, renderLoading, showToast } from './components.js';
+import { closeModal, renderLoading, showToast } from './components.js';
 import {
   clearLoadedDataset,
   discardDraftChanges,
@@ -172,7 +178,6 @@ const btnAccountLogout = document.getElementById('btn-account-logout');
 
 const btnInstallApp = document.getElementById('btn-install-app');
 const btnInstallTopbar = document.getElementById('btn-install-topbar');
-const btnUpdateApp = document.getElementById('btn-update-app');
 
 const draftPublishBanner = document.getElementById('draft-publish-banner');
 const draftBannerText = document.getElementById('draft-banner-text');
@@ -651,54 +656,10 @@ function performLogout() {
   }
 }
 
-function isStandaloneApp() {
-  const nav = typeof navigator !== 'undefined' ? navigator : null;
-  const displayStandalone =
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(display-mode: standalone)').matches;
-  return Boolean(displayStandalone || nav?.standalone === true);
-}
-
-function isIosSafariBrowser() {
-  const nav = typeof navigator !== 'undefined' ? navigator : null;
-  const ua = String(nav?.userAgent || '');
-  return /iPad|iPhone|iPod/i.test(ua) && typeof window !== 'undefined' && !window.MSStream && !isStandaloneApp();
-}
-
 function setInstallButtonsVisible(visible) {
-  const show = Boolean(visible) && !isStandaloneApp();
+  const show = Boolean(visible) && !isRunningInsideInstalledApp();
   btnInstallApp?.classList?.toggle('hidden', !show);
   btnInstallTopbar?.classList?.toggle('hidden', !show);
-}
-
-function showIosInstallGuideModal() {
-  const body = el(
-    'div',
-    { style: { display: 'grid', gap: '12px' } },
-    el('p', {
-      className: 'text-muted',
-      text: 'En iPhone o iPad puedes instalar Señas Osorno como aplicación directa desde Safari para abrirla en pantalla completa y usarla sin conexión:',
-    }),
-    el(
-      'ol',
-      { style: { margin: 0, paddingLeft: '20px', display: 'grid', gap: '8px' } },
-      el('li', { text: 'Toca el botón Compartir de Safari (cuadrado con flecha hacia arriba).' }),
-      el('li', { text: 'Desliza hacia abajo y elige "Agregar a pantalla de inicio".' }),
-      el('li', { text: 'Presiona "Agregar" para crear el acceso directo.' })
-    )
-  );
-  const footer = el(
-    'div',
-    { style: { display: 'flex', justifyContent: 'flex-end' } },
-    el('button', { type: 'button', className: 'btn btn-primary', text: 'Entendido', onClick: closeModal })
-  );
-  openModal({
-    title: 'Instalar en iPhone / iPad',
-    size: 'sm',
-    body,
-    footer,
-  });
 }
 
 function setupConnectivityListeners() {
@@ -712,7 +673,7 @@ function setupConnectivityListeners() {
     document.body?.classList?.toggle('is-offline', !online);
     if (notify) {
       if (!online) {
-        showToast('Sin conexión. Consultando datos guardados en el dispositivo.', 'info');
+        showToast('Sin conexión.', 'info');
       } else if (wasOffline) {
         showToast('Conexión restablecida.', 'success');
       }
@@ -737,102 +698,72 @@ function setupConnectivityListeners() {
   window.addEventListener('offline', () => syncConnectivityUi(true));
 }
 
-function setupPwaFeatures() {
-  let deferredInstallPrompt = null;
-  let waitingWorker = null;
-  let shouldReloadOnControllerChange = false;
-
-  if (isIosSafariBrowser()) {
-    setInstallButtonsVisible(true);
-  }
-
-  window.addEventListener('beforeinstallprompt', (ev) => {
-    ev.preventDefault?.();
-    deferredInstallPrompt = ev;
-    setInstallButtonsVisible(true);
-  });
-
-  window.addEventListener('appinstalled', () => {
-    deferredInstallPrompt = null;
-    setInstallButtonsVisible(false);
-    showToast('Señas Osorno instalada en tu dispositivo.', 'success');
-  });
-
-  async function handleInstallClick() {
-    if (deferredInstallPrompt) {
-      try {
-        await deferredInstallPrompt.prompt();
-        const choice = await deferredInstallPrompt.userChoice;
-        deferredInstallPrompt = null;
-        if (choice?.outcome === 'accepted') {
-          setInstallButtonsVisible(false);
-        }
-      } catch {
-        setInstallButtonsVisible(false);
-      }
-      return;
-    }
-    if (isIosSafariBrowser()) {
-      showIosInstallGuideModal();
-    }
-  }
-
-  btnInstallApp?.addEventListener('click', handleInstallClick);
-  btnInstallTopbar?.addEventListener('click', handleInstallClick);
-
-  btnUpdateApp?.addEventListener('click', () => {
-    if (!waitingWorker) return;
-    shouldReloadOnControllerChange = true;
-    btnUpdateApp.disabled = true;
-    btnUpdateApp.textContent = 'Actualizando…';
-    waitingWorker.postMessage({ type: 'SKIP_WAITING' });
-  });
-
+function cleanupLegacyPwaServiceWorker() {
   const nav = typeof navigator !== 'undefined' ? navigator : null;
-  if (!nav || !('serviceWorker' in nav) || window.location?.protocol === 'file:') {
+  if (nav && 'serviceWorker' in nav && window.location?.protocol !== 'file:') {
+    nav.serviceWorker
+      .getRegistrations()
+      .then((registrations) => Promise.all(registrations.map((reg) => reg.unregister())))
+      .catch(() => {});
+  }
+  if (typeof caches !== 'undefined' && typeof caches.keys === 'function') {
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((k) => k.startsWith('senasconecta-') || k.startsWith('senasosorno-'))
+            .map((k) => caches.delete(k))
+        )
+      )
+      .catch(() => {});
+  }
+}
+
+function setupAppDownloadFeatures() {
+  cleanupLegacyPwaServiceWorker();
+
+  if (isRunningInsideInstalledApp()) {
+    setInstallButtonsVisible(false);
     return;
   }
 
-  const hadController = Boolean(nav.serviceWorker.controller);
-  let reloadedForSwUpdate = false;
-
-  nav.serviceWorker.addEventListener('controllerchange', () => {
-    if ((hadController || shouldReloadOnControllerChange) && !reloadedForSwUpdate) {
-      reloadedForSwUpdate = true;
-      shouldReloadOnControllerChange = false;
-      window.location.reload();
+  const downloadSpec = getDownloadForCurrentPlatform();
+  if (downloadSpec) {
+    if (btnInstallApp) {
+      btnInstallApp.textContent = downloadSpec.buttonLabel;
+      btnInstallApp.title = downloadSpec.hint;
     }
-  });
-
-  function exposeUpdateButton(worker) {
-    if (!worker) return;
-    waitingWorker = worker;
-    btnUpdateApp?.classList?.remove('hidden');
+    if (btnInstallTopbar) {
+      btnInstallTopbar.textContent = downloadSpec.topbarLabel;
+      btnInstallTopbar.title = downloadSpec.hint;
+      btnInstallTopbar.setAttribute('aria-label', downloadSpec.buttonLabel);
+    }
+  } else {
+    if (btnInstallApp) {
+      btnInstallApp.textContent = 'Descargar app';
+      btnInstallApp.title = 'Ver instaladores para Android, Windows y Linux';
+    }
+    if (btnInstallTopbar) {
+      btnInstallTopbar.textContent = 'Descargar app';
+      btnInstallTopbar.title = 'Ver instaladores para Android, Windows y Linux';
+      btnInstallTopbar.setAttribute('aria-label', 'Descargar aplicación');
+    }
   }
 
-  nav.serviceWorker
-    .register('./sw.js', { scope: './', updateViaCache: 'none' })
-    .then((registration) => {
-      registration.update().catch(() => {});
-      if (registration.waiting && nav.serviceWorker.controller) {
-        exposeUpdateButton(registration.waiting);
-      }
-      registration.addEventListener('updatefound', () => {
-        const incoming = registration.installing;
-        if (!incoming) return;
-        incoming.addEventListener('statechange', () => {
-          if (incoming.state === 'installed' && nav.serviceWorker.controller) {
-            exposeUpdateButton(incoming);
-          }
-        });
-      });
-      document.addEventListener('visibilitychange', () => {
-        if (!document.hidden) {
-          registration.update().catch(() => {});
-        }
-      });
-    })
-    .catch(() => {});
+  setInstallButtonsVisible(true);
+
+  const handleDownloadClick = () => {
+    const target = getDownloadForCurrentPlatform();
+    if (target) {
+      triggerAppDownload(target);
+      return;
+    }
+    openAppDownloadsModal();
+  };
+
+  btnInstallApp?.addEventListener('click', handleDownloadClick);
+  btnInstallTopbar?.addEventListener('click', handleDownloadClick);
 }
 
 function isEditableElement(target) {
@@ -1261,7 +1192,7 @@ async function bootstrap() {
   bindEvents();
   setupInteractionProtection();
   setupConnectivityListeners();
-  setupPwaFeatures();
+  setupAppDownloadFeatures();
 
   if (isCloudBackendEnabled()) {
     // Limpiar cualquier token heredado de sesiones anteriores en localStorage

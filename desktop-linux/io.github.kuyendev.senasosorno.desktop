@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Señas Osorno
+GenericName=Plataforma Territorial LSCh
+Comment=Territorio, comunicación y predicación del Grupo Señas Osorno
+Exec=senas-osorno
+Icon=io.github.kuyendev.senasosorno
+Terminal=false
+Categories=Utility;Network;
+StartupNotify=true
+StartupWMClass=io.github.kuyendev.senasosorno

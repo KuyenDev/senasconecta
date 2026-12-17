@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.kuyendev.senasosorno</id>
+  <name>Señas Osorno</name>
+  <summary>Territorio, comunicación y predicación en Lengua de Señas Chilena (LSCh)</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-proprietary</project_license>
+  <launchable type="desktop-id">io.github.kuyendev.senasosorno.desktop</launchable>
+  <developer id="cl.senasosorno">
+    <name>Grupo Señas Osorno</name>
+  </developer>
+  <url type="homepage">https://senasosorno.cl</url>
+  <description>
+    <p>
+      Aplicación de escritorio para consultar y coordinar programas de predicación y reuniones,
+      fichas en Lengua de Señas Chilena (LSCh), mapas territoriales y manzanas del Grupo Señas Osorno.
+    </p>
+  </description>
+  <categories>
+    <category>Utility</category>
+    <category>Network</category>
+  </categories>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="1.1.0" date="2026-12-17" />
+  </releases>
+</component>

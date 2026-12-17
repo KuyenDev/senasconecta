@@ -9,6 +9,11 @@
  *   4. Seguridad Cloudflare D1: clave de invitado, cuentas de usuario y bitácora
  */
 
+import {
+  APP_DOWNLOAD_LIST,
+  detectClientPlatform,
+  triggerAppDownload,
+} from '../appDownloads.js';
 import { openAccountSettingsModal, openConfirmModal, openPrintTerritorySheet } from '../adminModals.js';
 import {
   apiFetch,
@@ -1349,5 +1354,42 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
     )
   );
 
+  const currentPlatform = detectClientPlatform();
+  const appsDownloadCard = el(
+    'section',
+    { className: 'card', style: { marginTop: '20px' } },
+    el(
+      'div',
+      { className: 'card-header' },
+      el(
+        'div',
+        {},
+        el('h2', { className: 'card-title', text: 'Descargar aplicación' }),
+        el('p', {
+          className: 'card-subtitle',
+          text: 'Instaladores nativos conectados en vivo a senasosorno.cl para teléfono y computador.',
+        })
+      )
+    ),
+    el(
+      'div',
+      { className: 'card-body', style: { display: 'flex', gap: '10px', flexWrap: 'wrap' } },
+      ...APP_DOWNLOAD_LIST.map((item) =>
+        el(
+          'button',
+          {
+            type: 'button',
+            className: item.id === currentPlatform ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm',
+            title: item.hint,
+            onClick: () => triggerAppDownload(item),
+          },
+          icon('download', { size: 15 }),
+          el('span', { text: `${item.osLabel} (${item.ext})` })
+        )
+      )
+    )
+  );
+
+  container.appendChild(appsDownloadCard);
   container.appendChild(previewCard);
 }

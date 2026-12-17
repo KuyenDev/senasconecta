@@ -1,0 +1,149 @@
+name: Compilar Apps de Escritorio (Windows .exe y Linux .flatpak)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "desktop-linux/**"
+      - "desktop-windows/**"
+      - ".github/workflows/build-desktop-apps.yml"
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publicar/actualizar enlaces directos en GitHub Releases (desktop-latest)"
+        required: false
+        default: "true"
+        type: choice
+        options:
+          - "true"
+          - "false"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: "build-desktop-apps"
+  cancel-in-progress: false
+
+jobs:
+  build-linux-flatpak:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Instalar Flatpak y flatpak-builder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+
+      - name: Compilar aplicación Flatpak (GTK4 + WebKitGTK 6.0)
+        run: |
+          flatpak-builder \
+            --user \
+            --install-deps-from=flathub \
+            --force-clean \
+            --state-dir="$RUNNER_TEMP/flatpak-state" \
+            --repo="$RUNNER_TEMP/flatpak-repo" \
+            "$RUNNER_TEMP/flatpak-build" \
+            desktop-linux/io.github.kuyendev.senasosorno.json
+
+      - name: Empaquetar archivo instalable SenasOsorno.flatpak
+        run: |
+          flatpak build-bundle \
+            "$RUNNER_TEMP/flatpak-repo" \
+            "$RUNNER_TEMP/SenasOsorno.flatpak" \
+            io.github.kuyendev.senasosorno \
+            --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo
+          ls -lh "$RUNNER_TEMP/SenasOsorno.flatpak"
+
+      - name: Subir artefacto Linux (.flatpak)
+        uses: actions/upload-artifact@v4
+        with:
+          name: SenasOsorno-Linux-Flatpak
+          path: ${{ runner.temp }}/SenasOsorno.flatpak
+          retention-days: 90
+
+  build-windows-exe:
+    runs-on: windows-latest
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Rust estable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Caché de compilación Rust
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop-windows/src-tauri -> target
+
+      - name: Compilar instalador Windows (.exe NSIS con Tauri v2)
+        working-directory: desktop-windows
+        shell: pwsh
+        run: |
+          npx --yes @tauri-apps/cli@2 build --bundles nsis
+          $exe = Get-ChildItem -Path "src-tauri\target\release\bundle\nsis" -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $exe) {
+            Write-Error "ERROR: No se encontró el instalador *-setup.exe en bundle\nsis."
+            exit 1
+          }
+          Copy-Item -Path $exe.FullName -Destination "$env:RUNNER_TEMP\SenasOsorno-Setup.exe" -Force
+          Get-Item "$env:RUNNER_TEMP\SenasOsorno-Setup.exe" | Select-Object Name, Length
+
+      - name: Subir artefacto Windows (.exe)
+        uses: actions/upload-artifact@v4
+        with:
+          name: SenasOsorno-Windows-EXE
+          path: ${{ runner.temp }}/SenasOsorno-Setup.exe
+          retention-days: 90
+
+  publish-release:
+    needs: [build-linux-flatpak, build-windows-exe]
+    if: ${{ github.event_name == 'push' || inputs.publish_release != 'false' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar artefacto Linux (.flatpak)
+        uses: actions/download-artifact@v4
+        with:
+          name: SenasOsorno-Linux-Flatpak
+          path: ${{ runner.temp }}/release
+
+      - name: Descargar artefacto Windows (.exe)
+        uses: actions/download-artifact@v4
+        with:
+          name: SenasOsorno-Windows-EXE
+          path: ${{ runner.temp }}/release
+
+      - name: Publicar enlaces directos en GitHub Releases (desktop-latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="desktop-latest"
+          ls -lh "$RUNNER_TEMP/release"
+          NOTES="Aplicaciones de escritorio de **Señas Osorno** (build #${GITHUB_RUN_NUMBER}).
+
+          - **Windows**: \`SenasOsorno-Setup.exe\` (instalador liviano WebView2 para Windows 10/11).
+          - **Linux**: \`SenasOsorno.flatpak\` (paquete Flatpak nativo GTK4 + WebKitGTK 6.0, ID \`io.github.kuyendev.senasosorno\`).
+          - Conectadas en vivo a **https://senasosorno.cl** con sesión persistente y apertura automática de Google Maps, Waze y Zoom en el navegador del sistema."
+
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "$RUNNER_TEMP/release/SenasOsorno-Setup.exe" \
+              "$RUNNER_TEMP/release/SenasOsorno.flatpak" \
+              --repo "${{ github.repository }}" \
+              --clobber
+            gh release edit "$TAG" \
+              --repo "${{ github.repository }}" \
+              --title "Señas Osorno — Apps de Escritorio (Windows y Linux)" \
+              --notes "$NOTES"
+          else
+            gh release create "$TAG" \
+              "$RUNNER_TEMP/release/SenasOsorno-Setup.exe" \
+              "$RUNNER_TEMP/release/SenasOsorno.flatpak" \
+              --repo "${{ github.repository }}" \
+              --title "Señas Osorno — Apps de Escritorio (Windows y Linux)" \
+              --notes "$NOTES"
+          fi

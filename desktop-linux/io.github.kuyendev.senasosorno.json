@@ -1,0 +1,36 @@
+{
+  "app-id": "io.github.kuyendev.senasosorno",
+  "runtime": "org.gnome.Platform",
+  "runtime-version": "51",
+  "sdk": "org.gnome.Sdk",
+  "command": "senas-osorno",
+  "finish-args": [
+    "--share=network",
+    "--share=ipc",
+    "--socket=fallback-x11",
+    "--socket=wayland",
+    "--device=dri",
+    "--filesystem=xdg-download"
+  ],
+  "modules": [
+    {
+      "name": "senas-osorno",
+      "buildsystem": "simple",
+      "build-commands": [
+        "make",
+        "make install PREFIX=/app"
+      ],
+      "sources": [
+        {
+          "type": "dir",
+          "path": ".",
+          "skip": [
+            ".flatpak-builder",
+            "build-dir",
+            "repo"
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -178,7 +178,7 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
         ]
         files_to_scan = (
             list(FRONTEND_DIR.glob('*.html'))
-            + [FRONTEND_DIR / 'sw.js', FRONTEND_DIR / 'manifest.webmanifest']
+            + [FRONTEND_DIR / 'sw.js']
             + list((FRONTEND_DIR / 'js').rglob('*.js'))
             + list((FRONTEND_DIR / 'css').rglob('*.css'))
         )
@@ -199,7 +199,7 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
 
         html_text = (FRONTEND_DIR / 'index.html').read_text(encoding='utf-8')
         self.assertIsNone(re.search(r'\son[a-z]+\s*=', html_text, re.IGNORECASE), 'Inline HTML event handlers forbidden')
-        self.assertIn('href="./manifest.webmanifest"', html_text)
+        self.assertNotIn('manifest.webmanifest', html_text, 'PWA manifest must not be linked anymore')
         self.assertIn('href="./assets/apple-touch-icon.png"', html_text)
         self.assertIn('href="./assets/favicon.svg"', html_text)
         self.assertIn('href="./css/styles.css"', html_text)
@@ -217,56 +217,56 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
         self.assertIn('path: "frontend"', wf_text)
         self.assertNotIn('SENASCONECTA_API_URL', wf_text)
 
-    def test_pwa_manifest_service_worker_and_icons(self):
-        manifest_path = FRONTEND_DIR / 'manifest.webmanifest'
-        self.assertTrue(manifest_path.exists())
-        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
-
-        self.assertEqual(manifest.get('display'), 'standalone')
-        self.assertEqual(manifest.get('scope'), './')
-        self.assertTrue(str(manifest.get('start_url', '')).startswith('./'))
-        self.assertEqual(manifest.get('theme_color'), '#123A69')
-
-        expected_png_dims = {
-            './assets/icon-192.png': (192, 192),
-            './assets/icon-512.png': (512, 512),
-            './assets/icon-maskable-512.png': (512, 512),
-        }
-        seen_purposes = set()
-        for icon in manifest.get('icons', []):
-            src = icon.get('src', '')
-            self.assertTrue(src.startswith('./'), f'Icon src must be relative: {src}')
-            seen_purposes.add(icon.get('purpose', 'any'))
-            icon_file = FRONTEND_DIR / src.removeprefix('./')
-            self.assertTrue(icon_file.exists(), f'Missing icon referenced in manifest: {icon_file}')
-            if src in expected_png_dims:
-                raw = icon_file.read_bytes()
-                self.assertTrue(raw.startswith(b'\x89PNG\r\n\x1a\n'))
-                w, h = struct.unpack('>II', raw[16:24])
-                self.assertEqual((w, h), expected_png_dims[src])
-
-        self.assertIn('any', seen_purposes)
-        self.assertIn('maskable', seen_purposes)
-
-        apple_icon = FRONTEND_DIR / 'assets' / 'apple-touch-icon.png'
-        self.assertTrue(apple_icon.exists())
-        aw, ah = struct.unpack('>II', apple_icon.read_bytes()[16:24])
-        self.assertEqual((aw, ah), (180, 180))
+    def test_native_app_downloads_desktop_projects_and_pwa_cleanup(self):
+        self.assertFalse((FRONTEND_DIR / 'manifest.webmanifest').exists())
 
         sw_path = FRONTEND_DIR / 'sw.js'
         self.assertTrue(sw_path.exists())
         sw_text = sw_path.read_text(encoding='utf-8')
-        for block_name in ('PRECACHE_SHELL_URLS', 'PRECACHE_DATA_URLS'):
-            match = re.search(rf'const {block_name}\s*=\s*\[(.*?)\];', sw_text, re.DOTALL)
-            self.assertIsNotNone(match, f'Missing {block_name} in sw.js')
-            urls = re.findall(r"'(./[^']*)'", match.group(1))
-            self.assertGreater(len(urls), 0)
-            for rel in urls:
-                if rel == './':
-                    target = FRONTEND_DIR / 'index.html'
-                else:
-                    target = FRONTEND_DIR / rel.removeprefix('./')
-                self.assertTrue(target.exists(), f'SW precache target missing: {rel}')
+        self.assertIn('unregister()', sw_text)
+        self.assertNotIn('PRECACHE_SHELL_URLS', sw_text)
+
+        dl_path = FRONTEND_DIR / 'js' / 'appDownloads.js'
+        self.assertTrue(dl_path.exists())
+        dl_text = dl_path.read_text(encoding='utf-8')
+        self.assertIn('SenasOsorno.apk', dl_text)
+        self.assertIn('SenasOsorno-Setup.exe', dl_text)
+        self.assertIn('SenasOsorno.flatpak', dl_text)
+
+        # Iconos del sitio y proyectos de escritorio (Linux Flatpak y Windows EXE)
+        for rel_path, dims in (
+            ('frontend/assets/icon-192.png', (192, 192)),
+            ('frontend/assets/icon-512.png', (512, 512)),
+            ('frontend/assets/apple-touch-icon.png', (180, 180)),
+            ('desktop-linux/icons/icon-128.png', (128, 128)),
+            ('desktop-linux/icons/icon-256.png', (256, 256)),
+            ('desktop-linux/icons/icon-512.png', (512, 512)),
+            ('desktop-windows/src-tauri/icons/128x128.png', (128, 128)),
+        ):
+            icon_file = ROOT_DIR / rel_path
+            self.assertTrue(icon_file.exists(), f'Missing icon: {rel_path}')
+            raw = icon_file.read_bytes()
+            self.assertTrue(raw.startswith(b'\x89PNG\r\n\x1a\n'))
+            w, h = struct.unpack('>II', raw[16:24])
+            self.assertEqual((w, h), dims)
+
+        # Verificar proyecto Linux Flatpak
+        flatpak_manifest = json.loads((ROOT_DIR / 'desktop-linux' / 'io.github.kuyendev.senasosorno.json').read_text(encoding='utf-8'))
+        self.assertEqual(flatpak_manifest['app-id'], 'io.github.kuyendev.senasosorno')
+        self.assertEqual(flatpak_manifest['runtime'], 'org.gnome.Platform')
+        self.assertTrue((ROOT_DIR / 'desktop-linux' / 'src' / 'main.c').exists())
+        self.assertTrue((ROOT_DIR / 'desktop-linux' / 'Makefile').exists())
+        self.assertTrue((ROOT_DIR / 'desktop-linux' / 'io.github.kuyendev.senasosorno.desktop').exists())
+        self.assertTrue((ROOT_DIR / 'desktop-linux' / 'io.github.kuyendev.senasosorno.metainfo.xml').exists())
+
+        # Verificar proyecto Windows .exe (Tauri v2)
+        tauri_cfg = json.loads((ROOT_DIR / 'desktop-windows' / 'src-tauri' / 'tauri.conf.json').read_text(encoding='utf-8'))
+        self.assertEqual(tauri_cfg['identifier'], 'io.github.kuyendev.senasosorno')
+        self.assertIn('nsis', tauri_cfg['bundle']['targets'])
+        self.assertTrue((ROOT_DIR / 'desktop-windows' / 'src-tauri' / 'Cargo.toml').exists())
+        self.assertTrue((ROOT_DIR / 'desktop-windows' / 'src-tauri' / 'src' / 'main.rs').exists())
+        self.assertTrue((ROOT_DIR / 'desktop-windows' / 'src-tauri' / 'icons' / 'icon.ico').exists())
+        self.assertTrue((ROOT_DIR / '.github' / 'workflows' / 'build-desktop-apps.yml').exists())
 
     def test_module_imports_exports_and_dom_ids_consistent(self):
         js_files = sorted((FRONTEND_DIR / 'js').rglob('*.js')) + [FRONTEND_DIR / 'sw.js']
