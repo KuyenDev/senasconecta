@@ -3,16 +3,36 @@
     "id": "sal-20261217-1600-fabian",
     "fecha": "2026-12-17",
     "hora": "16:00",
+    "tipo": "territorio",
     "punto_encuentro": "Por definir",
     "punto_lat": null,
     "punto_lng": null,
     "punto_mapa_url": "",
     "congregacion_id": "",
     "territorio_id": "",
+    "personas_ids": [],
     "encargado": "Fabián Martínez",
     "notas": "Censo en auto",
     "estado": "programada",
     "fecha_creacion": "2026-12-16T17:35:00Z",
-    "fecha_actualizacion": "2026-12-17T01:29:00Z"
+    "fecha_actualizacion": "2026-12-17T03:02:00Z"
+  },
+  {
+    "id": "sal-20261220-1100-fabian",
+    "fecha": "2026-12-20",
+    "hora": "11:00",
+    "tipo": "datos_sordos",
+    "punto_encuentro": "Por definir",
+    "punto_lat": null,
+    "punto_lng": null,
+    "punto_mapa_url": "",
+    "congregacion_id": "",
+    "territorio_id": "",
+    "personas_ids": [],
+    "encargado": "Fabián Martínez",
+    "notas": "Datos sordos",
+    "estado": "programada",
+    "fecha_creacion": "2026-12-17T03:02:00Z",
+    "fecha_actualizacion": "2026-12-17T03:02:00Z"
   }
 ]

@@ -291,9 +291,24 @@ function normalizeCongregacion(c, idx) {
   };
 }
 
+function normalizeSalidaPersonasIds(raw) {
+  const seen = new Set();
+  const out = [];
+  for (const item of asArray(raw)) {
+    const id = Number(item);
+    if (Number.isInteger(id) && id > 0 && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+}
+
 function normalizeSalida(s, idx) {
   const rawEstado = String(s.estado ?? 'programada').trim().toLowerCase();
   const estado = ['programada', 'realizada', 'cancelada'].includes(rawEstado) ? rawEstado : 'programada';
+  const rawTipo = String(s.tipo ?? '').trim().toLowerCase();
+  const tipo = rawTipo === 'datos_sordos' ? 'datos_sordos' : 'territorio';
   const fecha = String(s.fecha ?? '').slice(0, 10);
   const horaMatch = /^(\d{1,2}):(\d{2})/.exec(String(s.hora ?? '').trim());
   const hora = horaMatch ? `${horaMatch[1].padStart(2, '0')}:${horaMatch[2]}` : '';
@@ -311,12 +326,14 @@ function normalizeSalida(s, idx) {
     id: String(s.id ?? `sal-${fecha || 'sinfecha'}-${idx + 1}`).trim(),
     fecha,
     hora,
+    tipo,
     punto_encuentro: String(s.punto_encuentro ?? '').trim(),
     punto_lat: puntoLat,
     punto_lng: puntoLng,
     punto_mapa_url: puntoUrl,
-    congregacion_id: String(s.congregacion_id ?? '').trim(),
-    territorio_id: String(s.territorio_id ?? '').trim(),
+    congregacion_id: tipo === 'datos_sordos' ? '' : String(s.congregacion_id ?? '').trim(),
+    territorio_id: tipo === 'datos_sordos' ? '' : String(s.territorio_id ?? '').trim(),
+    personas_ids: tipo === 'datos_sordos' ? normalizeSalidaPersonasIds(s.personas_ids) : [],
     encargado: String(s.encargado ?? '').trim(),
     notas: String(s.notas ?? '').trim(),
     estado,
@@ -2228,8 +2245,9 @@ export function createSalida(input = {}) {
   if (!punto) {
     throw new Error('Indica el punto de encuentro o salida.');
   }
-  const congId = String(input.congregacion_id ?? '').trim();
-  const terrId = String(input.territorio_id ?? '').trim();
+  const tipo = String(input.tipo ?? '').trim().toLowerCase() === 'datos_sordos' ? 'datos_sordos' : 'territorio';
+  const congId = tipo === 'datos_sordos' ? '' : String(input.congregacion_id ?? '').trim();
+  const terrId = tipo === 'datos_sordos' ? '' : String(input.territorio_id ?? '').trim();
   if (!congId && terrId) {
     throw new Error('Selecciona también la congregación del territorio.');
   }
@@ -2245,6 +2263,11 @@ export function createSalida(input = {}) {
         if (!terr) throw new Error('El territorio seleccionado no pertenece a esa congregación.');
       }
     }
+    const validPersonaIds = new Set(asArray(snap.personas).map((p) => p.id));
+    const personasIds =
+      tipo === 'datos_sordos'
+        ? normalizeSalidaPersonasIds(input.personas_ids).filter((id) => validPersonaIds.has(id))
+        : [];
 
     if (!Array.isArray(snap.salidas)) snap.salidas = [];
     const now = nowIso();
@@ -2265,12 +2288,14 @@ export function createSalida(input = {}) {
       id,
       fecha,
       hora,
+      tipo,
       punto_encuentro: punto,
       punto_lat: puntoLat,
       punto_lng: puntoLng,
       punto_mapa_url: puntoUrl,
       congregacion_id: cong ? cong.id : '',
       territorio_id: terr ? terr.id : '',
+      personas_ids: personasIds,
       encargado: String(input.encargado ?? '').trim(),
       notas: String(input.notas ?? '').trim(),
       estado: ['programada', 'realizada', 'cancelada'].includes(input.estado) ? input.estado : 'programada',
@@ -2302,13 +2327,29 @@ export function updateSalida(salidaId, patch = {}) {
     const punto = patch.punto_encuentro !== undefined ? String(patch.punto_encuentro).trim() : prev.punto_encuentro;
     if (!punto) throw new Error('El punto de encuentro es obligatorio.');
 
-    const congId = patch.congregacion_id !== undefined ? String(patch.congregacion_id).trim() : prev.congregacion_id;
+    const tipo =
+      patch.tipo !== undefined
+        ? String(patch.tipo).trim().toLowerCase() === 'datos_sordos'
+          ? 'datos_sordos'
+          : 'territorio'
+        : prev.tipo === 'datos_sordos'
+          ? 'datos_sordos'
+          : 'territorio';
+
+    const congId =
+      tipo === 'datos_sordos'
+        ? ''
+        : patch.congregacion_id !== undefined
+          ? String(patch.congregacion_id).trim()
+          : prev.congregacion_id;
     const terrId =
-      patch.territorio_id !== undefined
-        ? String(patch.territorio_id).trim()
-        : congId
-          ? prev.territorio_id
-          : '';
+      tipo === 'datos_sordos'
+        ? ''
+        : patch.territorio_id !== undefined
+          ? String(patch.territorio_id).trim()
+          : congId
+            ? prev.territorio_id
+            : '';
     let cong = null;
     let terr = null;
     if (congId) {
@@ -2321,6 +2362,15 @@ export function updateSalida(salidaId, patch = {}) {
     } else if (terrId) {
       throw new Error('Selecciona también la congregación del territorio.');
     }
+
+    const validPersonaIds = new Set(asArray(snap.personas).map((p) => p.id));
+    const personasIds =
+      tipo === 'datos_sordos'
+        ? (patch.personas_ids !== undefined
+            ? normalizeSalidaPersonasIds(patch.personas_ids)
+            : normalizeSalidaPersonasIds(prev.personas_ids)
+          ).filter((id) => validPersonaIds.has(id))
+        : [];
 
     const puntoUrl = patch.punto_mapa_url !== undefined ? asSafeHttpUrl(patch.punto_mapa_url) : prev.punto_mapa_url;
     let puntoLat = patch.punto_lat !== undefined ? asCoord(patch.punto_lat) : prev.punto_lat;
@@ -2342,12 +2392,14 @@ export function updateSalida(salidaId, patch = {}) {
       ...prev,
       fecha,
       hora,
+      tipo,
       punto_encuentro: punto,
       punto_lat: puntoLat,
       punto_lng: puntoLng,
       punto_mapa_url: puntoUrl,
       congregacion_id: cong ? cong.id : '',
       territorio_id: terr ? terr.id : '',
+      personas_ids: personasIds,
       encargado: patch.encargado !== undefined ? String(patch.encargado).trim() : prev.encargado,
       notas: patch.notas !== undefined ? String(patch.notas).trim() : prev.notas,
       estado,
@@ -3290,17 +3342,26 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
     }
 
     const items = asArray(salidas).map((s) => {
-      const entry = indexes.terrByKey.get(`${s.congregacion_id}::${s.territorio_id}`) || null;
-      const cong = entry?.cong || indexes.congById.get(s.congregacion_id) || null;
+      const tipo = s.tipo === 'datos_sordos' ? 'datos_sordos' : 'territorio';
+      const entry = tipo === 'territorio' ? indexes.terrByKey.get(`${s.congregacion_id}::${s.territorio_id}`) || null : null;
+      const cong = tipo === 'territorio' ? entry?.cong || indexes.congById.get(s.congregacion_id) || null : null;
       const terr = entry
         ? enrichSingleCongTerritorio(entry.cong, entry.terr, indexes.locatedPersonas, indexes)
         : null;
+      const personas_visitar =
+        tipo === 'datos_sordos'
+          ? asArray(s.personas_ids)
+              .map((pid) => indexes.personaById.get(Number(pid)))
+              .filter(Boolean)
+          : [];
       return {
         ...s,
+        tipo,
         congregacion_nombre: cong?.nombre || '',
         congregacion_color: cong?.color || '#245a8d',
         congregacion_localidad: cong?.localidad || 'Osorno',
         territorio: terr,
+        personas_visitar,
       };
     });
 

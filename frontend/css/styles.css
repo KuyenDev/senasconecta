@@ -4862,3 +4862,68 @@ summary {
 [data-theme="dark"] .reg-svg-zoom-wrap {
   background: #f4f8fc;
 }
+
+/* Selector de personas sordas y accesos rápidos en formulario de Predicación */
+.outing-quick-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.outing-deaf-picker-list {
+  max-height: 240px;
+  overflow-y: auto;
+  display: grid;
+  gap: 6px;
+  padding: 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-cream);
+}
+
+.outing-deaf-pick-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: var(--bg-paper);
+  cursor: pointer;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+
+.outing-deaf-pick-row:hover {
+  border-color: var(--border-strong);
+}
+
+.outing-deaf-pick-row.is-selected {
+  border-color: var(--brand-blue);
+  background: var(--brand-sky);
+}
+
+.outing-deaf-pick-row input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--brand-blue);
+  flex-shrink: 0;
+}
+
+.outing-deaf-pick-info {
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+}
+
+.outing-deaf-pick-info strong {
+  font-size: 0.88rem;
+  color: var(--text-primary);
+}
+
+.outing-deaf-pick-sub {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

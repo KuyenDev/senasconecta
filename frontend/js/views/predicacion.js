@@ -22,6 +22,7 @@ import {
   createSalida,
   deleteSalida,
   markTerritorioCompletado,
+  normalizeText,
   reopenTerritorio,
   setTerritorioManzanas,
   toggleTerritorioManzana,
@@ -32,6 +33,7 @@ import { loadLeafletAssets } from '../leafletLoader.js';
 import { state } from '../state.js';
 import {
   appendBatch,
+  buildGoogleMapsUrl,
   clearNode,
   distancePointToPolygonMeters,
   el,
@@ -89,15 +91,19 @@ function formatOutingDayShort(iso) {
   return `${WEEKDAYS_ES[d.getDay()]} ${d.getDate()} ${MONTHS_ES[d.getMonth()].slice(0, 3)}`;
 }
 
-function nextSaturdayIso() {
+function nextWeekdayIso(targetDay) {
   const now = new Date();
   const day = now.getDay();
-  const delta = (6 - day + 7) % 7;
+  const delta = (targetDay - day + 7) % 7;
   const target = new Date(now.getFullYear(), now.getMonth(), now.getDate() + delta);
   const y = target.getFullYear();
   const m = String(target.getMonth() + 1).padStart(2, '0');
   const d = String(target.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+function nextSaturdayIso() {
+  return nextWeekdayIso(6);
 }
 
 function hasVectorManzanas(terr) {
@@ -116,6 +122,17 @@ function formatOutingPointLabel(salida) {
   const raw = String(salida.punto_encuentro || '').trim();
   if (!raw || isPendingText(raw)) return 'Punto de salida por definir';
   return raw;
+}
+
+function formatOutingTargetLabel(salida) {
+  if (salida.tipo === 'datos_sordos') {
+    const count = (salida.personas_visitar || []).length;
+    if (count > 0) {
+      return `Lista de sordos (${count} persona${count > 1 ? 's' : ''} a visitar)`;
+    }
+    return 'Lista de sordos por definir';
+  }
+  return formatOutingTerritoryLabel(salida);
 }
 
 function formatOutingTerritoryLabel(salida) {
@@ -177,6 +194,15 @@ function createChoiceChips(options, initialValue, onChange) {
   let current = initialValue;
   const wrap = el('div', { className: 'choice-chips', role: 'radiogroup' });
   const buttons = [];
+  function applySelection(nextVal, notify = true) {
+    current = nextVal;
+    for (const b of buttons) {
+      const active = b.val === current;
+      b.node.classList.toggle('is-active', active);
+      b.node.setAttribute('aria-checked', String(active));
+    }
+    if (notify && onChange) onChange(current);
+  }
   for (const opt of options) {
     const btn = el(
       'button',
@@ -185,15 +211,7 @@ function createChoiceChips(options, initialValue, onChange) {
         className: `choice-chip ${opt.value === current ? 'is-active' : ''}`.trim(),
         role: 'radio',
         ariaChecked: String(opt.value === current),
-        onClick: () => {
-          current = opt.value;
-          for (const b of buttons) {
-            const active = b.val === current;
-            b.node.classList.toggle('is-active', active);
-            b.node.setAttribute('aria-checked', String(active));
-          }
-          if (onChange) onChange(current);
-        },
+        onClick: () => applySelection(opt.value, true),
       },
       opt.iconName ? icon(opt.iconName, { size: 14 }) : null,
       el('span', { text: opt.label })
@@ -201,7 +219,7 @@ function createChoiceChips(options, initialValue, onChange) {
     buttons.push({ val: opt.value, node: btn });
     wrap.appendChild(btn);
   }
-  return { node: wrap, getValue: () => current };
+  return { node: wrap, getValue: () => current, setValue: (v, notify = true) => applySelection(v, notify) };
 }
 
 export async function renderPredicacionView(container, { navigateTo } = {}) {
@@ -214,6 +232,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
 
   let salidasData = { items: [], programadas: [], historial: [], proxima: null };
   let congregaciones = null;
+  let allPersonas = null;
 
   async function loadSalidasOnly() {
     salidasData = await apiFetch('/api/salidas');
@@ -224,6 +243,13 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
     const congRes = await apiFetch('/api/congregaciones');
     congregaciones = congRes.items || [];
     return congregaciones;
+  }
+
+  async function ensurePersonasLoaded(force = false) {
+    if (allPersonas && !force) return allPersonas;
+    const res = await apiFetch('/api/personas?page=1&limit=1000&sort=nombre&order=asc');
+    allPersonas = res.items || [];
+    return allPersonas;
   }
 
   try {
@@ -341,11 +367,89 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
   }
 
   function openSalidaDetailModal(salida) {
-    const terr = salida.territorio;
+    const isDatosSordos = salida.tipo === 'datos_sordos';
+    const terr = isDatosSordos ? null : salida.territorio;
+    const personasVisitar = isDatosSordos ? (salida.personas_visitar || []) : [];
     const meetingUrl = buildMeetingMapsUrl(salida);
     const deafCount = terr?.personas_dentro?.length || 0;
     const mzTotal = terr?.manzanas?.length || 0;
     const mzDone = (terr?.manzanas || []).filter((m) => m.completada).length;
+
+    const visitListSection = isDatosSordos
+      ? el(
+          'div',
+          { className: 'form-section' },
+          el('h3', {
+            className: 'form-section-title',
+            text: personasVisitar.length
+              ? `Personas sordas a visitar (${personasVisitar.length})`
+              : 'Lista de sordos a visitar',
+          }),
+          personasVisitar.length
+            ? el(
+                'ul',
+                { className: 'activity-list' },
+                personasVisitar.map((p) => {
+                  const pMapsUrl = buildGoogleMapsUrl(p);
+                  const commChips = buildCommChips(p, state.categorias, { compact: true, hideEmpty: true });
+                  return el(
+                    'li',
+                    { className: 'activity-item' },
+                    el(
+                      'div',
+                      { style: { minWidth: 0 } },
+                      el(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'activity-title',
+                          style: { background: 'none', border: 0, padding: 0, cursor: 'pointer', textAlign: 'left' },
+                          onClick: () => openPersonDetailModal(p.id, refreshAndRender),
+                        },
+                        fullName(p)
+                      ),
+                      el('div', {
+                        className: 'activity-meta',
+                        text: [p.direccion, p.sector, p.localidad_nombre].filter(Boolean).join(' · ') || 'Sin dirección registrada',
+                      }),
+                      commChips.length ? el('div', { className: 'person-comm-chips', style: { marginTop: '4px' } }, commChips) : null
+                    ),
+                    el(
+                      'div',
+                      { className: 'row-actions' },
+                      pMapsUrl
+                        ? el(
+                            'a',
+                            {
+                              href: pMapsUrl,
+                              target: '_blank',
+                              rel: 'noopener noreferrer',
+                              className: 'icon-action-btn',
+                              title: `Cómo llegar a ${fullName(p)}`,
+                              ariaLabel: `Cómo llegar a ${fullName(p)}`,
+                            },
+                            icon('navigation', { size: 14 })
+                          )
+                        : null,
+                      el('button', {
+                        type: 'button',
+                        className: 'btn btn-outline btn-xs',
+                        text: 'Ver ficha',
+                        onClick: () => openPersonDetailModal(p.id, refreshAndRender),
+                      })
+                    )
+                  );
+                })
+              )
+            : el('p', {
+                className: 'field-hint',
+                style: { margin: 0 },
+                text: isAdmin
+                  ? 'Aún no se han seleccionado personas sordas para esta salida. Usa "Editar" para armar la lista.'
+                  : 'La lista de personas sordas a visitar todavía está por definir.',
+              })
+        )
+      : null;
 
     const body = el(
       'div',
@@ -381,8 +485,11 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       el(
         'div',
         { className: 'detail-kv-grid' },
+        el('div', {}, el('span', { className: 'detail-label', text: 'Modalidad' }), el('span', { className: 'detail-val', text: isDatosSordos ? 'Datos sordos (lista de visitas)' : 'Censo en auto (territorio)' })),
         el('div', {}, el('span', { className: 'detail-label', text: 'Punto de salida' }), el('span', { className: 'detail-val', text: salida.punto_encuentro || 'Por definir' })),
-        el('div', {}, el('span', { className: 'detail-label', text: 'Territorio asignado' }), el('span', { className: 'detail-val', text: formatOutingTerritoryLabel(salida) })),
+        !isDatosSordos
+          ? el('div', {}, el('span', { className: 'detail-label', text: 'Territorio asignado' }), el('span', { className: 'detail-val', text: formatOutingTerritoryLabel(salida) }))
+          : el('div', {}, el('span', { className: 'detail-label', text: 'Personas a visitar' }), el('span', { className: 'detail-val', text: personasVisitar.length ? `${personasVisitar.length} seleccionada(s)` : 'Por definir' })),
         terr?.sector ? el('div', {}, el('span', { className: 'detail-label', text: 'Sector' }), el('span', { className: 'detail-val', text: terr.sector })) : null,
         terr
           ? el('div', {}, el('span', { className: 'detail-label', text: 'Personas sordas en el sector' }), el('span', { className: 'detail-val', text: deafCount ? `${deafCount} registrada(s)` : 'Sin registros en este territorio' }))
@@ -406,6 +513,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
           : null,
         salida.encargado ? el('div', {}, el('span', { className: 'detail-label', text: 'Capitán / encargado' }), el('span', { className: 'detail-val', text: salida.encargado })) : null
       ),
+      visitListSection,
       salida.notas
         ? el(
             'div',
@@ -604,21 +712,29 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
 
   async function openSalidaFormModal(existing = null) {
     let congsList = [];
+    let personasList = [];
     try {
-      congsList = await ensureCongregacionesLoaded(false);
+      [congsList, personasList] = await Promise.all([
+        ensureCongregacionesLoaded(false),
+        ensurePersonasLoaded(false),
+      ]);
     } catch (err) {
-      showToast(err.message || 'No se pudieron cargar las congregaciones.', 'error');
+      showToast(err.message || 'No se pudieron cargar los datos de territorios y personas.', 'error');
       return;
     }
 
     const isEdit = Boolean(existing);
+    const initialTipo = existing?.tipo === 'datos_sordos' ? 'datos_sordos' : 'territorio';
+    const selectedPersonaIds = new Set(
+      (existing?.personas_ids || []).map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0)
+    );
     const errorBox = el('div', { className: 'alert alert-error hidden', role: 'alert' });
 
     const inFecha = el('input', {
       id: 'sal-fecha',
       type: 'date',
       className: 'input',
-      value: existing?.fecha || nextSaturdayIso(),
+      value: existing?.fecha || nextWeekdayIso(4),
       required: true,
     });
 
@@ -626,7 +742,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       id: 'sal-hora',
       type: 'time',
       className: 'input',
-      value: existing?.hora || '09:30',
+      value: existing?.hora || '16:00',
       required: true,
     });
 
@@ -634,7 +750,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       id: 'sal-punto',
       type: 'text',
       className: 'input',
-      value: existing?.punto_encuentro || '',
+      value: existing?.punto_encuentro || 'Por definir',
       placeholder: 'Ej. Cementerio de Osorno o Por definir',
       required: true,
     });
@@ -745,13 +861,109 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
     selTerr.addEventListener('change', updateTerrPreview);
     populateTerritories(existing?.territorio_id || '');
 
-    const estadoChips = createChoiceChips(
-      [
-        { value: 'programada', label: 'Programada', iconName: 'calendar' },
-        { value: 'realizada', label: 'Realizada', iconName: 'checkCircle' },
-        { value: 'cancelada', label: 'Cancelada', iconName: 'clock' },
-      ],
-      existing?.estado || 'programada'
+    // Selector visual de personas sordas a visitar (para salidas de Datos sordos)
+    const inPersonaFilter = el('input', {
+      type: 'search',
+      className: 'input input-sm',
+      placeholder: 'Buscar persona sorda por nombre, sector o dirección…',
+      ariaLabel: 'Filtrar personas sordas',
+    });
+    const personasCountHint = el('span', { className: 'field-hint', style: { margin: 0 } });
+    const btnClearPersonas = el('button', {
+      type: 'button',
+      className: 'btn btn-ghost btn-xs hidden',
+      text: 'Limpiar lista',
+      onClick: () => {
+        selectedPersonaIds.clear();
+        renderPersonaPickerList();
+      },
+    });
+    const personasPickerHost = el('div', { className: 'outing-deaf-picker-list' });
+
+    function renderPersonaPickerList() {
+      clearNode(personasPickerHost);
+      const q = normalizeText(inPersonaFilter.value);
+      const count = selectedPersonaIds.size;
+      personasCountHint.textContent = count
+        ? `${count} persona${count > 1 ? 's' : ''} seleccionada${count > 1 ? 's' : ''} para visitar`
+        : 'Lista por definir (puedes guardar así o marcar personas ahora)';
+      btnClearPersonas.classList.toggle('hidden', count === 0);
+
+      const filtered = personasList
+        .filter((p) => {
+          if (!q) return true;
+          const hay = normalizeText(`${fullName(p)} ${p.sector || ''} ${p.direccion || ''} ${p.localidad_nombre || ''} ${p.codigo_interno || ''}`);
+          return hay.includes(q);
+        })
+        .sort((a, b) => {
+          const sa = selectedPersonaIds.has(a.id) ? 0 : 1;
+          const sb = selectedPersonaIds.has(b.id) ? 0 : 1;
+          if (sa !== sb) return sa - sb;
+          return fullName(a).localeCompare(fullName(b), 'es');
+        });
+
+      if (!filtered.length) {
+        personasPickerHost.appendChild(
+          el('p', { className: 'field-hint', style: { margin: '8px', textAlign: 'center' }, text: 'No se encontraron personas con ese filtro.' })
+        );
+        return;
+      }
+
+      const nodes = filtered.map((p) => {
+        const checked = selectedPersonaIds.has(p.id);
+        const cb = el('input', {
+          type: 'checkbox',
+          checked,
+          onChange: () => {
+            if (cb.checked) selectedPersonaIds.add(p.id);
+            else selectedPersonaIds.delete(p.id);
+            renderPersonaPickerList();
+          },
+        });
+        return el(
+          'label',
+          { className: `outing-deaf-pick-row ${checked ? 'is-selected' : ''}` },
+          cb,
+          el(
+            'div',
+            { className: 'outing-deaf-pick-info' },
+            el('strong', { text: fullName(p) }),
+            el('span', {
+              className: 'outing-deaf-pick-sub',
+              text: [p.sector || p.localidad_nombre, p.direccion].filter(Boolean).join(' · ') || 'Sin dirección',
+            })
+          )
+        );
+      });
+      appendBatch(personasPickerHost, nodes);
+    }
+
+    inPersonaFilter.addEventListener('input', renderPersonaPickerList);
+    renderPersonaPickerList();
+
+    const territorioSection = el(
+      'div',
+      { className: 'form-section' },
+      el('h3', { className: 'form-section-title', style: { display: 'flex', alignItems: 'center', gap: '7px' } }, icon('map', { size: 15 }), el('span', { text: 'Territorio asignado' })),
+      el(
+        'div',
+        { className: 'form-grid-2' },
+        el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-cong', text: 'Congregación (opcional)' }), selCong),
+        el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-terr', text: 'Territorio (opcional)' }), selTerr)
+      ),
+      terrPreview
+    );
+
+    const datosSordosSection = el(
+      'div',
+      { className: 'form-section' },
+      el(
+        'div',
+        { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '8px' } },
+        el('h3', { className: 'form-section-title', style: { margin: 0, display: 'flex', alignItems: 'center', gap: '7px' } }, icon('users', { size: 15 }), el('span', { text: 'Lista de sordos a visitar (opcional)' })),
+        btnClearPersonas
+      ),
+      el('div', { style: { display: 'grid', gap: '8px' } }, inPersonaFilter, personasCountHint, personasPickerHost)
     );
 
     const inPuntoUrl = el('input', {
@@ -772,9 +984,77 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       id: 'sal-notas',
       className: 'textarea',
       rows: 2,
-      value: existing?.notas || '',
-      placeholder: 'Ej. Censo en auto, indicaciones breves…',
+      value: existing?.notas || (isEdit ? '' : 'Censo en auto'),
+      placeholder: 'Ej. Censo en auto, Datos sordos, indicaciones breves…',
     });
+
+    function syncTipoSections(nextTipo) {
+      const isDatos = nextTipo === 'datos_sordos';
+      territorioSection.classList.toggle('hidden', isDatos);
+      datosSordosSection.classList.toggle('hidden', !isDatos);
+      const curNote = inNotas.value.trim();
+      if (!curNote || curNote === 'Censo en auto' || curNote === 'Datos sordos') {
+        inNotas.value = isDatos ? 'Datos sordos' : 'Censo en auto';
+      }
+    }
+
+    const tipoChips = createChoiceChips(
+      [
+        { value: 'territorio', label: 'Censo en auto (territorio)', iconName: 'map' },
+        { value: 'datos_sordos', label: 'Datos sordos (lista)', iconName: 'users' },
+      ],
+      initialTipo,
+      (val) => syncTipoSections(val)
+    );
+    syncTipoSections(initialTipo);
+
+    const quickPresetsRow = !isEdit
+      ? el(
+          'div',
+          { className: 'outing-quick-presets' },
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn-outline btn-xs',
+              onClick: () => {
+                inFecha.value = nextWeekdayIso(4);
+                inHora.value = '16:00';
+                tipoChips.setValue('territorio', true);
+                if (!inPunto.value.trim()) inPunto.value = 'Por definir';
+                inNotas.value = 'Censo en auto';
+              },
+            },
+            icon('calendar', { size: 12 }),
+            el('span', { text: 'Jueves 16:00 · Censo en auto' })
+          ),
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn-outline btn-xs',
+              onClick: () => {
+                inFecha.value = nextWeekdayIso(0);
+                inHora.value = '11:00';
+                tipoChips.setValue('datos_sordos', true);
+                if (!inPunto.value.trim()) inPunto.value = 'Por definir';
+                inNotas.value = 'Datos sordos';
+              },
+            },
+            icon('users', { size: 12 }),
+            el('span', { text: 'Domingo 11:00 · Datos sordos' })
+          )
+        )
+      : null;
+
+    const estadoChips = createChoiceChips(
+      [
+        { value: 'programada', label: 'Programada', iconName: 'calendar' },
+        { value: 'realizada', label: 'Realizada', iconName: 'checkCircle' },
+        { value: 'cancelada', label: 'Cancelada', iconName: 'clock' },
+      ],
+      existing?.estado || 'programada'
+    );
 
     const btnSave = el('button', {
       type: 'button',
@@ -783,13 +1063,16 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       onClick: async () => {
         errorBox.classList.add('hidden');
         try {
+          const tipo = tipoChips.getValue();
           const payload = {
             fecha: inFecha.value,
             hora: inHora.value,
+            tipo,
             punto_encuentro: inPunto.value.trim(),
             punto_mapa_url: inPuntoUrl.value.trim(),
-            congregacion_id: selCong.value,
-            territorio_id: selTerr.value,
+            congregacion_id: tipo === 'datos_sordos' ? '' : selCong.value,
+            territorio_id: tipo === 'datos_sordos' ? '' : selTerr.value,
+            personas_ids: tipo === 'datos_sordos' ? Array.from(selectedPersonaIds) : [],
             estado: estadoChips.getValue(),
             encargado: inEncargado.value.trim(),
             notas: inNotas.value.trim(),
@@ -819,6 +1102,13 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
         'div',
         { className: 'admin-form-stack' },
         errorBox,
+        quickPresetsRow,
+        el(
+          'div',
+          { className: 'form-section' },
+          el('h3', { className: 'form-section-title', style: { display: 'flex', alignItems: 'center', gap: '7px' } }, icon('compass', { size: 15 }), el('span', { text: 'Modalidad de predicación' })),
+          tipoChips.node
+        ),
         el(
           'div',
           { className: 'form-section' },
@@ -831,18 +1121,8 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
           ),
           el('div', { className: 'field', style: { marginTop: '10px' } }, el('label', { className: 'field-label', for: 'sal-punto', text: 'Punto de encuentro *' }), inPunto)
         ),
-        el(
-          'div',
-          { className: 'form-section' },
-          el('h3', { className: 'form-section-title', style: { display: 'flex', alignItems: 'center', gap: '7px' } }, icon('map', { size: 15 }), el('span', { text: 'Territorio asignado' })),
-          el(
-            'div',
-            { className: 'form-grid-2' },
-            el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-cong', text: 'Congregación (opcional)' }), selCong),
-            el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-terr', text: 'Territorio (opcional)' }), selTerr)
-          ),
-          terrPreview
-        ),
+        territorioSection,
+        datosSordosSection,
         isEdit
           ? el(
               'div',
@@ -1615,7 +1895,9 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
   // ==========================================================================
 
   function renderOutingCard(salida, { featured = false } = {}) {
-    const terr = salida.territorio;
+    const isDatosSordos = salida.tipo === 'datos_sordos';
+    const terr = isDatosSordos ? null : salida.territorio;
+    const personasVisitar = isDatosSordos ? (salida.personas_visitar || []) : [];
     const deafCount = terr?.personas_dentro?.length || 0;
     const mzCount = (terr?.manzanas || []).length;
     const meetingUrl = buildMeetingMapsUrl(salida);
@@ -1627,7 +1909,24 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
 
     const pills = [];
     if (shortNote) {
-      pills.push(el('span', { className: 'comm-chip' }, icon('tag', { size: 13 }), el('span', { text: shortNote })));
+      pills.push(
+        el(
+          'span',
+          { className: `comm-chip ${isDatosSordos ? 'is-lsch' : ''}`.trim() },
+          icon(isDatosSordos ? 'lsch' : 'tag', { size: 13 }),
+          el('span', { text: shortNote })
+        )
+      );
+    } else if (isDatosSordos) {
+      pills.push(el('span', { className: 'comm-chip is-lsch' }, icon('lsch', { size: 13 }), el('span', { text: 'Datos sordos' })));
+    }
+    if (isDatosSordos && personasVisitar.length) {
+      for (const p of personasVisitar.slice(0, 3)) {
+        pills.push(el('span', { className: 'comm-chip' }, icon('user', { size: 12 }), el('span', { text: fullName(p) })));
+      }
+      if (personasVisitar.length > 3) {
+        pills.push(el('span', { className: 'comm-chip is-muted', text: `+${personasVisitar.length - 3} más` }));
+      }
     }
     if (terr) {
       if (terr.estado === 'completado') {
@@ -1686,7 +1985,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
         { className: 'outing-facts' },
         el('div', { className: 'outing-fact' }, icon('clock', { size: 15 }), el('strong', { text: salida.hora || '—' })),
         el('div', { className: 'outing-fact' }, icon('pin', { size: 15 }), el('span', { text: formatOutingPointLabel(salida) })),
-        el('div', { className: 'outing-fact' }, icon('map', { size: 15 }), el('span', { text: formatOutingTerritoryLabel(salida) })),
+        el('div', { className: 'outing-fact' }, icon(isDatosSordos ? 'users' : 'map', { size: 15 }), el('span', { text: formatOutingTargetLabel(salida) })),
         salida.encargado
           ? el('div', { className: 'outing-fact' }, icon('user', { size: 15 }), el('span', { text: salida.encargado }))
           : null
@@ -1707,12 +2006,38 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
               el('span', { text: 'Ver territorio' })
             )
           : null,
-        el('button', {
-          type: 'button',
-          className: 'btn btn-outline btn-sm',
-          text: 'Ver detalles',
-          onClick: () => openSalidaDetailModal(salida),
-        }),
+        isDatosSordos && personasVisitar.length
+          ? el(
+              'button',
+              {
+                type: 'button',
+                className: `btn ${featured ? 'btn-primary' : 'btn-secondary'} btn-sm`,
+                onClick: () => openSalidaDetailModal(salida),
+              },
+              icon('users', { size: 15 }),
+              el('span', { text: `Ver lista (${personasVisitar.length})` })
+            )
+          : null,
+        isDatosSordos && !personasVisitar.length && isAdmin
+          ? el(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn-secondary btn-sm',
+                onClick: () => openSalidaFormModal(salida),
+              },
+              icon('users', { size: 14 }),
+              el('span', { text: 'Elegir sordos' })
+            )
+          : null,
+        !isDatosSordos || !personasVisitar.length
+          ? el('button', {
+              type: 'button',
+              className: 'btn btn-outline btn-sm',
+              text: 'Ver detalles',
+              onClick: () => openSalidaDetailModal(salida),
+            })
+          : null,
         meetingUrl
           ? el(
               'a',

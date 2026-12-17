@@ -188,14 +188,21 @@ export async function renderDashboardView(container, { navigateTo }) {
                 ? ' · Punto de salida por definir'
                 : ` · ${proxSalida.punto_encuentro}`,
             }),
-            proxSalida.territorio
-              ? el('span', { className: 'text-muted', text: ` · ${proxSalida.territorio.nombre} (${proxSalida.congregacion_nombre})` })
-              : el('span', {
+            proxSalida.tipo === 'datos_sordos'
+              ? el('span', {
                   className: 'text-muted',
-                  text: proxSalida.congregacion_nombre
-                    ? ` · ${proxSalida.congregacion_nombre} (territorio por definir)`
-                    : ' · Territorio por definir',
-                }),
+                  text: (proxSalida.personas_visitar || []).length
+                    ? ` · Lista de sordos (${proxSalida.personas_visitar.length} a visitar)`
+                    : ' · Lista de sordos por definir',
+                })
+              : proxSalida.territorio
+                ? el('span', { className: 'text-muted', text: ` · ${proxSalida.territorio.nombre} (${proxSalida.congregacion_nombre})` })
+                : el('span', {
+                    className: 'text-muted',
+                    text: proxSalida.congregacion_nombre
+                      ? ` · ${proxSalida.congregacion_nombre} (territorio por definir)`
+                      : ' · Territorio por definir',
+                  }),
             proxSalida.notas
               ? el('span', {
                   className: 'text-muted',
