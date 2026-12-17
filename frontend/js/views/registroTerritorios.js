@@ -700,7 +700,8 @@ export async function renderRegistroTerritoriosView(container, { navigateTo } = 
       initialUsuarioId: terr.encargado_usuario_id || null,
       initialName: terr.encargado || '',
       emptyLabel: 'Sin asignar',
-      placeholder: 'Nombre de quien lo trabajó…',
+      placeholder: 'Nombre del hermano encargado…',
+      genderFilter: 'M',
     });
     const inNotas = el('textarea', {
       id: 'reg-notas',
@@ -737,7 +738,7 @@ export async function renderRegistroTerritoriosView(container, { navigateTo } = 
           )
         )
       ),
-      el('div', { className: 'field', style: { marginTop: '8px' } }, el('label', { className: 'field-label', for: 'reg-encargado', text: 'Encargado (cuenta de usuario)' }), encargadoPicker.node),
+      el('div', { className: 'field', style: { marginTop: '8px' } }, el('label', { className: 'field-label', for: 'reg-encargado', text: 'Encargado de territorio (hermanos)' }), encargadoPicker.node),
       el('div', { className: 'field', style: { marginTop: '8px' } }, el('label', { className: 'field-label', for: 'reg-notas', text: 'Notas / pendientes' }), inNotas),
       el(
         'div',

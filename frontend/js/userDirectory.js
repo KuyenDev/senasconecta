@@ -18,7 +18,28 @@ function normalizeLookupName(value) {
     .trim();
 }
 
-export function getRegisteredUsers() {
+export function normalizeUserGender(value) {
+  const v = normalizeLookupName(value);
+  if (v === 'f' || v === 'mujer' || v === 'femenino' || v === 'hermana') {
+    return 'F';
+  }
+  return 'M';
+}
+
+export function getGenderLabel(genero) {
+  return normalizeUserGender(genero) === 'F' ? 'Mujer' : 'Hombre';
+}
+
+const BROTHER_ONLY_MEETING_RE =
+  /\b(presidente|oracion|discurso|discursante|orador|conductor|lector|tesoros|perlas|lectura|necesidades|vida cristiana|estudio biblico|atalaya|organizador|encargado|capitan|superintendente|anuncios|acomodador|video|audio|zoom)\b/i;
+
+export function isBrotherOnlyMeetingPart(partText) {
+  const clean = normalizeLookupName(partText);
+  if (!clean) return false;
+  return BROTHER_ONLY_MEETING_RE.test(clean);
+}
+
+export function getRegisteredUsers({ gender = null } = {}) {
   const list = Array.isArray(state.usuarios) ? [...state.usuarios] : [];
   // Asegurar que el usuario autenticado actual esté reflejado con su última foto/nombre
   const current = state.auth?.user;
@@ -30,7 +51,13 @@ export function getRegisteredUsers() {
       list.push(current);
     }
   }
-  return list.sort((a, b) =>
+  const normalized = list.map((u) => ({
+    ...u,
+    genero: normalizeUserGender(u.genero),
+  }));
+  const filterNorm = gender === 'M' || gender === 'F' ? gender : null;
+  const filtered = filterNorm ? normalized.filter((u) => u.genero === filterNorm) : normalized;
+  return filtered.sort((a, b) =>
     String(a.fullName || a.nombre || '').localeCompare(String(b.fullName || b.nombre || ''), 'es')
   );
 }
@@ -148,35 +175,112 @@ export function createUserPicker({
   emptyLabel = 'Sin asignar',
   allowCustom = true,
   compact = false,
+  genderFilter = null,
+  groupByGender = false,
   onChange = null,
 } = {}) {
-  const users = getRegisteredUsers();
-  const initialResolved = resolveAssignedUser({ usuarioId: initialUsuarioId, name: initialName });
+  let activeGenderFilter = genderFilter === 'M' || genderFilter === 'F' ? genderFilter : null;
+  const allUsers = getRegisteredUsers();
 
   const previewHost = el('span', { className: 'user-picker-preview' });
-  const selectEl = el(
-    'select',
-    {
-      ...(id ? { id } : {}),
-      className: `select ${compact ? 'input-sm' : ''} user-picker-select`.trim(),
-      ariaLabel: emptyLabel,
-    },
-    el('option', { value: '', text: emptyLabel }),
-    users.map((u) =>
-      el('option', {
-        value: `user:${u.id}`,
-        text: u.fullName || `${u.nombre || ''} ${u.apellido || ''}`.trim(),
-      })
-    ),
-    allowCustom ? el('option', { value: '__custom__', text: 'Otro nombre (escribir)…' }) : null
-  );
+  const selectEl = el('select', {
+    ...(id ? { id } : {}),
+    className: `select ${compact ? 'input-sm' : ''} user-picker-select`.trim(),
+    ariaLabel: emptyLabel,
+  });
 
   const customInput = el('input', {
     type: 'text',
     className: `input ${compact ? 'input-sm' : ''} user-picker-custom hidden`.trim(),
     placeholder,
-    value: !initialResolved.isLinked ? initialResolved.displayName : '',
+    value: '',
   });
+
+  function getFilteredUsers() {
+    if (!activeGenderFilter) return allUsers;
+    return allUsers.filter((u) => normalizeUserGender(u.genero) === activeGenderFilter);
+  }
+
+  function rebuildOptions(preserveUserId = null) {
+    const currentVal = selectEl.value;
+    selectEl.textContent = '';
+    selectEl.appendChild(el('option', { value: '', text: emptyLabel }));
+
+    const filtered = getFilteredUsers();
+    const filteredIds = new Set(filtered.map((u) => Number(u.id)));
+
+    if (!activeGenderFilter && groupByGender) {
+      const men = filtered.filter((u) => normalizeUserGender(u.genero) === 'M');
+      const women = filtered.filter((u) => normalizeUserGender(u.genero) === 'F');
+      if (men.length && women.length) {
+        const gMen = el(
+          'optgroup',
+          { label: 'Hermanos (hombres)' },
+          men.map((u) =>
+            el('option', {
+              value: `user:${u.id}`,
+              text: u.fullName || `${u.nombre || ''} ${u.apellido || ''}`.trim(),
+            })
+          )
+        );
+        const gWomen = el(
+          'optgroup',
+          { label: 'Hermanas (mujeres)' },
+          women.map((u) =>
+            el('option', {
+              value: `user:${u.id}`,
+              text: u.fullName || `${u.nombre || ''} ${u.apellido || ''}`.trim(),
+            })
+          )
+        );
+        selectEl.appendChild(gMen);
+        selectEl.appendChild(gWomen);
+      } else {
+        for (const u of filtered) {
+          selectEl.appendChild(
+            el('option', {
+              value: `user:${u.id}`,
+              text: u.fullName || `${u.nombre || ''} ${u.apellido || ''}`.trim(),
+            })
+          );
+        }
+      }
+    } else {
+      for (const u of filtered) {
+        selectEl.appendChild(
+          el('option', {
+            value: `user:${u.id}`,
+            text: u.fullName || `${u.nombre || ''} ${u.apellido || ''}`.trim(),
+          })
+        );
+      }
+      if (activeGenderFilter === 'M' && !filtered.length) {
+        selectEl.appendChild(el('option', { value: '', text: 'Sin hermanos registrados', disabled: true }));
+      }
+    }
+
+    // Conservar selección heredada si existía previamente fuera del filtro actual
+    const keepId = Number(preserveUserId);
+    if (Number.isInteger(keepId) && keepId > 0 && !filteredIds.has(keepId)) {
+      const legacy = allUsers.find((u) => Number(u.id) === keepId);
+      if (legacy) {
+        selectEl.appendChild(
+          el('option', {
+            value: `user:${legacy.id}`,
+            text: `${legacy.fullName || `${legacy.nombre || ''} ${legacy.apellido || ''}`.trim()} (actual)`,
+          })
+        );
+      }
+    }
+
+    if (allowCustom) {
+      selectEl.appendChild(el('option', { value: '__custom__', text: 'Otro nombre (escribir)…' }));
+    }
+
+    if (currentVal && Array.from(selectEl.options).some((opt) => opt.value === currentVal)) {
+      selectEl.value = currentVal;
+    }
+  }
 
   function updatePreview() {
     previewHost.textContent = '';
@@ -196,7 +300,8 @@ export function createUserPicker({
 
   function applyValue({ usuarioId = null, name = '' } = {}, notify = false) {
     const resolved = resolveAssignedUser({ usuarioId, name });
-    if (resolved.isLinked && users.some((u) => Number(u.id) === resolved.usuarioId)) {
+    rebuildOptions(resolved.isLinked ? resolved.usuarioId : null);
+    if (resolved.isLinked && allUsers.some((u) => Number(u.id) === resolved.usuarioId)) {
       selectEl.value = `user:${resolved.usuarioId}`;
       customInput.value = '';
       customInput.classList.add('hidden');
@@ -219,7 +324,7 @@ export function createUserPicker({
     const val = selectEl.value;
     if (val.startsWith('user:')) {
       const uid = Number(val.slice(5));
-      const found = users.find((u) => Number(u.id) === uid);
+      const found = allUsers.find((u) => Number(u.id) === uid);
       return {
         usuario_id: found ? Number(found.id) : null,
         nombre: found ? found.fullName || `${found.nombre || ''} ${found.apellido || ''}`.trim() : '',
@@ -232,6 +337,24 @@ export function createUserPicker({
       };
     }
     return { usuario_id: null, nombre: '' };
+  }
+
+  function setGenderFilter(nextFilter) {
+    const normalized = nextFilter === 'M' || nextFilter === 'F' ? nextFilter : null;
+    if (normalized === activeGenderFilter) return;
+    const prev = getValue();
+    activeGenderFilter = normalized;
+    rebuildOptions(prev.usuario_id);
+    if (prev.usuario_id) {
+      const found = allUsers.find((u) => Number(u.id) === prev.usuario_id);
+      if (found && activeGenderFilter && normalizeUserGender(found.genero) !== activeGenderFilter) {
+        selectEl.value = '';
+        updatePreview();
+        if (typeof onChange === 'function') onChange(getValue());
+        return;
+      }
+    }
+    updatePreview();
   }
 
   selectEl.addEventListener('change', () => {
@@ -262,5 +385,6 @@ export function createUserPicker({
     node,
     getValue,
     setValue: (next) => applyValue(next, false),
+    setGenderFilter,
   };
 }

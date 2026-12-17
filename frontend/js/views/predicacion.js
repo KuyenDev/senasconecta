@@ -1002,6 +1002,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       initialName: existing?.encargado || '',
       emptyLabel: 'Sin asignar / Por definir',
       placeholder: 'Nombre del hermano encargado…',
+      genderFilter: 'M',
     });
     const inNotas = el('textarea', {
       id: 'sal-notas',
@@ -1164,7 +1165,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
             'div',
             { style: { display: 'grid', gap: '10px' } },
             el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-punto-url', text: 'Google Maps del punto de encuentro' }), inPuntoUrl),
-            el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-encargado', text: 'Encargado (cuenta de usuario)' }), encargadoPicker.node),
+            el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-encargado', text: 'Encargado / Capitán (hermanos)' }), encargadoPicker.node),
             el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-notas', text: 'Notas' }), inNotas)
           )
         )

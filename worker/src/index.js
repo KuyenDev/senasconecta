@@ -114,6 +114,22 @@ function computeInitials(nombre, apellido) {
   return `${first}${second}`.toUpperCase() || 'SO';
 }
 
+function normalizeGender(value) {
+  const v = String(value ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+  if (v === 'f' || v === 'mujer' || v === 'femenino' || v === 'hermana') {
+    return 'F';
+  }
+  return 'M';
+}
+
+function genderLabelEs(genero) {
+  return normalizeGender(genero) === 'F' ? 'Mujer' : 'Hombre';
+}
+
 function serializeUser(row) {
   if (!row) return null;
   const nombre = normalizeNamePart(row.nombre);
@@ -125,6 +141,7 @@ function serializeUser(row) {
     fullName: `${nombre} ${apellido}`.trim(),
     initials: computeInitials(nombre, apellido),
     role: row.role === 'admin' ? 'admin' : 'member',
+    genero: normalizeGender(row.genero),
     avatar_data: String(row.avatar_data || ''),
   };
 }
@@ -272,7 +289,7 @@ async function getAuthenticatedSession(request, env) {
   // Sesión de cuenta registrada en tabla `usuarios`
   if (payload.uid) {
     const row = await env.DB.prepare(
-      'SELECT id, nombre, apellido, login_key, role, avatar_data, token_version, activo FROM usuarios WHERE id = ?'
+      'SELECT id, nombre, apellido, login_key, role, genero, avatar_data, token_version, activo FROM usuarios WHERE id = ?'
     )
       .bind(Number(payload.uid))
       .first();
@@ -413,7 +430,7 @@ async function readFullDataset(env) {
     env.DB.prepare('SELECT data_json FROM salidas ORDER BY fecha ASC'),
     env.DB.prepare('SELECT data_json FROM reuniones ORDER BY fecha ASC'),
     env.DB.prepare(
-      'SELECT id, nombre, apellido, role, avatar_data FROM usuarios WHERE activo = 1 ORDER BY LOWER(nombre) ASC, LOWER(apellido) ASC'
+      'SELECT id, nombre, apellido, role, genero, avatar_data FROM usuarios WHERE activo = 1 ORDER BY LOWER(nombre) ASC, LOWER(apellido) ASC'
     ),
   ]);
 
@@ -543,7 +560,7 @@ async function handleAccountSignIn(request, env, origin) {
 
   const loginKey = buildLoginKey(nombre, apellido);
   const row = await env.DB.prepare(
-    'SELECT id, nombre, apellido, login_key, role, password_salt, password_hash, password_enc, password_iv, initial_password_enc, initial_password_iv, avatar_data, token_version, activo FROM usuarios WHERE login_key = ? AND activo = 1'
+    'SELECT id, nombre, apellido, login_key, role, genero, password_salt, password_hash, password_enc, password_iv, initial_password_enc, initial_password_iv, avatar_data, token_version, activo FROM usuarios WHERE login_key = ? AND activo = 1'
   )
     .bind(loginKey)
     .first();
@@ -639,7 +656,7 @@ async function handleUpdateOwnProfile(request, env, session, origin) {
     .run();
 
   const updatedRow = await env.DB.prepare(
-    'SELECT id, nombre, apellido, login_key, role, avatar_data, token_version, activo FROM usuarios WHERE id = ?'
+    'SELECT id, nombre, apellido, login_key, role, genero, avatar_data, token_version, activo FROM usuarios WHERE id = ?'
   )
     .bind(Number(session.uid))
     .first();
@@ -678,7 +695,7 @@ async function handleChangeOwnPassword(request, env, session, origin) {
   }
 
   const row = await env.DB.prepare(
-    'SELECT id, nombre, apellido, role, password_salt, password_hash, avatar_data, token_version FROM usuarios WHERE id = ? AND activo = 1'
+    'SELECT id, nombre, apellido, role, genero, password_salt, password_hash, avatar_data, token_version FROM usuarios WHERE id = ? AND activo = 1'
   )
     .bind(Number(session.uid))
     .first();
@@ -745,7 +762,7 @@ async function handleChangeOwnPassword(request, env, session, origin) {
 
 async function handleListUsers(env, origin) {
   const { results } = await env.DB.prepare(
-    'SELECT id, nombre, apellido, role, CASE WHEN LENGTH(avatar_data) > 0 THEN 1 ELSE 0 END AS has_avatar, CASE WHEN LENGTH(initial_password_enc) > 0 THEN 1 ELSE 0 END AS has_initial_pwd, activo, created_at, updated_at FROM usuarios ORDER BY id ASC'
+    'SELECT id, nombre, apellido, role, genero, CASE WHEN LENGTH(avatar_data) > 0 THEN 1 ELSE 0 END AS has_avatar, CASE WHEN LENGTH(initial_password_enc) > 0 THEN 1 ELSE 0 END AS has_initial_pwd, activo, created_at, updated_at FROM usuarios ORDER BY id ASC'
   ).all();
   const items = (results || []).map((r) => ({
     id: Number(r.id),
@@ -754,6 +771,7 @@ async function handleListUsers(env, origin) {
     fullName: `${r.nombre} ${r.apellido}`.trim(),
     initials: computeInitials(r.nombre, r.apellido),
     role: r.role === 'admin' ? 'admin' : 'member',
+    genero: normalizeGender(r.genero),
     hasAvatar: Boolean(r.has_avatar),
     canResetOriginal: Boolean(r.has_initial_pwd),
     activo: Boolean(r.activo),
@@ -768,7 +786,16 @@ async function handleCreateUser(request, env, session, origin) {
   const nombre = normalizeNamePart(body.nombre);
   const apellido = normalizeNamePart(body.apellido);
   const password = String(body.password ?? '');
-  const role = body.role === 'admin' ? 'admin' : 'member';
+  const genero = normalizeGender(body.genero);
+  const requestedRole = body.role === 'admin' ? 'admin' : 'member';
+  if (genero === 'F' && requestedRole === 'admin') {
+    return jsonResponse(
+      { error: 'Los permisos de organización y administración corresponden solo a cuentas de hermanos (hombres).' },
+      400,
+      origin
+    );
+  }
+  const role = genero === 'F' ? 'member' : requestedRole;
 
   if (!nombre || !apellido) {
     return jsonResponse({ error: 'Ingresa nombre y apellido.' }, 400, origin);
@@ -792,14 +819,15 @@ async function handleCreateUser(request, env, session, origin) {
   const now = new Date().toISOString();
 
   await env.DB.prepare(
-    `INSERT INTO usuarios (nombre, apellido, login_key, role, password_salt, password_hash, password_enc, password_iv, initial_password_enc, initial_password_iv, avatar_data, token_version, activo, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 1, 1, ?, ?)`
+    `INSERT INTO usuarios (nombre, apellido, login_key, role, genero, password_salt, password_hash, password_enc, password_iv, initial_password_enc, initial_password_iv, avatar_data, token_version, activo, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 1, 1, ?, ?)`
   )
     .bind(
       nombre,
       apellido,
       loginKey,
       role,
+      genero,
       saltHex,
       hashHex,
       vault.encHex,
@@ -812,7 +840,7 @@ async function handleCreateUser(request, env, session, origin) {
     .run();
 
   const created = await env.DB.prepare(
-    'SELECT id, nombre, apellido, role, avatar_data FROM usuarios WHERE login_key = ?'
+    'SELECT id, nombre, apellido, role, genero, avatar_data FROM usuarios WHERE login_key = ?'
   )
     .bind(loginKey)
     .first();
@@ -822,9 +850,74 @@ async function handleCreateUser(request, env, session, origin) {
     env,
     session.user?.fullName || 'Administrador',
     'create_user',
-    `Creó cuenta: ${nombre} ${apellido} (${role === 'admin' ? 'Administrador' : 'Consulta'})`
+    `Creó cuenta: ${nombre} ${apellido} (${genderLabelEs(genero)} · ${role === 'admin' ? 'Administrador' : 'Consulta'})`
   );
   return jsonResponse({ ok: true, user: serializeUser(created) }, 201, origin);
+}
+
+async function handleUpdateUser(userId, request, env, session, origin) {
+  const targetId = Number(userId);
+  if (!Number.isInteger(targetId) || targetId <= 0) {
+    return jsonResponse({ error: 'ID de usuario inválido.' }, 400, origin);
+  }
+  const target = await env.DB.prepare(
+    'SELECT id, nombre, apellido, role, genero, avatar_data, token_version FROM usuarios WHERE id = ?'
+  )
+    .bind(targetId)
+    .first();
+  if (!target) {
+    return jsonResponse({ error: 'Usuario no encontrado.' }, 404, origin);
+  }
+
+  const body = await readJsonBody(request);
+  const nextGenero = body.genero !== undefined ? normalizeGender(body.genero) : normalizeGender(target.genero);
+  let nextRole = body.role !== undefined ? (body.role === 'admin' ? 'admin' : 'member') : target.role === 'admin' ? 'admin' : 'member';
+
+  if (targetId === Number(session.uid)) {
+    if (nextRole !== 'admin') {
+      return jsonResponse({ error: 'No puedes quitarte el rol de administrador a tu propia cuenta.' }, 400, origin);
+    }
+    if (nextGenero === 'F') {
+      return jsonResponse({ error: 'Tu cuenta activa es administradora; no puede cambiar a Mujer.' }, 400, origin);
+    }
+  }
+
+  if (nextGenero === 'F' && nextRole === 'admin') {
+    if (body.role === 'admin') {
+      return jsonResponse(
+        { error: 'Los permisos de organización y administración corresponden solo a cuentas de hermanos (hombres).' },
+        400,
+        origin
+      );
+    }
+    nextRole = 'member';
+  }
+
+  const roleChanged = nextRole !== (target.role === 'admin' ? 'admin' : 'member');
+  const nextTv = roleChanged ? Number(target.token_version || 1) + 1 : Number(target.token_version || 1);
+  const now = new Date().toISOString();
+
+  await env.DB.prepare(
+    'UPDATE usuarios SET genero = ?, role = ?, token_version = ?, updated_at = ? WHERE id = ?'
+  )
+    .bind(nextGenero, nextRole, nextTv, now, targetId)
+    .run();
+
+  const updated = await env.DB.prepare(
+    'SELECT id, nombre, apellido, role, genero, avatar_data FROM usuarios WHERE id = ?'
+  )
+    .bind(targetId)
+    .first();
+  const user = serializeUser(updated);
+
+  await bumpDatasetRevision(env);
+  await logAudit(
+    env,
+    session.user?.fullName || 'Administrador',
+    'update_user',
+    `Actualizó cuenta: ${user.fullName} (${genderLabelEs(user.genero)} · ${user.role === 'admin' ? 'Administrador' : 'Consulta'})`
+  );
+  return jsonResponse({ ok: true, user }, 200, origin);
 }
 
 async function handleResetUserPassword(userId, env, session, origin) {
@@ -1222,14 +1315,23 @@ export default {
         return await handleResetUserPassword(resetUserMatch[1], env, session, origin);
       }
 
-      const delUserMatch = /^\/api\/admin\/users\/(\d+)$/.exec(path);
-      if (request.method === 'DELETE' && delUserMatch) {
+      const userItemMatch = /^\/api\/admin\/users\/(\d+)$/.exec(path);
+      if (request.method === 'PUT' && userItemMatch) {
         const session = await getAuthenticatedSession(request, env);
         if (!session) return jsonResponse({ error: 'No autenticado.' }, 401, origin);
         if (session.role !== 'admin') {
           return jsonResponse({ error: 'Acceso exclusivo de administradores.' }, 403, origin);
         }
-        return await handleDeleteUser(delUserMatch[1], env, session, origin);
+        return await handleUpdateUser(userItemMatch[1], request, env, session, origin);
+      }
+
+      if (request.method === 'DELETE' && userItemMatch) {
+        const session = await getAuthenticatedSession(request, env);
+        if (!session) return jsonResponse({ error: 'No autenticado.' }, 401, origin);
+        if (session.role !== 'admin') {
+          return jsonResponse({ error: 'Acceso exclusivo de administradores.' }, 403, origin);
+        }
+        return await handleDeleteUser(userItemMatch[1], env, session, origin);
       }
 
       if (request.method === 'GET' && path === '/api/admin/audit') {

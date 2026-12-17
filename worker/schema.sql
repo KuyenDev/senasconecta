@@ -87,6 +87,7 @@ CREATE TABLE IF NOT EXISTS usuarios (
   apellido TEXT NOT NULL,
   login_key TEXT NOT NULL UNIQUE,
   role TEXT NOT NULL DEFAULT 'member',
+  genero TEXT NOT NULL DEFAULT 'M',
   password_salt TEXT NOT NULL,
   password_hash TEXT NOT NULL,
   password_enc TEXT NOT NULL DEFAULT '',

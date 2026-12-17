@@ -400,8 +400,9 @@ export async function listAdminUsers(token) {
   return Array.isArray(data?.items) ? data.items : [];
 }
 
-export async function createAdminUser({ token, nombre, apellido, password, role = 'member' } = {}) {
+export async function createAdminUser({ token, nombre, apellido, password, role = 'member', genero = 'M' } = {}) {
   const sessionToken = token || loadCloudSession()?.token;
+  const cleanGenero = String(genero || 'M').trim().toUpperCase() === 'F' ? 'F' : 'M';
   const { data } = await cloudFetch('/api/admin/users', {
     method: 'POST',
     token: sessionToken,
@@ -409,8 +410,26 @@ export async function createAdminUser({ token, nombre, apellido, password, role 
       nombre: String(nombre ?? '').trim(),
       apellido: String(apellido ?? '').trim(),
       password: String(password ?? ''),
-      role: role === 'admin' ? 'admin' : 'member',
+      genero: cleanGenero,
+      role: cleanGenero === 'F' ? 'member' : role === 'admin' ? 'admin' : 'member',
     },
+  });
+  return data.user;
+}
+
+export async function updateAdminUser({ token, userId, genero, role } = {}) {
+  const sessionToken = token || loadCloudSession()?.token;
+  const body = {};
+  if (genero !== undefined) {
+    body.genero = String(genero).trim().toUpperCase() === 'F' ? 'F' : 'M';
+  }
+  if (role !== undefined) {
+    body.role = role === 'admin' ? 'admin' : 'member';
+  }
+  const { data } = await cloudFetch(`/api/admin/users/${Number(userId)}`, {
+    method: 'PUT',
+    token: sessionToken,
+    body,
   });
   return data.user;
 }

@@ -20,7 +20,12 @@ import {
   updateReunion,
 } from '../dataStore.js';
 import { icon } from '../icons.js';
-import { createUserPicker, renderUserChip, resolveAssignedUser } from '../userDirectory.js';
+import {
+  createUserPicker,
+  isBrotherOnlyMeetingPart,
+  renderUserChip,
+  resolveAssignedUser,
+} from '../userDirectory.js';
 import { clearNode, el, formatDate } from '../utils.js';
 
 let adminModalsPromise = null;
@@ -510,7 +515,10 @@ export function renderReunionesSection(host, {
   // Editor dinámico de filas Parte + Hermano/a (Intérpretes y Asignaciones)
   // ==========================================================================
 
-  function createRoleRowsEditor(initialRows, { partPlaceholder, personPlaceholder, addLabel }) {
+  function createRoleRowsEditor(
+    initialRows,
+    { partPlaceholder, personPlaceholder, addLabel, genderFilter = null, groupByGender = false, smartGenderByPart = false }
+  ) {
     const listHost = el('div', { className: 'reunion-role-editor-list' });
     let rows = (initialRows || []).map((r) => ({
       parte: r.parte || '',
@@ -527,6 +535,22 @@ export function renderReunionesSection(host, {
         return;
       }
       rows.forEach((row, idx) => {
+        const resolveRowFilter = (partText) =>
+          smartGenderByPart ? (isBrotherOnlyMeetingPart(partText) ? 'M' : null) : genderFilter;
+
+        const personPicker = createUserPicker({
+          initialUsuarioId: row.usuario_id || null,
+          initialName: row.persona || '',
+          emptyLabel: personPlaceholder,
+          placeholder: personPlaceholder,
+          compact: true,
+          genderFilter: resolveRowFilter(row.parte),
+          groupByGender,
+          onChange: (val) => {
+            row.usuario_id = val.usuario_id;
+            row.persona = val.nombre;
+          },
+        });
         const inParte = el('input', {
           type: 'text',
           className: 'input input-sm',
@@ -535,17 +559,9 @@ export function renderReunionesSection(host, {
           ariaLabel: partPlaceholder,
           onInput: () => {
             row.parte = inParte.value;
-          },
-        });
-        const personPicker = createUserPicker({
-          initialUsuarioId: row.usuario_id || null,
-          initialName: row.persona || '',
-          emptyLabel: personPlaceholder,
-          placeholder: personPlaceholder,
-          compact: true,
-          onChange: (val) => {
-            row.usuario_id = val.usuario_id;
-            row.persona = val.nombre;
+            if (smartGenderByPart) {
+              personPicker.setGenderFilter(resolveRowFilter(row.parte));
+            }
           },
         });
         const btnDel = el('button', {
@@ -643,6 +659,7 @@ export function renderReunionesSection(host, {
       initialName: existing?.discurso_orador || '',
       emptyLabel: 'Sin asignar / Video',
       placeholder: 'Nombre del discursante o referencia del video',
+      genderFilter: 'M',
     });
     const inDiscursoTitulo = el('input', {
       id: 'reu-disc-titulo',
@@ -679,6 +696,7 @@ export function renderReunionesSection(host, {
       partPlaceholder: 'Parte (ej. Discurso, Atalaya)',
       personPlaceholder: 'Intérprete',
       addLabel: 'Agregar intérprete',
+      groupByGender: true,
     });
 
     const interpretesSection = el(
@@ -692,6 +710,8 @@ export function renderReunionesSection(host, {
       partPlaceholder: 'Asignación (ej. Presidente, Oración)',
       personPlaceholder: 'Hermano/a asignado',
       addLabel: 'Agregar asignación',
+      smartGenderByPart: true,
+      groupByGender: true,
     });
 
     const videoPicker = createUserPicker({
@@ -700,6 +720,7 @@ export function renderReunionesSection(host, {
       initialName: existing?.equipo_tecnico?.video || '',
       emptyLabel: 'Sin asignar',
       placeholder: 'Quién maneja video / cámara',
+      genderFilter: 'M',
     });
     const audioZoomPicker = createUserPicker({
       id: 'reu-audio-zoom',
@@ -707,6 +728,7 @@ export function renderReunionesSection(host, {
       initialName: existing?.equipo_tecnico?.audio_zoom || '',
       emptyLabel: 'Sin asignar',
       placeholder: 'Quién atiende Zoom / audio',
+      genderFilter: 'M',
     });
     const acomodadorPicker = createUserPicker({
       id: 'reu-acomodador',
@@ -714,6 +736,7 @@ export function renderReunionesSection(host, {
       initialName: existing?.equipo_tecnico?.acomodador || '',
       emptyLabel: 'Sin asignar',
       placeholder: 'Apoyo / acomodador (opcional)',
+      genderFilter: 'M',
     });
 
     const inZoomUrl = el('input', {
@@ -961,7 +984,7 @@ export function renderReunionesSection(host, {
         el(
           'div',
           { className: 'form-section' },
-          el('h3', { className: 'form-section-title', style: { display: 'flex', alignItems: 'center', gap: '7px' } }, icon('video', { size: 15 }), el('span', { text: 'Video y apoyo técnico' })),
+          el('h3', { className: 'form-section-title', style: { display: 'flex', alignItems: 'center', gap: '7px' } }, icon('video', { size: 15 }), el('span', { text: 'Video y apoyo técnico (hermanos)' })),
           el(
             'div',
             { className: 'reunion-tech-grid' },
@@ -974,6 +997,11 @@ export function renderReunionesSection(host, {
           'div',
           { className: 'form-section' },
           el('h3', { className: 'form-section-title', style: { display: 'flex', alignItems: 'center', gap: '7px' } }, icon('list', { size: 15 }), el('span', { text: 'Asignaciones de la reunión' })),
+          el('p', {
+            className: 'field-hint',
+            style: { margin: '0 0 8px' },
+            text: 'Partes de dirección (Presidente, Oración, Atalaya, Tesoros, Lectura, Estudio) muestran solo hermanos (hombres).',
+          }),
           asignacionesEditor.node
         ),
         isEdit

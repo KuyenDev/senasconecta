@@ -25,8 +25,9 @@ import {
   isCloudBackendEnabled,
   listAdminUsers,
   resetAdminUserPassword,
+  updateAdminUser,
 } from '../cloudApi.js';
-import { downloadExportFile, openPersonDetailModal, showToast } from '../components.js';
+import { closeModal, downloadExportFile, openModal, openPersonDetailModal, showToast } from '../components.js';
 import {
   importRecordsIntoDraft,
   mergePersonas,
@@ -35,7 +36,7 @@ import {
 } from '../dataStore.js';
 import { icon } from '../icons.js';
 import { state } from '../state.js';
-import { createUserAvatarNode, resolveAssignedUser } from '../userDirectory.js';
+import { createUserAvatarNode, getGenderLabel, normalizeUserGender, resolveAssignedUser } from '../userDirectory.js';
 import {
   clearNode,
   createBadge,
@@ -659,12 +660,58 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
           btnToggleNewPwd.textContent = showing ? 'Ver' : 'Ocultar';
         },
       });
+      let newGenero = 'M';
+      const optNewRoleAdmin = el('option', {
+        value: 'admin',
+        text: 'Administrador (organizar predicación, reuniones y territorios)',
+      });
       const selNewRole = el(
         'select',
         { className: 'select' },
         el('option', { value: 'member', text: 'Cuenta personal (solo consulta)' }),
-        el('option', { value: 'admin', text: 'Administrador (puede editar todo)' })
+        optNewRoleAdmin
       );
+      const genderHint = el('p', {
+        className: 'field-hint',
+        style: { margin: '0' },
+        text: 'Los hombres pueden capitanear salidas, ser encargados de territorio, atender video/Zoom y organizar asignaciones.',
+      });
+
+      const btnGenM = el('button', {
+        type: 'button',
+        className: 'choice-chip is-active',
+        ariaPressed: 'true',
+        text: 'Hombre',
+      });
+      const btnGenF = el('button', {
+        type: 'button',
+        className: 'choice-chip',
+        ariaPressed: 'false',
+        text: 'Mujer',
+      });
+
+      function setNewGenero(next) {
+        newGenero = next === 'F' ? 'F' : 'M';
+        const isF = newGenero === 'F';
+        btnGenM.classList.toggle('is-active', !isF);
+        btnGenM.setAttribute('aria-pressed', String(!isF));
+        btnGenF.classList.toggle('is-active', isF);
+        btnGenF.setAttribute('aria-pressed', String(isF));
+        optNewRoleAdmin.disabled = isF;
+        if (isF) {
+          selNewRole.value = 'member';
+          genderHint.textContent =
+            'Las cuentas de hermanas (mujeres) quedan disponibles para interpretación LSCh y asignaciones generales de demostración.';
+        } else {
+          genderHint.textContent =
+            'Los hombres pueden capitanear salidas, ser encargados de territorio, atender video/Zoom y organizar asignaciones.';
+        }
+      }
+
+      btnGenM.addEventListener('click', () => setNewGenero('M'));
+      btnGenF.addEventListener('click', () => setNewGenero('F'));
+      const newGeneroRow = el('div', { className: 'choice-chips', role: 'group', ariaLabel: 'Sexo de la cuenta' }, btnGenM, btnGenF);
+
       const btnCreateUser = el('button', {
         type: 'button',
         className: 'btn btn-secondary btn-sm',
@@ -687,11 +734,14 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
               nombre,
               apellido,
               password,
-              role: selNewRole.value,
+              genero: newGenero,
+              role: newGenero === 'F' ? 'member' : selNewRole.value,
             });
             inNewNombre.value = '';
             inNewApellido.value = '';
             inNewPwd.value = '';
+            setNewGenero('M');
+            selNewRole.value = 'member';
             userFormMsg.className = 'alert alert-info';
             userFormMsg.textContent = `Cuenta creada para ${nombre} ${apellido}.`;
             showToast(`Cuenta de ${nombre} ${apellido} creada.`, 'success');
@@ -707,6 +757,116 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
           }
         },
       });
+
+      function openEditUserModal(targetUser) {
+        const isMe = Number(targetUser.id) === Number(state.auth.user?.id);
+        let editGenero = normalizeUserGender(targetUser.genero);
+        const modalErr = el('div', { className: 'alert alert-error hidden', role: 'alert' });
+        const optRoleAdmin = el('option', {
+          value: 'admin',
+          text: 'Administrador (organizar predicación, reuniones y territorios)',
+        });
+        const selEditRole = el(
+          'select',
+          { id: 'edit-user-role', className: 'select', disabled: isMe },
+          el('option', { value: 'member', text: 'Cuenta personal (solo consulta)' }),
+          optRoleAdmin
+        );
+        selEditRole.value = targetUser.role === 'admin' ? 'admin' : 'member';
+
+        const hintEl = el('p', { className: 'field-hint', style: { margin: 0 } });
+        const btnM = el('button', {
+          type: 'button',
+          className: 'choice-chip',
+          disabled: isMe,
+          text: 'Hombre',
+        });
+        const btnF = el('button', {
+          type: 'button',
+          className: 'choice-chip',
+          disabled: isMe,
+          text: 'Mujer',
+        });
+
+        function applyEditGenero(next) {
+          editGenero = next === 'F' ? 'F' : 'M';
+          const isF = editGenero === 'F';
+          btnM.classList.toggle('is-active', !isF);
+          btnM.setAttribute('aria-pressed', String(!isF));
+          btnF.classList.toggle('is-active', isF);
+          btnF.setAttribute('aria-pressed', String(isF));
+          optRoleAdmin.disabled = isF;
+          if (isF) {
+            selEditRole.value = 'member';
+            hintEl.textContent =
+              'Disponible para interpretación LSCh y asignaciones generales; no aparece como capitán de salida ni encargado de territorio.';
+          } else {
+            hintEl.textContent =
+              'Disponible para capitanear salidas, ser encargado de territorio, equipo técnico, discursos y organizar reuniones.';
+          }
+        }
+        btnM.addEventListener('click', () => applyEditGenero('M'));
+        btnF.addEventListener('click', () => applyEditGenero('F'));
+        applyEditGenero(editGenero);
+
+        const btnSaveEdit = el('button', {
+          type: 'button',
+          className: 'btn btn-primary',
+          text: 'Guardar cambios',
+          onClick: async () => {
+            modalErr.classList.add('hidden');
+            btnSaveEdit.disabled = true;
+            btnSaveEdit.textContent = 'Guardando…';
+            try {
+              await updateAdminUser({
+                token: state.auth.token,
+                userId: targetUser.id,
+                genero: editGenero,
+                role: editGenero === 'F' ? 'member' : selEditRole.value,
+              });
+              closeModal();
+              showToast(`Cuenta de ${targetUser.fullName} actualizada.`, 'success');
+              syncRemoteDataFromCloud({ forceReload: true }).catch(() => {});
+              loadUsersList();
+              loadAuditHistory();
+            } catch (err) {
+              modalErr.textContent = err.message || 'No se pudo actualizar la cuenta.';
+              modalErr.classList.remove('hidden');
+              btnSaveEdit.disabled = false;
+              btnSaveEdit.textContent = 'Guardar cambios';
+            }
+          },
+        });
+
+        openModal({
+          title: `Editar cuenta · ${targetUser.fullName}`,
+          size: 'sm',
+          body: el(
+            'div',
+            { style: { display: 'grid', gap: '12px' } },
+            modalErr,
+            el(
+              'div',
+              { className: 'field' },
+              el('label', { className: 'field-label', text: 'Sexo' }),
+              el('div', { className: 'choice-chips', role: 'group', ariaLabel: 'Sexo' }, btnM, btnF),
+              hintEl
+            ),
+            el(
+              'div',
+              { className: 'field' },
+              el('label', { className: 'field-label', for: 'edit-user-role', text: 'Permisos de la cuenta' }),
+              selEditRole
+            )
+          ),
+          footer: el(
+            'div',
+            { className: 'row-actions', style: { justifyContent: 'flex-end', width: '100%' } },
+            el('button', { type: 'button', className: 'btn btn-outline', text: 'Cancelar', onClick: () => closeModal() }),
+            btnSaveEdit
+          ),
+        });
+      }
 
       async function loadUsersList() {
         clearNode(usersBox);
@@ -724,6 +884,8 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
               { className: 'activity-list' },
               users.map((u) => {
                 const isMe = Number(u.id) === Number(state.auth.user?.id);
+                const gLabel = getGenderLabel(u.genero);
+                const isFemale = normalizeUserGender(u.genero) === 'F';
                 return el(
                   'li',
                   { className: 'activity-item' },
@@ -737,14 +899,24 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
                       el('strong', { style: { fontSize: '0.88rem' }, text: `${u.fullName}${isMe ? ' (Tú)' : ''}` }),
                       el('div', {
                         className: 'activity-meta',
-                        text: u.role === 'admin' ? 'Administrador' : 'Consulta',
+                        text: `${gLabel} · ${u.role === 'admin' ? 'Administrador' : 'Consulta'}`,
                       })
                     )
                   ),
                   el(
                     'div',
                     { className: 'row-actions' },
+                    createBadge(gLabel, isFemale ? 'badge-neutral' : 'badge-info'),
                     createBadge(u.role === 'admin' ? 'Admin' : 'Usuario', u.role === 'admin' ? 'badge-success' : 'badge-neutral'),
+                    !isMe
+                      ? el('button', {
+                          type: 'button',
+                          className: 'btn btn-outline btn-xs',
+                          text: 'Editar',
+                          title: 'Cambiar sexo o permisos de la cuenta',
+                          onClick: () => openEditUserModal(u),
+                        })
+                      : null,
                     !isMe && u.canResetOriginal
                       ? el('button', {
                           type: 'button',
@@ -842,7 +1014,10 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
                       item.action === 'change_password' ||
                       item.action === 'reset_user_password'
                       ? 'Seguridad'
-                      : item.action === 'user_signin' || item.action === 'create_user' || item.action === 'delete_user'
+                      : item.action === 'user_signin' ||
+                          item.action === 'create_user' ||
+                          item.action === 'update_user' ||
+                          item.action === 'delete_user'
                         ? 'Cuenta'
                         : 'D1',
                     item.action === 'change_group_code' ||
@@ -945,6 +1120,7 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
                 { style: { display: 'grid', gap: '8px', marginTop: '10px' } },
                 userFormMsg,
                 el('div', { className: 'access-name-grid' }, inNewNombre, inNewApellido),
+                el('div', { style: { display: 'grid', gap: '6px' } }, newGeneroRow, genderHint),
                 el('div', { style: { display: 'flex', gap: '8px' } }, inNewPwd, btnToggleNewPwd),
                 selNewRole,
                 el('div', { style: { display: 'flex', justifyContent: 'flex-end' } }, btnCreateUser)

@@ -649,7 +649,9 @@ export function openAccountSettingsModal({ onUpdated, onOpenSecurity } = {}) {
           el('span', {
             className: 'field-hint',
             style: { margin: 0 },
-            text: user.role === 'admin' ? 'Administrador · Guardado automático en la nube' : 'Cuenta personal · Modo consulta',
+            text: `${user.genero === 'F' ? 'Mujer' : 'Hombre'} · ${
+              user.role === 'admin' ? 'Administrador · Guardado automático en la nube' : 'Cuenta personal · Modo consulta'
+            }`,
           }),
           el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '4px' } }, btnPickPhoto, btnRemovePhoto),
           fileInput

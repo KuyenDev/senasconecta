@@ -493,6 +493,7 @@ export function normalizeSnapshot(raw) {
         fullName: full,
         initials: String(u.initials ?? '').trim() || `${nombre[0] || ''}${apellido[0] || ''}`.toUpperCase() || 'SO',
         role: u.role === 'admin' ? 'admin' : 'member',
+        genero: String(u.genero ?? 'M').trim().toUpperCase() === 'F' ? 'F' : 'M',
         avatar_data: String(u.avatar_data ?? '').trim(),
       };
     });

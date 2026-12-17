@@ -886,7 +886,8 @@ export async function renderCongregacionesView(container) {
         initialUsuarioId: terr.encargado_usuario_id || null,
         initialName: terr.encargado || '',
         emptyLabel: 'Sin asignar',
-        placeholder: 'Nombre de quien lo está trabajando…',
+        placeholder: 'Nombre del hermano encargado…',
+        genderFilter: 'M',
       });
       const inFecha = el('input', {
         id: 'td-fecha',
@@ -915,7 +916,7 @@ export async function renderCongregacionesView(container) {
         el(
           'div',
           { className: 'form-grid-2', style: { marginTop: '8px' } },
-          el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'td-encargado', text: 'Asignado (cuenta de usuario)' }), encargadoPicker.node),
+          el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'td-encargado', text: 'Encargado (hermanos)' }), encargadoPicker.node),
           el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'td-fecha', text: 'Última fecha trabajada' }), inFecha)
         ),
         el(
