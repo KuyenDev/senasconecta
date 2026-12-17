@@ -1491,11 +1491,11 @@ async function handleCreateProposal(request, env, session, origin) {
   } else if (['salida_crear', 'salida_editar', 'salida_eliminar'].includes(tipo)) {
     const canManagePredicacion =
       session.role === 'admin' || (user.genero === 'M' && Boolean(user.permisos?.predicacion));
-    if (!canManagePredicacion) {
-      return jsonResponse({ error: 'No tienes privilegio habilitado para organizar predicaciones.' }, 403, origin);
-    }
     const modeLabel = (t) => (t === 'zoom_cartas' ? 'Cartas / llamadas Zoom' : t === 'datos_sordos' ? 'Datos sordos' : 'Censo en auto');
     if (tipo === 'salida_crear') {
+      if (!canManagePredicacion) {
+        return jsonResponse({ error: 'No tienes privilegio habilitado para organizar predicaciones.' }, 403, origin);
+      }
       const sal = sanitizeSalidaPayload(payload.salida || payload, '', now);
       cleanPayload = { salida: sal };
       titulo = `Nueva predicación · ${sal.fecha} (${sal.hora})`;
@@ -1506,13 +1506,51 @@ async function handleCreateProposal(request, env, session, origin) {
       const existingRow = await env.DB.prepare('SELECT id, data_json FROM salidas WHERE id = ?').bind(targetId).first();
       if (!existingRow) return jsonResponse({ error: 'La salida indicada no existe.' }, 404, origin);
       const prevSal = JSON.parse(existingRow.data_json);
-      const sal = sanitizeSalidaPayload({ ...prevSal, ...(payload.salida || payload) }, targetId, now);
-      cleanPayload = { salida_id: targetId, salida: sal };
-      titulo = `Editar predicación · ${sal.fecha} (${sal.hora})`;
-      resumen = [modeLabel(sal.tipo), sal.punto_encuentro, sal.estado !== 'programada' ? `Estado: ${sal.estado}` : '', sal.encargado]
+      const isCaptainOfSalida =
+        Number(prevSal.encargado_usuario_id) === Number(user.id) ||
+        normalizeLoginText(prevSal.encargado) === normalizeLoginText(user.fullName);
+      if (!canManagePredicacion && !isCaptainOfSalida) {
+        return jsonResponse(
+          { error: 'Solo el capitán asignado o quien tenga privilegio de predicación puede actualizar esta salida.' },
+          403,
+          origin
+        );
+      }
+      const incoming = payload.salida || payload || {};
+      const reportNote = String(payload.notas_reporte || '').trim().slice(0, 600);
+      let nextSource;
+      if (canManagePredicacion) {
+        nextSource = { ...prevSal, ...incoming };
+      } else {
+        const mergedNotes = reportNote
+          ? prevSal.notas && !prevSal.notas.includes(reportNote)
+            ? `${prevSal.notas} · ${reportNote}`
+            : reportNote
+          : prevSal.notas || '';
+        nextSource = {
+          ...prevSal,
+          estado: 'realizada',
+          notas: mergedNotes,
+        };
+      }
+      const sal = sanitizeSalidaPayload(nextSource, targetId, now);
+      cleanPayload = { salida_id: targetId, salida: sal, ...(reportNote ? { notas_reporte: reportNote } : {}) };
+      titulo =
+        !canManagePredicacion || (prevSal.estado !== 'realizada' && sal.estado === 'realizada')
+          ? `Salida realizada · ${sal.fecha} (${sal.hora})`
+          : `Editar predicación · ${sal.fecha} (${sal.hora})`;
+      resumen = [
+        modeLabel(sal.tipo),
+        sal.punto_encuentro,
+        reportNote || (sal.estado !== 'programada' ? `Estado: ${sal.estado}` : ''),
+        sal.encargado,
+      ]
         .filter(Boolean)
         .join(' · ');
     } else if (tipo === 'salida_eliminar') {
+      if (!canManagePredicacion) {
+        return jsonResponse({ error: 'No tienes privilegio habilitado para organizar predicaciones.' }, 403, origin);
+      }
       const targetId = String(payload.salida_id || '').trim();
       if (!targetId) return jsonResponse({ error: 'Falta el identificador de la salida.' }, 400, origin);
       const existingRow = await env.DB.prepare('SELECT id, data_json FROM salidas WHERE id = ?').bind(targetId).first();

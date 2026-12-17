@@ -150,6 +150,34 @@ function renderProposalDetails(proposal) {
     );
   }
 
+  if (proposal.tipo === 'salida_crear' || proposal.tipo === 'salida_editar') {
+    const s = p.salida || {};
+    const modeLabel =
+      s.tipo === 'zoom_cartas' ? 'Cartas / llamadas Zoom' : s.tipo === 'datos_sordos' ? 'Datos sordos' : 'Censo en auto';
+    const estadoBadge =
+      s.estado === 'realizada'
+        ? createBadge('Marcar como realizada', 'badge-success')
+        : s.estado === 'cancelada'
+          ? createBadge('Cancelada', 'badge-danger')
+          : createBadge('Programada', 'badge-info');
+    return el(
+      'div',
+      { style: { display: 'grid', gap: '6px', marginTop: '6px' } },
+      el(
+        'div',
+        { className: 'outing-pills' },
+        estadoBadge,
+        createBadge(modeLabel, 'badge-neutral'),
+        s.punto_encuentro ? createBadge(s.punto_encuentro, 'badge-neutral') : null
+      ),
+      p.notas_reporte
+        ? el('div', { className: 'detail-note-callout', style: { margin: 0 } }, el('span', { text: p.notas_reporte }))
+        : s.notas
+          ? el('div', { className: 'activity-meta', text: s.notas })
+          : null
+    );
+  }
+
   if (proposal.tipo === 'anuncio_crear' || proposal.tipo === 'anuncio_editar') {
     const a = p.anuncio || {};
     return el(

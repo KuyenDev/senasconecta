@@ -245,6 +245,13 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
   const canManageTerritorios = Boolean(isAdmin || (isCloudBackendEnabled() && canCurrentUserManageTerritorios()));
   const canReportOutingTerritory = (salida) =>
     Boolean(!isAdmin && isCloudBackendEnabled() && salida?.territorio && (isCurrentUserCaptainOfSalida(salida) || canManageTerritorios));
+  const canProposeMarkOutingDone = (salida) =>
+    Boolean(
+      !isAdmin &&
+        isCloudBackendEnabled() &&
+        salida?.estado === 'programada' &&
+        (isCurrentUserCaptainOfSalida(salida) || canManagePredicacion)
+    );
   const preset = state.predicacionPreset || null;
   state.predicacionPreset = null;
 
@@ -781,6 +788,22 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
           el('span', { text: 'Reportar territorio' })
         )
       );
+    } else if (canProposeMarkOutingDone(salida)) {
+      footer.push(
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-secondary btn-sm',
+            onClick: () => {
+              closeModal();
+              openCaptainMarkOutingDoneModal(salida);
+            },
+          },
+          icon('checkCircle', { size: 14 }),
+          el('span', { text: 'Marcar realizada' })
+        )
+      );
     }
 
     if (terr) {
@@ -809,6 +832,103 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       title: 'Detalle de salida',
       body,
       footer,
+    });
+  }
+
+  function openCaptainMarkOutingDoneModal(salida) {
+    if (!salida) return;
+    const isZoom = salida.tipo === 'zoom_cartas';
+    const isDatos = salida.tipo === 'datos_sordos';
+    const modeText = isZoom ? 'Cartas / llamadas por Zoom' : isDatos ? 'Datos sordos' : 'Censo en auto';
+
+    const notesInput = el('textarea', {
+      className: 'input',
+      rows: 3,
+      maxlength: 500,
+      placeholder: isZoom
+        ? 'Opcional: resumen breve (ej. se escribieron cartas y se hicieron llamadas)…'
+        : 'Opcional: personas visitadas u observaciones de la salida…',
+    });
+    const errBox = el('div', { className: 'alert alert-error hidden' });
+
+    const body = el(
+      'div',
+      { style: { display: 'grid', gap: '12px' } },
+      el('div', {
+        className: 'alert alert-info',
+        text: 'Tu aviso quedará pendiente hasta que el administrador lo confirme.',
+      }),
+      el(
+        'div',
+        { className: 'detail-kv-grid' },
+        el(
+          'div',
+          { className: 'detail-kv' },
+          el('span', { className: 'detail-label', text: 'Salida' }),
+          el('strong', { text: `${formatOutingDayTitle(salida.fecha)} · ${salida.hora}` })
+        ),
+        el(
+          'div',
+          { className: 'detail-kv' },
+          el('span', { className: 'detail-label', text: 'Modalidad' }),
+          el('strong', { text: modeText })
+        )
+      ),
+      errBox,
+      el(
+        'div',
+        { className: 'field' },
+        el('label', { className: 'field-label', text: 'Observación de cierre (opcional)' }),
+        notesInput
+      )
+    );
+
+    const btnSubmit = el(
+      'button',
+      {
+        type: 'button',
+        className: 'btn btn-primary btn-sm',
+        onClick: async () => {
+          errBox.classList.add('hidden');
+          btnSubmit.disabled = true;
+          try {
+            await submitProposal({
+              tipo: 'salida_editar',
+              payload: {
+                salida_id: salida.id,
+                salida: { estado: 'realizada' },
+                notas_reporte: notesInput.value.trim(),
+              },
+            });
+            await syncRemoteDataFromCloud({ forceReload: true }).catch(() => {
+              state.meta = {
+                ...(state.meta || {}),
+                pending_proposals: Number(state.meta?.pending_proposals || 0) + 1,
+              };
+            });
+            closeModal();
+            showToast('Reporte enviado. Se marcará como realizada cuando el administrador lo confirme.', 'success');
+            await refreshAndRender();
+          } catch (err) {
+            errBox.textContent = err?.message || 'No se pudo enviar el reporte.';
+            errBox.classList.remove('hidden');
+          } finally {
+            btnSubmit.disabled = false;
+          }
+        },
+      },
+      icon('checkCircle', { size: 15 }),
+      el('span', { text: 'Enviar como realizada' })
+    );
+
+    openModal({
+      title: 'Marcar salida como realizada',
+      size: 'sm',
+      body,
+      footer: [
+        el('button', { type: 'button', className: 'btn btn-outline btn-sm', text: 'Cancelar', onClick: closeModal }),
+        btnSubmit,
+      ],
     });
   }
 
@@ -2500,7 +2620,19 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
               icon('checkCircle', { size: 14 }),
               el('span', { text: 'Reportar territorio' })
             )
-          : null,
+          : canProposeMarkOutingDone(salida)
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'btn btn-secondary btn-sm',
+                  title: 'Reportar esta salida como realizada (requiere confirmación del administrador)',
+                  onClick: () => openCaptainMarkOutingDoneModal(salida),
+                },
+                icon('checkCircle', { size: 14 }),
+                el('span', { text: 'Marcar realizada' })
+              )
+            : null,
         isAdmin && terr && terr.estado !== 'completado'
           ? el(
               'button',
