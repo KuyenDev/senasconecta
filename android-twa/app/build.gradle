@@ -3,7 +3,7 @@ plugins {
 }
 
 def twaVersionCode = (project.findProperty('twaVersionCode') ?: System.getenv('TWA_VERSION_CODE') ?: '1') as Integer
-def twaVersionName = (project.findProperty('twaVersionName') ?: System.getenv('TWA_VERSION_NAME') ?: '1.0.0') as String
+def twaVersionName = (project.findProperty('twaVersionName') ?: System.getenv('TWA_VERSION_NAME') ?: '1.1.0') as String
 
 android {
     namespace 'io.github.kuyendev.senasosorno'
@@ -18,18 +18,18 @@ android {
 
         resValue 'string', 'appName', 'Señas Osorno'
         resValue 'string', 'launcherName', 'Señas Osorno'
-        resValue 'string', 'hostName', 'kuyendev.github.io'
-        resValue 'string', 'launchUrl', 'https://kuyendev.github.io/senasconecta/index.html#dashboard'
+        resValue 'string', 'hostName', 'senasosorno.cl'
+        resValue 'string', 'launchUrl', 'https://senasosorno.cl/index.html#dashboard'
         resValue 'string', 'providerAuthority', 'io.github.kuyendev.senasosorno.fileprovider'
         resValue 'string', 'fallbackType', 'customtabs'
         resValue 'string', 'orientation', 'default'
-        resValue 'string', 'fullScopeUrl', 'https://kuyendev.github.io/senasconecta/'
-        resValue 'string', 'webManifestUrl', 'https://kuyendev.github.io/senasconecta/manifest.webmanifest'
+        resValue 'string', 'fullScopeUrl', 'https://senasosorno.cl/'
+        resValue 'string', 'webManifestUrl', 'https://senasosorno.cl/manifest.webmanifest'
         resValue 'string', 'assetStatements', '''[{
             "relation": ["delegate_permission/common.handle_all_urls"],
             "target": {
                 "namespace": "web",
-                "site": "https://kuyendev.github.io"
+                "site": "https://senasosorno.cl"
             }
         }]'''
     }

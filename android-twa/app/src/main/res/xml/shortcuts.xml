@@ -10,7 +10,7 @@
             android:action="android.intent.action.VIEW"
             android:targetPackage="io.github.kuyendev.senasosorno"
             android:targetClass="io.github.kuyendev.senasosorno.LauncherActivity"
-            android:data="https://kuyendev.github.io/senasconecta/index.html#predicacion" />
+            android:data="https://senasosorno.cl/index.html#predicacion" />
     </shortcut>
     <shortcut
         android:shortcutId="personas"
@@ -22,7 +22,7 @@
             android:action="android.intent.action.VIEW"
             android:targetPackage="io.github.kuyendev.senasosorno"
             android:targetClass="io.github.kuyendev.senasosorno.LauncherActivity"
-            android:data="https://kuyendev.github.io/senasconecta/index.html#personas" />
+            android:data="https://senasosorno.cl/index.html#personas" />
     </shortcut>
     <shortcut
         android:shortcutId="mapa"
@@ -34,6 +34,6 @@
             android:action="android.intent.action.VIEW"
             android:targetPackage="io.github.kuyendev.senasosorno"
             android:targetClass="io.github.kuyendev.senasosorno.LauncherActivity"
-            android:data="https://kuyendev.github.io/senasconecta/index.html#mapa" />
+            android:data="https://senasosorno.cl/index.html#mapa" />
     </shortcut>
 </shortcuts>

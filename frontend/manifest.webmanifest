@@ -41,9 +41,9 @@
   ],
   "shortcuts": [
     {
-      "name": "Predicación",
-      "short_name": "Predicación",
-      "description": "Ver próximas salidas, territorios asignados y manzanas",
+      "name": "Programas",
+      "short_name": "Programas",
+      "description": "Ver próximas salidas de predicación, reuniones y asignaciones",
       "url": "./index.html#predicacion",
       "icons": [
         {

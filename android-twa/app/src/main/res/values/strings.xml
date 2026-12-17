@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="shortcut_predicacion_short">Predicación</string>
-    <string name="shortcut_predicacion_long">Salidas y territorios</string>
+    <string name="shortcut_predicacion_short">Programas</string>
+    <string name="shortcut_predicacion_long">Predicación y reuniones</string>
     <string name="shortcut_personas_short">Personas</string>
     <string name="shortcut_personas_long">Fichas LSCh</string>
     <string name="shortcut_mapa_short">Mapa</string>
