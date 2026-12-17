@@ -40,15 +40,18 @@ export async function renderDashboardView(container, { navigateTo }) {
   let data;
   let congs = [];
   let salidasRes = { programadas: [], proxima: null };
+  let reunionesRes = { programadas: [], proxima: null };
   try {
-    const [dashRes, congRes, salRes] = await Promise.all([
+    const [dashRes, congRes, salRes, reuRes] = await Promise.all([
       apiFetch('/api/dashboard'),
       apiFetch('/api/congregaciones?resumen=1').catch(() => ({ items: [] })),
       apiFetch('/api/salidas').catch(() => ({ programadas: [], proxima: null })),
+      apiFetch('/api/reuniones').catch(() => ({ programadas: [], proxima: null })),
     ]);
     data = dashRes;
     congs = congRes.items || [];
     salidasRes = salRes || { programadas: [], proxima: null };
+    reunionesRes = reuRes || { programadas: [], proxima: null };
   } catch (err) {
     clearNode(container);
     container.appendChild(
@@ -169,6 +172,8 @@ export async function renderDashboardView(container, { navigateTo }) {
   // 2. Tarjetas de acceso rápido a los 4 módulos principales de terreno
   const proxSalida = salidasRes.proxima || null;
   const programadasCount = (salidasRes.programadas || []).length;
+  const proxReunion = reunionesRes.proxima || null;
+  const reunionesCount = (reunionesRes.programadas || []).length;
 
   const nextOutingBanner = proxSalida
     ? el(
@@ -239,14 +244,72 @@ export async function renderDashboardView(container, { navigateTo }) {
       )
     : null;
 
+  const nextReunionBanner = proxReunion
+    ? el(
+        'section',
+        { className: 'home-next-outing', ariaLabel: 'Próxima reunión' },
+        el(
+          'div',
+          { className: 'home-next-outing-info' },
+          el('span', { className: 'outing-featured-kicker', text: 'Próxima reunión' }),
+          el(
+            'div',
+            { className: 'home-next-outing-main' },
+            el('strong', { text: `${formatDate(proxReunion.fecha)} · ${proxReunion.hora}` }),
+            el('span', {
+              text:
+                proxReunion.modalidad === 'completa_senas'
+                  ? ' · 100% en Señas'
+                  : proxReunion.modalidad === 'interpretada_los_notros'
+                    ? ' · Interpretada (Los Notros)'
+                    : proxReunion.modalidad_detalle
+                      ? ` · ${proxReunion.modalidad_detalle}`
+                      : '',
+            }),
+            proxReunion.lugar ? el('span', { className: 'text-muted', text: ` · ${proxReunion.lugar}` }) : null
+          )
+        ),
+        el(
+          'div',
+          { className: 'row-actions' },
+          proxReunion.zoom_url
+            ? el(
+                'a',
+                {
+                  href: proxReunion.zoom_url,
+                  target: '_blank',
+                  rel: 'noopener noreferrer',
+                  className: 'btn btn-primary btn-xs',
+                },
+                icon('video', { size: 13 }),
+                el('span', { text: 'Zoom' })
+              )
+            : null,
+          el('button', {
+            type: 'button',
+            className: 'btn btn-outline btn-xs',
+            text: 'Ver programa',
+            onClick: () => {
+              state.predicacionPreset = { section: 'reuniones' };
+              navigateTo('predicacion');
+            },
+          })
+        )
+      )
+    : null;
+
+  const programasSubParts = [];
+  if (programadasCount) programasSubParts.push(`${programadasCount} salida${programadasCount > 1 ? 's' : ''}`);
+  if (reunionesCount) programasSubParts.push(`${reunionesCount} reunión${reunionesCount > 1 ? 'es' : ''}`);
+
   const moduleCards = [
     {
       route: 'predicacion',
       iconName: 'compass',
       tone: 'tone-gold',
-      count: String(programadasCount),
-      title: 'Predicación',
-      sub: programadasCount ? `${programadasCount} programada${programadasCount > 1 ? 's' : ''}` : 'Salidas y territorios',
+      count: String(programadasCount + reunionesCount),
+      title: 'Programas',
+      sub: programasSubParts.length ? programasSubParts.join(' · ') : 'Predicación y reuniones',
     },
     {
       route: 'personas',
@@ -562,6 +625,7 @@ export async function renderDashboardView(container, { navigateTo }) {
       ),
       el('div', { className: 'home-hero' }, searchForm, heroActions),
       nextOutingBanner,
+      nextReunionBanner,
       modulesGrid,
       statusStrip,
       mainBottomSection

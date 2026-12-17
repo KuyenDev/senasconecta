@@ -31,6 +31,7 @@ import {
 import { icon } from '../icons.js';
 import { loadLeafletAssets } from '../leafletLoader.js';
 import { state } from '../state.js';
+import { renderReunionesSection } from './reunionesPanel.js';
 import {
   appendBatch,
   buildGoogleMapsUrl,
@@ -228,14 +229,20 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
   state.predicacionPreset = null;
 
   clearNode(container);
-  container.appendChild(renderLoading('Cargando salidas de predicación…'));
+  container.appendChild(renderLoading('Cargando programas…'));
 
   let salidasData = { items: [], programadas: [], historial: [], proxima: null };
+  let reunionesData = { items: [], programadas: [], historial: [], proxima: null };
   let congregaciones = null;
   let allPersonas = null;
 
   async function loadSalidasOnly() {
-    salidasData = await apiFetch('/api/salidas');
+    const [salRes, reuRes] = await Promise.all([
+      apiFetch('/api/salidas'),
+      apiFetch('/api/reuniones').catch(() => ({ items: [], programadas: [], historial: [], proxima: null })),
+    ]);
+    salidasData = salRes || { items: [], programadas: [], historial: [], proxima: null };
+    reunionesData = reuRes || { items: [], programadas: [], historial: [], proxima: null };
   }
 
   async function ensureCongregacionesLoaded(force = false) {
@@ -260,7 +267,9 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
     return;
   }
 
+  let activeSection = preset?.section === 'reuniones' ? 'reuniones' : 'predicacion'; // 'predicacion' | 'reuniones'
   let activeTab = 'proximas'; // 'proximas' | 'historial'
+  let activeReunionesTab = 'proximas'; // 'proximas' | 'historial'
   let activeTerritorySalidaId = preset?.salidaId || null;
   let activeManzanaNum = null;
   let showDeafList = false;
@@ -2097,6 +2106,64 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
     const programadas = salidasData.programadas || [];
     const historial = salidasData.historial || [];
     const proxima = salidasData.proxima || null;
+    const reuProgCount = (reunionesData.programadas || []).length;
+
+    const sectionSwitcher = el(
+      'div',
+      { className: 'programas-switcher', role: 'tablist', ariaLabel: 'Sección de Programas' },
+      el(
+        'button',
+        {
+          type: 'button',
+          role: 'tab',
+          ariaSelected: String(activeSection === 'predicacion'),
+          className: `programas-tab ${activeSection === 'predicacion' ? 'is-active' : ''}`.trim(),
+          onClick: () => {
+            if (activeSection === 'predicacion') return;
+            activeSection = 'predicacion';
+            renderOutingsListScreen();
+          },
+        },
+        icon('compass', { size: 16 }),
+        el('span', { text: 'Predicación' }),
+        el('span', { className: 'programas-tab-count', text: String(programadas.length) })
+      ),
+      el(
+        'button',
+        {
+          type: 'button',
+          role: 'tab',
+          ariaSelected: String(activeSection === 'reuniones'),
+          className: `programas-tab ${activeSection === 'reuniones' ? 'is-active' : ''}`.trim(),
+          onClick: () => {
+            if (activeSection === 'reuniones') return;
+            activeSection = 'reuniones';
+            renderOutingsListScreen();
+          },
+        },
+        icon('calendar', { size: 16 }),
+        el('span', { text: 'Reuniones' }),
+        el('span', { className: 'programas-tab-count', text: String(reuProgCount) })
+      )
+    );
+
+    if (activeSection === 'reuniones') {
+      const reuHost = el('div', { className: 'predicacion-stack' });
+      renderReunionesSection(reuHost, {
+        reunionesData,
+        isAdmin,
+        activeSubTab: activeReunionesTab,
+        onSubTabChange: (nextSub) => {
+          activeReunionesTab = nextSub;
+          renderOutingsListScreen();
+        },
+        onMutated: async () => {
+          await refreshAndRender();
+        },
+      });
+      container.appendChild(el('div', { className: 'predicacion-stack' }, sectionSwitcher, reuHost));
+      return;
+    }
 
     const btnTabProx = el('button', {
       type: 'button',
@@ -2135,7 +2202,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
         : null
     );
 
-    const stack = el('div', { className: 'predicacion-stack' }, topBar);
+    const stack = el('div', { className: 'predicacion-stack' }, sectionSwitcher, topBar);
 
     if (activeTab === 'proximas') {
       if (!programadas.length) {

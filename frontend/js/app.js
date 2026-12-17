@@ -62,8 +62,8 @@ const ROUTES = {
     render: createLazyRoute(() => import('./views/dashboard.js'), 'renderDashboardView'),
   },
   predicacion: {
-    title: 'Predicación',
-    subtitle: 'Salidas, territorios y manzanas',
+    title: 'Programas',
+    subtitle: 'Predicación, reuniones y asignaciones',
     render: createLazyRoute(() => import('./views/predicacion.js'), 'renderPredicacionView'),
   },
   personas: {

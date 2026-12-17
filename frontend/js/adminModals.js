@@ -336,6 +336,9 @@ function buildDefaultCommitMessage(summary) {
   if (summary.salidas?.added?.length || summary.salidas?.updated?.length || summary.salidas?.deleted?.length) {
     parts.push('salidas de predicación');
   }
+  if (summary.reuniones?.added?.length || summary.reuniones?.updated?.length || summary.reuniones?.deleted?.length) {
+    parts.push('programa de reuniones');
+  }
   if (summary.categoriasChanged) parts.push('categorías');
   if (summary.metaChanged) parts.push('configuración');
   return parts.length
@@ -464,6 +467,7 @@ export function openPublishReviewModal({ onPublished } = {}) {
     renderDiffSection('Zonas territoriales', summary.territorios),
     summary.congregaciones ? renderDiffSection('Congregaciones (territorios y manzanas)', summary.congregaciones) : null,
     summary.salidas ? renderDiffSection('Salidas de predicación', summary.salidas) : null,
+    summary.reuniones ? renderDiffSection('Reuniones y asignaciones', summary.reuniones) : null,
     summary.categoriasChanged || summary.metaChanged
       ? el(
           'div',
