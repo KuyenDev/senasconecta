@@ -82,6 +82,7 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
         self.assertGreaterEqual(len(list((FRONTEND_DIR / 'assets' / 'tarjetas' / 'francke').glob('*.png'))), 50)
         self.assertGreaterEqual(len(list((FRONTEND_DIR / 'assets' / 'tarjetas' / 'ovejeria').glob('*.png'))), 45)
         self.assertGreaterEqual(len(list((FRONTEND_DIR / 'assets' / 'tarjetas' / 'las-quemas').glob('*.png'))), 34)
+        self.assertGreaterEqual(len(list((FRONTEND_DIR / 'assets' / 'tarjetas' / 'rio-negro').glob('*.png'))), 24)
 
         self.assertEqual(meta['app'], 'senasconecta')
         self.assertEqual(meta['grupo'], 'Grupo Señas Osorno')
