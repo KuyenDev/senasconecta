@@ -655,7 +655,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       type: 'text',
       className: 'input',
       value: existing?.encargado || '',
-      placeholder: 'Ej. Capitán Fabián Martínez',
+      placeholder: 'Ej. Fabián Martínez',
     });
     const inNotas = el('textarea', {
       id: 'sal-notas',
