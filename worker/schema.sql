@@ -91,6 +91,8 @@ CREATE TABLE IF NOT EXISTS usuarios (
   password_hash TEXT NOT NULL,
   password_enc TEXT NOT NULL DEFAULT '',
   password_iv TEXT NOT NULL DEFAULT '',
+  initial_password_enc TEXT NOT NULL DEFAULT '',
+  initial_password_iv TEXT NOT NULL DEFAULT '',
   avatar_data TEXT NOT NULL DEFAULT '',
   token_version INTEGER NOT NULL DEFAULT 1,
   activo INTEGER NOT NULL DEFAULT 1,

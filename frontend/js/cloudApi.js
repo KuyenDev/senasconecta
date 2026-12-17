@@ -424,6 +424,15 @@ export async function deleteAdminUser({ token, userId } = {}) {
   return data;
 }
 
+export async function resetAdminUserPassword({ token, userId } = {}) {
+  const sessionToken = token || loadCloudSession()?.token;
+  const { data } = await cloudFetch(`/api/admin/users/${Number(userId)}/reset-password`, {
+    method: 'POST',
+    token: sessionToken,
+  });
+  return data;
+}
+
 export async function fetchCloudDataset({ token, forceReload = false } = {}) {
   const session = loadCloudSession();
   const sessionToken = token || session?.token;

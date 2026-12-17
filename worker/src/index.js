@@ -709,7 +709,7 @@ async function handleChangeOwnPassword(request, env, session, origin) {
 
 async function handleListUsers(env, origin) {
   const { results } = await env.DB.prepare(
-    'SELECT id, nombre, apellido, role, CASE WHEN LENGTH(avatar_data) > 0 THEN 1 ELSE 0 END AS has_avatar, activo, created_at, updated_at FROM usuarios ORDER BY id ASC'
+    'SELECT id, nombre, apellido, role, CASE WHEN LENGTH(avatar_data) > 0 THEN 1 ELSE 0 END AS has_avatar, CASE WHEN LENGTH(initial_password_enc) > 0 THEN 1 ELSE 0 END AS has_initial_pwd, activo, created_at, updated_at FROM usuarios ORDER BY id ASC'
   ).all();
   const items = (results || []).map((r) => ({
     id: Number(r.id),
@@ -719,6 +719,7 @@ async function handleListUsers(env, origin) {
     initials: computeInitials(r.nombre, r.apellido),
     role: r.role === 'admin' ? 'admin' : 'member',
     hasAvatar: Boolean(r.has_avatar),
+    canResetOriginal: Boolean(r.has_initial_pwd),
     activo: Boolean(r.activo),
     created_at: r.created_at,
     updated_at: r.updated_at,
@@ -751,13 +752,27 @@ async function handleCreateUser(request, env, session, origin) {
   const saltHex = bytesToHex(saltBytes);
   const hashHex = await hashSecretPbkdf2(password, saltBytes);
   const vault = await encryptVaultSecret(password, env.SESSION_SIGNING_SECRET);
+  const initVault = await encryptVaultSecret(password, env.SESSION_SIGNING_SECRET);
   const now = new Date().toISOString();
 
   await env.DB.prepare(
-    `INSERT INTO usuarios (nombre, apellido, login_key, role, password_salt, password_hash, password_enc, password_iv, avatar_data, token_version, activo, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', 1, 1, ?, ?)`
+    `INSERT INTO usuarios (nombre, apellido, login_key, role, password_salt, password_hash, password_enc, password_iv, initial_password_enc, initial_password_iv, avatar_data, token_version, activo, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 1, 1, ?, ?)`
   )
-    .bind(nombre, apellido, loginKey, role, saltHex, hashHex, vault.encHex, vault.ivHex, now, now)
+    .bind(
+      nombre,
+      apellido,
+      loginKey,
+      role,
+      saltHex,
+      hashHex,
+      vault.encHex,
+      vault.ivHex,
+      initVault.encHex,
+      initVault.ivHex,
+      now,
+      now
+    )
     .run();
 
   const created = await env.DB.prepare(
@@ -773,6 +788,69 @@ async function handleCreateUser(request, env, session, origin) {
     `Creó cuenta: ${nombre} ${apellido} (${role === 'admin' ? 'Administrador' : 'Consulta'})`
   );
   return jsonResponse({ ok: true, user: serializeUser(created) }, 201, origin);
+}
+
+async function handleResetUserPassword(userId, env, session, origin) {
+  const targetId = Number(userId);
+  if (!Number.isInteger(targetId) || targetId <= 0) {
+    return jsonResponse({ error: 'ID de usuario inválido.' }, 400, origin);
+  }
+  if (targetId === Number(session.uid)) {
+    return jsonResponse({ error: 'Para cambiar tu propia contraseña usa Mi cuenta y opciones.' }, 400, origin);
+  }
+  const target = await env.DB.prepare(
+    'SELECT id, nombre, apellido, initial_password_enc, initial_password_iv, token_version FROM usuarios WHERE id = ?'
+  )
+    .bind(targetId)
+    .first();
+  if (!target) {
+    return jsonResponse({ error: 'Usuario no encontrado.' }, 404, origin);
+  }
+  if (!target.initial_password_enc || !target.initial_password_iv) {
+    return jsonResponse(
+      { error: 'Esta cuenta no tiene una contraseña inicial guardada para restablecer.' },
+      400,
+      origin
+    );
+  }
+
+  const originalPassword = await decryptVaultSecret(
+    target.initial_password_enc,
+    target.initial_password_iv,
+    env.SESSION_SIGNING_SECRET
+  );
+  const saltBytes = new Uint8Array(16);
+  crypto.getRandomValues(saltBytes);
+  const saltHex = bytesToHex(saltBytes);
+  const hashHex = await hashSecretPbkdf2(originalPassword, saltBytes);
+  const vault = await encryptVaultSecret(originalPassword, env.SESSION_SIGNING_SECRET);
+  const nextTv = Number(target.token_version || 1) + 1;
+  const now = new Date().toISOString();
+
+  await env.DB.prepare(
+    'UPDATE usuarios SET password_salt = ?, password_hash = ?, password_enc = ?, password_iv = ?, token_version = ?, updated_at = ? WHERE id = ?'
+  )
+    .bind(saltHex, hashHex, vault.encHex, vault.ivHex, nextTv, now, targetId)
+    .run();
+
+  const fullName = `${target.nombre} ${target.apellido}`.trim();
+  await logAudit(
+    env,
+    session.user?.fullName || 'Administrador',
+    'reset_user_password',
+    `Restableció contraseña original de ${fullName} (sesiones cerradas)`
+  );
+  return jsonResponse(
+    {
+      ok: true,
+      userId: targetId,
+      fullName,
+      restoredPassword: originalPassword,
+      revoked: true,
+    },
+    200,
+    origin
+  );
 }
 
 async function handleDeleteUser(userId, env, session, origin) {
@@ -1094,6 +1172,16 @@ export default {
           return jsonResponse({ error: 'Acceso exclusivo de administradores.' }, 403, origin);
         }
         return await handleCreateUser(request, env, session, origin);
+      }
+
+      const resetUserMatch = /^\/api\/admin\/users\/(\d+)\/reset-password$/.exec(path);
+      if (request.method === 'POST' && resetUserMatch) {
+        const session = await getAuthenticatedSession(request, env);
+        if (!session) return jsonResponse({ error: 'No autenticado.' }, 401, origin);
+        if (session.role !== 'admin') {
+          return jsonResponse({ error: 'Acceso exclusivo de administradores.' }, 403, origin);
+        }
+        return await handleResetUserPassword(resetUserMatch[1], env, session, origin);
       }
 
       const delUserMatch = /^\/api\/admin\/users\/(\d+)$/.exec(path);

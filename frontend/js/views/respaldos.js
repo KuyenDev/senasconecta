@@ -24,6 +24,7 @@ import {
   fetchAdminAuditLog,
   isCloudBackendEnabled,
   listAdminUsers,
+  resetAdminUserPassword,
 } from '../cloudApi.js';
 import { downloadExportFile, openPersonDetailModal, showToast } from '../components.js';
 import {
@@ -636,6 +637,7 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
 
       // Gestión de cuentas registradas
       const usersBox = el('div', { style: { display: 'grid', gap: '8px' } });
+      const userResetNotice = el('div', { className: 'alert hidden', role: 'status' });
       const userFormMsg = el('div', { className: 'alert hidden' });
       const inNewNombre = el('input', { type: 'text', className: 'input', maxlength: '60', placeholder: 'Nombre' });
       const inNewApellido = el('input', { type: 'text', className: 'input', maxlength: '60', placeholder: 'Apellido' });
@@ -741,6 +743,36 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
                     'div',
                     { className: 'row-actions' },
                     createBadge(u.role === 'admin' ? 'Admin' : 'Usuario', u.role === 'admin' ? 'badge-success' : 'badge-neutral'),
+                    !isMe && u.canResetOriginal
+                      ? el('button', {
+                          type: 'button',
+                          className: 'btn btn-secondary btn-xs',
+                          text: 'Restablecer clave',
+                          title: 'Volver a la contraseña inicial sin ver su contraseña actual',
+                          onClick: () => {
+                            openConfirmModal({
+                              title: 'Restablecer a contraseña original',
+                              message: `¿Restablecer la contraseña de ${u.fullName} a su clave inicial? Para cuidar su privacidad no se muestra su contraseña actual; simplemente volverá a la original y se cerrarán sus sesiones anteriores.`,
+                              confirmLabel: 'Restablecer a clave original',
+                              onConfirm: async () => {
+                                userResetNotice.className = 'alert hidden';
+                                try {
+                                  const res = await resetAdminUserPassword({
+                                    token: state.auth.token,
+                                    userId: u.id,
+                                  });
+                                  userResetNotice.className = 'alert alert-info';
+                                  userResetNotice.textContent = `Contraseña de ${res.fullName} restablecida a su clave original (${res.restoredPassword}). Sus sesiones anteriores fueron cerradas.`;
+                                  showToast(`Contraseña de ${res.fullName} restablecida a la original.`, 'success');
+                                  loadAuditHistory();
+                                } catch (err) {
+                                  showToast(err.message || 'No se pudo restablecer la contraseña.', 'error');
+                                }
+                              },
+                            });
+                          },
+                        })
+                      : null,
                     !isMe
                       ? el('button', {
                           type: 'button',
@@ -803,12 +835,18 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
                     el('div', { className: 'activity-meta', text: `${item.actor} · ${formatDateTime(item.created_at)}` })
                   ),
                   createBadge(
-                    item.action === 'change_group_code' || item.action === 'change_password'
+                    item.action === 'change_group_code' ||
+                      item.action === 'change_password' ||
+                      item.action === 'reset_user_password'
                       ? 'Seguridad'
                       : item.action === 'user_signin' || item.action === 'create_user' || item.action === 'delete_user'
                         ? 'Cuenta'
                         : 'D1',
-                    item.action === 'change_group_code' || item.action === 'change_password' ? 'badge-warning' : 'badge-success'
+                    item.action === 'change_group_code' ||
+                      item.action === 'change_password' ||
+                      item.action === 'reset_user_password'
+                      ? 'badge-warning'
+                      : 'badge-success'
                   )
                 )
               )
@@ -893,6 +931,7 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
             'div',
             { className: 'form-section', style: { margin: 0 } },
             el('h3', { className: 'form-section-title', text: 'Cuentas registradas' }),
+            userResetNotice,
             usersBox,
             el(
               'details',

@@ -121,12 +121,14 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
         self.assertIn('/api/dataset', c_text)
         self.assertIn('/api/admin/group-code', c_text)
         self.assertIn('/api/admin/users', c_text)
+        self.assertIn('/reset-password', c_text)
 
         self.assertIn('AES-GCM', w_text)
         self.assertIn('/api/auth/signin', w_text)
         self.assertIn('/api/account/profile', w_text)
         self.assertIn('/api/account/secret', w_text)
         self.assertIn('/api/account/password', w_text)
+        self.assertIn('reset-password', w_text)
 
         cfg_text = worker_cfg.read_text(encoding='utf-8')
         self.assertIn('senas-osorno-api', cfg_text)
