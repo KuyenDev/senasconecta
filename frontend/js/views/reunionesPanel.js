@@ -7,7 +7,8 @@
  * - Administración exclusiva para @KuyenDev con plantillas rápidas de 1 toque y duplicación.
  */
 
-import { refreshReferenceData } from '../api.js';
+import { refreshReferenceData, syncRemoteDataFromCloud } from '../api.js';
+import { isCloudBackendEnabled, submitProposal } from '../cloudApi.js';
 import {
   closeModal,
   openModal,
@@ -20,13 +21,17 @@ import {
   updateReunion,
 } from '../dataStore.js';
 import { icon } from '../icons.js';
+import { openProposalsInboxModal } from '../proposalsPanel.js';
+import { downloadReunionesExcelTemplate, parseReunionesSpreadsheetFile } from '../reunionesExcel.js';
+import { state } from '../state.js';
 import {
+  canCurrentUserManageReuniones,
   createUserPicker,
   isBrotherOnlyMeetingPart,
   renderUserChip,
   resolveAssignedUser,
 } from '../userDirectory.js';
-import { clearNode, el, formatDate } from '../utils.js';
+import { clearNode, createBadge, el, formatDate } from '../utils.js';
 
 let adminModalsPromise = null;
 function loadAdminModals() {
@@ -209,6 +214,8 @@ export function renderReunionesSection(host, {
   const programadas = reunionesData?.programadas || [];
   const historial = reunionesData?.historial || [];
   const proxima = reunionesData?.proxima || null;
+  const canManageReuniones = Boolean(isAdmin || (isCloudBackendEnabled() && canCurrentUserManageReuniones()));
+  const requiresApproval = Boolean(!isAdmin && canManageReuniones);
 
   // ==========================================================================
   // Modal de programa completo de una reunión
@@ -424,31 +431,47 @@ export function renderReunionesSection(host, {
     );
 
     const footer = [];
-    if (isAdmin) {
+    if (canManageReuniones) {
       footer.push(
         el('button', {
           type: 'button',
           className: 'btn btn-danger btn-sm',
           style: { marginRight: 'auto' },
-          text: 'Eliminar',
+          text: requiresApproval ? 'Proponer eliminar' : 'Eliminar',
           onClick: async () => {
             const { openConfirmModal } = await loadAdminModals();
             openConfirmModal({
-              title: 'Eliminar reunión',
-              message: `¿Deseas eliminar la reunión del ${formatReunionDateLong(reunion.fecha)}?`,
-              confirmLabel: 'Eliminar',
+              title: requiresApproval ? 'Proponer eliminar reunión' : 'Eliminar reunión',
+              message: requiresApproval
+                ? `¿Enviar solicitud al administrador para eliminar la reunión del ${formatReunionDateLong(reunion.fecha)}?`
+                : `¿Deseas eliminar la reunión del ${formatReunionDateLong(reunion.fecha)}?`,
+              confirmLabel: requiresApproval ? 'Enviar solicitud' : 'Eliminar',
               danger: true,
               onConfirm: async () => {
-                deleteReunion(reunion.id);
-                await refreshReferenceData(false);
-                showToast('Reunión eliminada del borrador.', 'info');
+                if (requiresApproval) {
+                  await submitProposal({
+                    tipo: 'reunion_eliminar',
+                    payload: { reunion_id: reunion.id },
+                  });
+                  await syncRemoteDataFromCloud({ forceReload: true }).catch(() => {
+                    state.meta = {
+                      ...(state.meta || {}),
+                      pending_proposals: Number(state.meta?.pending_proposals || 0) + 1,
+                    };
+                  });
+                  showToast('Solicitud de eliminación enviada para confirmación.', 'success');
+                } else {
+                  deleteReunion(reunion.id);
+                  await refreshReferenceData(false);
+                  showToast('Reunión eliminada del borrador.', 'info');
+                }
                 await onMutated();
               },
             });
           },
         })
       );
-      if (reunion.estado === 'programada') {
+      if (isAdmin && reunion.estado === 'programada') {
         footer.push(
           el(
             'button',
@@ -896,10 +919,19 @@ export function renderReunionesSection(host, {
     const btnSave = el('button', {
       type: 'button',
       className: 'btn btn-primary',
-      text: isEdit ? 'Guardar cambios' : 'Programar reunión',
+      text: requiresApproval
+        ? isEdit
+          ? 'Enviar cambios para confirmación'
+          : 'Enviar para confirmación'
+        : isEdit
+          ? 'Guardar cambios'
+          : 'Programar reunión',
       onClick: async () => {
         errorBox.classList.add('hidden');
         try {
+          if (!inFecha.value) {
+            throw new Error('Selecciona la fecha de la reunión.');
+          }
           const tipoReu = tipoChips.getValue();
           const mod = modalidadChips.getValue();
           const oradorVal = discursoOradorPicker.getValue();
@@ -933,17 +965,33 @@ export function renderReunionesSection(host, {
             notas: inNotas.value.trim(),
             estado: estadoChips.getValue(),
           };
-          if (isEdit) {
-            updateReunion(existing.id, payload);
-            showToast('Reunión actualizada en el borrador.', 'success');
+          if (requiresApproval) {
+            btnSave.disabled = true;
+            await submitProposal({
+              tipo: isEdit ? 'reunion_editar' : 'reunion_crear',
+              payload: isEdit ? { reunion_id: existing.id, reunion: payload } : { reunion: payload },
+            });
+            await syncRemoteDataFromCloud({ forceReload: true }).catch(() => {
+              state.meta = {
+                ...(state.meta || {}),
+                pending_proposals: Number(state.meta?.pending_proposals || 0) + 1,
+              };
+            });
+            showToast('Propuesta enviada. Se publicará cuando el administrador la confirme.', 'success');
           } else {
-            createReunion(payload);
-            showToast('Reunión agregada al borrador.', 'success');
+            if (isEdit) {
+              updateReunion(existing.id, payload);
+              showToast('Reunión actualizada en el borrador.', 'success');
+            } else {
+              createReunion(payload);
+              showToast('Reunión agregada al borrador.', 'success');
+            }
+            await refreshReferenceData(false);
           }
-          await refreshReferenceData(false);
           closeModal();
           await onMutated();
         } catch (err) {
+          btnSave.disabled = false;
           errorBox.textContent = err.message || 'Revisa los datos de la reunión.';
           errorBox.classList.remove('hidden');
         }
@@ -958,6 +1006,13 @@ export function renderReunionesSection(host, {
       body: el(
         'div',
         { className: 'admin-form-stack' },
+        requiresApproval
+          ? el('div', {
+              className: 'alert alert-info',
+              style: { margin: 0 },
+              text: 'Tus cambios se enviarán al administrador para su confirmación antes de quedar publicados en el programa oficial.',
+            })
+          : null,
         errorBox,
         quickTemplates,
         el(
@@ -1033,6 +1088,240 @@ export function renderReunionesSection(host, {
       footer: [
         el('button', { type: 'button', className: 'btn btn-outline', text: 'Cancelar', onClick: closeModal }),
         btnSave,
+      ],
+    });
+  }
+
+  // ==========================================================================
+  // Modal para subir planilla Excel (.xlsx) o CSV con asignaciones de reuniones
+  // ==========================================================================
+
+  function openReunionesExcelImportModal() {
+    let parsedResult = null;
+
+    const errBox = el('div', { className: 'alert alert-error hidden' });
+    const previewHost = el('div', { style: { display: 'grid', gap: '10px' } });
+    const inFile = el('input', {
+      id: 'reu-excel-file',
+      type: 'file',
+      className: 'input',
+      accept: '.xlsx,.csv,.tsv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv',
+    });
+
+    const btnImport = el(
+      'button',
+      {
+        type: 'button',
+        className: 'btn btn-primary btn-sm',
+        disabled: true,
+        onClick: async () => {
+          if (!parsedResult || !parsedResult.reuniones.length) return;
+          errBox.classList.add('hidden');
+          btnImport.disabled = true;
+          try {
+            if (requiresApproval) {
+              await submitProposal({
+                tipo: 'reuniones_lote',
+                payload: {
+                  archivo: parsedResult.archivo,
+                  reuniones: parsedResult.reuniones,
+                },
+              });
+              await syncRemoteDataFromCloud({ forceReload: true }).catch(() => {
+                state.meta = {
+                  ...(state.meta || {}),
+                  pending_proposals: Number(state.meta?.pending_proposals || 0) + 1,
+                };
+              });
+              showToast(
+                `Planilla con ${parsedResult.reuniones.length} reunión(es) enviada para confirmación del administrador.`,
+                'success'
+              );
+            } else {
+              const existingMap = new Map();
+              for (const item of reunionesData?.items || []) {
+                existingMap.set(`${item.fecha}::${item.tipo_reunion}`, item);
+              }
+              let createdCount = 0;
+              let updatedCount = 0;
+              for (const reu of parsedResult.reuniones) {
+                const key = `${reu.fecha}::${reu.tipo_reunion}`;
+                const match = existingMap.get(key);
+                if (match) {
+                  const updated = updateReunion(match.id, reu);
+                  existingMap.set(key, updated);
+                  updatedCount += 1;
+                } else {
+                  const created = createReunion(reu);
+                  existingMap.set(key, created);
+                  createdCount += 1;
+                }
+              }
+              await refreshReferenceData(false);
+              showToast(
+                `Planilla aplicada: ${createdCount} nueva(s) y ${updatedCount} actualizada(s).`,
+                'success'
+              );
+            }
+            closeModal();
+            await onMutated();
+          } catch (err) {
+            errBox.textContent = err.message || 'No se pudo procesar la planilla.';
+            errBox.classList.remove('hidden');
+            btnImport.disabled = false;
+          }
+        },
+      },
+      icon('upload', { size: 15 }),
+      el('span', {
+        text: requiresApproval ? 'Enviar planilla para confirmación' : 'Importar al programa',
+      })
+    );
+
+    inFile.addEventListener('change', async () => {
+      errBox.classList.add('hidden');
+      clearNode(previewHost);
+      parsedResult = null;
+      btnImport.disabled = true;
+
+      const file = inFile.files && inFile.files[0];
+      if (!file) return;
+
+      previewHost.appendChild(el('p', { className: 'field-hint', text: 'Leyendo planilla…' }));
+      try {
+        const result = await parseReunionesSpreadsheetFile(file);
+        parsedResult = result;
+        clearNode(previewHost);
+
+        const dates = result.reuniones.map((r) => r.fecha).sort();
+        previewHost.appendChild(
+          el(
+            'div',
+            { className: 'outing-pills' },
+            createBadge(`${result.reuniones.length} reunión(es) detectadas`, 'badge-success'),
+            dates.length
+              ? createBadge(
+                  dates[0] === dates[dates.length - 1]
+                    ? formatDate(dates[0])
+                    : `${formatDate(dates[0])} al ${formatDate(dates[dates.length - 1])}`,
+                  'badge-info'
+                )
+              : null
+          )
+        );
+
+        if (result.warnings.length) {
+          previewHost.appendChild(
+            el(
+              'div',
+              { className: 'alert alert-warning', style: { margin: 0, fontSize: '0.84rem' } },
+              el('strong', { text: `Avisos (${result.warnings.length}): ` }),
+              el('span', { text: result.warnings.slice(0, 4).join(' · ') })
+            )
+          );
+        }
+
+        const listEl = el(
+          'ul',
+          {
+            className: 'activity-list',
+            style: { maxHeight: '260px', overflowY: 'auto', paddingRight: '4px' },
+          },
+          result.reuniones.map((r) => {
+            const mod = MODALIDAD_META[r.modalidad] || MODALIDAD_META.interpretada_los_notros;
+            const details = [];
+            if (r.discurso_orador) details.push(`Discurso: ${r.discurso_orador}`);
+            if (r.interpretes?.length) details.push(`${r.interpretes.length} intérprete(s)`);
+            if (r.equipo_tecnico?.video) details.push(`Video: ${r.equipo_tecnico.video}`);
+            if (r.equipo_tecnico?.audio_zoom) details.push(`Zoom: ${r.equipo_tecnico.audio_zoom}`);
+            if (r.asignaciones?.length) details.push(`${r.asignaciones.length} asignación(es)`);
+            return el(
+              'li',
+              { className: 'activity-item' },
+              el(
+                'div',
+                { style: { minWidth: 0 } },
+                el('div', {
+                  className: 'activity-title',
+                  text: `${formatReunionDateLong(r.fecha)} · ${r.hora || '—'}`,
+                }),
+                el('div', {
+                  className: 'activity-meta',
+                  text: details.join(' · ') || r.lugar || 'Reunión programada',
+                })
+              ),
+              createBadge(mod.shortLabel, mod.badgeClass)
+            );
+          })
+        );
+        previewHost.appendChild(listEl);
+        btnImport.disabled = false;
+      } catch (err) {
+        clearNode(previewHost);
+        errBox.textContent = err.message || 'No se pudo leer el archivo seleccionado.';
+        errBox.classList.remove('hidden');
+      }
+    });
+
+    openModal({
+      title: 'Subir Excel de reuniones y asignaciones',
+      size: 'lg',
+      body: el(
+        'div',
+        { style: { display: 'grid', gap: '14px' } },
+        requiresApproval
+          ? el('div', {
+              className: 'alert alert-info',
+              style: { margin: 0 },
+              text: 'La planilla completa se enviará al administrador para revisión y confirmación antes de publicarse.',
+            })
+          : null,
+        el(
+          'div',
+          {
+            className: 'detail-note-callout',
+            style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', margin: 0 },
+          },
+          el(
+            'div',
+            { style: { flex: '1 1 240px' } },
+            el('strong', { style: { fontSize: '0.88rem' }, text: 'Planilla Excel (.xlsx) o CSV' }),
+            el('p', {
+              className: 'field-hint',
+              style: { margin: '2px 0 0' },
+              text: 'Detecta fecha, hora, modalidad, discursante, intérpretes, video, Zoom y asignaciones, y vincula cada nombre a su cuenta.',
+            })
+          ),
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn-outline btn-sm',
+              onClick: () => {
+                try {
+                  downloadReunionesExcelTemplate();
+                  showToast('Plantilla Excel descargada.', 'success');
+                } catch (err) {
+                  showToast(err.message || 'No se pudo generar la plantilla.', 'error');
+                }
+              },
+            },
+            icon('download', { size: 14 }),
+            el('span', { text: 'Descargar plantilla (.xlsx)' })
+          )
+        ),
+        el(
+          'div',
+          { className: 'form-group' },
+          el('label', { className: 'label', htmlFor: 'reu-excel-file', text: 'Selecciona el archivo Excel o CSV' }),
+          inFile
+        ),
+        errBox,
+        previewHost
+      ),
+      footer: [
+        el('button', { type: 'button', className: 'btn btn-outline btn-sm', text: 'Cancelar', onClick: closeModal }),
+        btnImport,
       ],
     });
   }
@@ -1166,14 +1455,14 @@ export function renderReunionesSection(host, {
               el('span', { text: 'Zoom' })
             )
           : null,
-        isAdmin
+        canManageReuniones
           ? el(
               'button',
               {
                 type: 'button',
                 className: 'icon-action-btn',
-                title: 'Editar reunión',
-                ariaLabel: 'Editar reunión',
+                title: requiresApproval ? 'Proponer edición de reunión' : 'Editar reunión',
+                ariaLabel: requiresApproval ? 'Proponer edición de reunión' : 'Editar reunión',
                 onClick: () => openReunionFormModal(reunion),
               },
               icon('edit', { size: 15 })
@@ -1204,16 +1493,42 @@ export function renderReunionesSection(host, {
     'div',
     { className: 'predicacion-topbar' },
     el('div', { className: 'segment-control', role: 'tablist', ariaLabel: 'Filtro de reuniones' }, btnProx, btnHist),
-    isAdmin
+    canManageReuniones
       ? el(
-          'button',
-          {
-            type: 'button',
-            className: 'btn btn-primary btn-sm',
-            onClick: () => openReunionFormModal(null),
-          },
-          icon('plus', { size: 15 }),
-          el('span', { text: 'Nueva reunión' })
+          'div',
+          { className: 'row-actions', style: { flexWrap: 'wrap' } },
+          requiresApproval
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'btn btn-outline btn-sm',
+                  onClick: () => openProposalsInboxModal({ onResolved: onMutated }),
+                },
+                icon('clock', { size: 14 }),
+                el('span', { text: 'Mis envíos' })
+              )
+            : null,
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn-secondary btn-sm',
+              onClick: () => openReunionesExcelImportModal(),
+            },
+            icon('upload', { size: 15 }),
+            el('span', { text: 'Subir Excel' })
+          ),
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn-primary btn-sm',
+              onClick: () => openReunionFormModal(null),
+            },
+            icon('plus', { size: 15 }),
+            el('span', { text: requiresApproval ? 'Proponer reunión' : 'Nueva reunión' })
+          )
         )
       : null
   );
@@ -1228,19 +1543,33 @@ export function renderReunionesSection(host, {
           { className: 'card' },
           renderEmptyState(
             'No hay reuniones programadas todavía',
-            isAdmin
-              ? 'Programa la próxima reunión indicando si es en señas o interpretada de Los Notros, discurso, intérpretes, video y Zoom.'
+            canManageReuniones
+              ? 'Programa la próxima reunión manualmente o sube una planilla Excel con todas las asignaciones.'
               : 'Cuando se publique el programa de la próxima reunión aparecerá aquí con sus asignaciones y enlace de Zoom.',
-            isAdmin
+            canManageReuniones
               ? el(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'btn btn-primary btn-sm',
-                    onClick: () => openReunionFormModal(null),
-                  },
-                  icon('plus', { size: 15 }),
-                  el('span', { text: 'Programar reunión' })
+                  'div',
+                  { className: 'row-actions', style: { justifyContent: 'center', flexWrap: 'wrap' } },
+                  el(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'btn btn-secondary btn-sm',
+                      onClick: () => openReunionesExcelImportModal(),
+                    },
+                    icon('upload', { size: 15 }),
+                    el('span', { text: 'Subir Excel' })
+                  ),
+                  el(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'btn btn-primary btn-sm',
+                      onClick: () => openReunionFormModal(null),
+                    },
+                    icon('plus', { size: 15 }),
+                    el('span', { text: requiresApproval ? 'Proponer reunión' : 'Programar reunión' })
+                  )
                 )
               : null
           )

@@ -39,6 +39,49 @@ export function isBrotherOnlyMeetingPart(partText) {
   return BROTHER_ONLY_MEETING_RE.test(clean);
 }
 
+export function getCurrentAccountUser() {
+  if (!state.auth?.user || state.auth?.isGuest) return null;
+  const list = Array.isArray(state.usuarios) ? state.usuarios : [];
+  const fromDir = list.find((u) => Number(u.id) === Number(state.auth.user.id));
+  const merged = fromDir ? { ...fromDir, ...state.auth.user, permisos: state.auth.user.permisos || fromDir.permisos } : state.auth.user;
+  return {
+    ...merged,
+    genero: normalizeUserGender(merged.genero),
+    permisos: {
+      reuniones:
+        merged.role === 'admin' ||
+        (normalizeUserGender(merged.genero) !== 'F' && Boolean(merged.permisos?.reuniones)),
+    },
+  };
+}
+
+export function canCurrentUserManageReuniones() {
+  if (state.previewMode) return false;
+  if (state.auth?.isAdmin) return true;
+  const me = getCurrentAccountUser();
+  if (!me) return false;
+  return me.genero === 'M' && Boolean(me.permisos?.reuniones);
+}
+
+export function isCurrentUserAssigned({ usuarioId = null, name = '' } = {}) {
+  if (state.previewMode) return false;
+  const me = getCurrentAccountUser();
+  if (!me || !me.id) return false;
+  if (Number(usuarioId) === Number(me.id)) return true;
+  const rawName = String(name ?? '').trim();
+  if (!rawName) return false;
+  const myKey = normalizeLookupName(me.fullName || `${me.nombre || ''} ${me.apellido || ''}`);
+  return myKey !== '' && normalizeLookupName(rawName) === myKey;
+}
+
+export function isCurrentUserCaptainOfSalida(salida) {
+  if (!salida) return false;
+  return isCurrentUserAssigned({
+    usuarioId: salida.encargado_usuario_id,
+    name: salida.encargado,
+  });
+}
+
 export function getRegisteredUsers({ gender = null } = {}) {
   const list = Array.isArray(state.usuarios) ? [...state.usuarios] : [];
   // Asegurar que el usuario autenticado actual esté reflejado con su última foto/nombre

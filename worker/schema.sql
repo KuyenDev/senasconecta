@@ -88,6 +88,7 @@ CREATE TABLE IF NOT EXISTS usuarios (
   login_key TEXT NOT NULL UNIQUE,
   role TEXT NOT NULL DEFAULT 'member',
   genero TEXT NOT NULL DEFAULT 'M',
+  permisos_json TEXT NOT NULL DEFAULT '{}',
   password_salt TEXT NOT NULL,
   password_hash TEXT NOT NULL,
   password_enc TEXT NOT NULL DEFAULT '',
@@ -101,3 +102,19 @@ CREATE TABLE IF NOT EXISTS usuarios (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_usuarios_login_key ON usuarios(login_key);
+
+CREATE TABLE IF NOT EXISTS propuestas_cambios (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tipo TEXT NOT NULL,
+  autor_usuario_id INTEGER NOT NULL,
+  autor_nombre TEXT NOT NULL,
+  titulo TEXT NOT NULL,
+  resumen TEXT NOT NULL DEFAULT '',
+  payload_json TEXT NOT NULL,
+  estado TEXT NOT NULL DEFAULT 'pendiente',
+  revisado_por TEXT NOT NULL DEFAULT '',
+  comentario_admin TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  reviewed_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_propuestas_estado ON propuestas_cambios(estado, created_at);

@@ -130,18 +130,43 @@ function genderLabelEs(genero) {
   return normalizeGender(genero) === 'F' ? 'Mujer' : 'Hombre';
 }
 
+function normalizePermissions(raw, genero = 'M', role = 'member') {
+  const g = normalizeGender(genero);
+  if (role === 'admin') {
+    return { reuniones: true };
+  }
+  if (g === 'F') {
+    return { reuniones: false };
+  }
+  let parsed = raw;
+  if (typeof raw === 'string') {
+    try {
+      parsed = JSON.parse(raw || '{}');
+    } catch {
+      parsed = {};
+    }
+  }
+  const obj = parsed && typeof parsed === 'object' ? parsed : {};
+  return {
+    reuniones: Boolean(obj.reuniones),
+  };
+}
+
 function serializeUser(row) {
   if (!row) return null;
   const nombre = normalizeNamePart(row.nombre);
   const apellido = normalizeNamePart(row.apellido);
+  const role = row.role === 'admin' ? 'admin' : 'member';
+  const genero = normalizeGender(row.genero);
   return {
     id: Number(row.id),
     nombre,
     apellido,
     fullName: `${nombre} ${apellido}`.trim(),
     initials: computeInitials(nombre, apellido),
-    role: row.role === 'admin' ? 'admin' : 'member',
-    genero: normalizeGender(row.genero),
+    role,
+    genero,
+    permisos: normalizePermissions(row.permisos_json ?? row.permisos, genero, role),
     avatar_data: String(row.avatar_data || ''),
   };
 }
@@ -289,7 +314,7 @@ async function getAuthenticatedSession(request, env) {
   // Sesión de cuenta registrada en tabla `usuarios`
   if (payload.uid) {
     const row = await env.DB.prepare(
-      'SELECT id, nombre, apellido, login_key, role, genero, avatar_data, token_version, activo FROM usuarios WHERE id = ?'
+      'SELECT id, nombre, apellido, login_key, role, genero, permisos_json, avatar_data, token_version, activo FROM usuarios WHERE id = ?'
     )
       .bind(Number(payload.uid))
       .first();
@@ -420,7 +445,7 @@ async function bumpDatasetRevision(env) {
   return nextRevision;
 }
 
-async function readFullDataset(env) {
+async function readFullDataset(env, session = null) {
   const [kvRes, locRes, perRes, terRes, congRes, salRes, reuRes, usrRes] = await env.DB.batch([
     env.DB.prepare("SELECT key, value_json FROM kv_store WHERE key IN ('categorias', 'meta')"),
     env.DB.prepare('SELECT data_json FROM localidades ORDER BY id ASC'),
@@ -430,9 +455,24 @@ async function readFullDataset(env) {
     env.DB.prepare('SELECT data_json FROM salidas ORDER BY fecha ASC'),
     env.DB.prepare('SELECT data_json FROM reuniones ORDER BY fecha ASC'),
     env.DB.prepare(
-      'SELECT id, nombre, apellido, role, genero, avatar_data FROM usuarios WHERE activo = 1 ORDER BY LOWER(nombre) ASC, LOWER(apellido) ASC'
+      'SELECT id, nombre, apellido, role, genero, permisos_json, avatar_data FROM usuarios WHERE activo = 1 ORDER BY LOWER(nombre) ASC, LOWER(apellido) ASC'
     ),
   ]);
+
+  let pendingProposals = 0;
+  if (session?.uid) {
+    if (session.role === 'admin') {
+      const cntRow = await env.DB.prepare("SELECT COUNT(*) AS cnt FROM propuestas_cambios WHERE estado = 'pendiente'").first();
+      pendingProposals = Number(cntRow?.cnt || 0);
+    } else {
+      const cntRow = await env.DB.prepare(
+        "SELECT COUNT(*) AS cnt FROM propuestas_cambios WHERE estado = 'pendiente' AND autor_usuario_id = ?"
+      )
+        .bind(Number(session.uid))
+        .first();
+      pendingProposals = Number(cntRow?.cnt || 0);
+    }
+  }
 
   let categorias = {};
   let meta = null;
@@ -465,6 +505,7 @@ async function readFullDataset(env) {
         ...(meta || { app: 'senasconecta', grupo: 'Grupo Señas Osorno' }),
         revision,
         almacenamiento: 'cloudflare-d1',
+        pending_proposals: pendingProposals,
         totales: {
           localidades: localidades.length,
           personas: personas.length,
@@ -560,7 +601,7 @@ async function handleAccountSignIn(request, env, origin) {
 
   const loginKey = buildLoginKey(nombre, apellido);
   const row = await env.DB.prepare(
-    'SELECT id, nombre, apellido, login_key, role, genero, password_salt, password_hash, password_enc, password_iv, initial_password_enc, initial_password_iv, avatar_data, token_version, activo FROM usuarios WHERE login_key = ? AND activo = 1'
+    'SELECT id, nombre, apellido, login_key, role, genero, permisos_json, password_salt, password_hash, password_enc, password_iv, initial_password_enc, initial_password_iv, avatar_data, token_version, activo FROM usuarios WHERE login_key = ? AND activo = 1'
   )
     .bind(loginKey)
     .first();
@@ -656,7 +697,7 @@ async function handleUpdateOwnProfile(request, env, session, origin) {
     .run();
 
   const updatedRow = await env.DB.prepare(
-    'SELECT id, nombre, apellido, login_key, role, genero, avatar_data, token_version, activo FROM usuarios WHERE id = ?'
+    'SELECT id, nombre, apellido, login_key, role, genero, permisos_json, avatar_data, token_version, activo FROM usuarios WHERE id = ?'
   )
     .bind(Number(session.uid))
     .first();
@@ -695,7 +736,7 @@ async function handleChangeOwnPassword(request, env, session, origin) {
   }
 
   const row = await env.DB.prepare(
-    'SELECT id, nombre, apellido, role, genero, password_salt, password_hash, avatar_data, token_version FROM usuarios WHERE id = ? AND activo = 1'
+    'SELECT id, nombre, apellido, role, genero, permisos_json, password_salt, password_hash, avatar_data, token_version FROM usuarios WHERE id = ? AND activo = 1'
   )
     .bind(Number(session.uid))
     .first();
@@ -762,22 +803,27 @@ async function handleChangeOwnPassword(request, env, session, origin) {
 
 async function handleListUsers(env, origin) {
   const { results } = await env.DB.prepare(
-    'SELECT id, nombre, apellido, role, genero, CASE WHEN LENGTH(avatar_data) > 0 THEN 1 ELSE 0 END AS has_avatar, CASE WHEN LENGTH(initial_password_enc) > 0 THEN 1 ELSE 0 END AS has_initial_pwd, activo, created_at, updated_at FROM usuarios ORDER BY id ASC'
+    'SELECT id, nombre, apellido, role, genero, permisos_json, CASE WHEN LENGTH(avatar_data) > 0 THEN 1 ELSE 0 END AS has_avatar, CASE WHEN LENGTH(initial_password_enc) > 0 THEN 1 ELSE 0 END AS has_initial_pwd, activo, created_at, updated_at FROM usuarios ORDER BY id ASC'
   ).all();
-  const items = (results || []).map((r) => ({
-    id: Number(r.id),
-    nombre: r.nombre,
-    apellido: r.apellido,
-    fullName: `${r.nombre} ${r.apellido}`.trim(),
-    initials: computeInitials(r.nombre, r.apellido),
-    role: r.role === 'admin' ? 'admin' : 'member',
-    genero: normalizeGender(r.genero),
-    hasAvatar: Boolean(r.has_avatar),
-    canResetOriginal: Boolean(r.has_initial_pwd),
-    activo: Boolean(r.activo),
-    created_at: r.created_at,
-    updated_at: r.updated_at,
-  }));
+  const items = (results || []).map((r) => {
+    const role = r.role === 'admin' ? 'admin' : 'member';
+    const genero = normalizeGender(r.genero);
+    return {
+      id: Number(r.id),
+      nombre: r.nombre,
+      apellido: r.apellido,
+      fullName: `${r.nombre} ${r.apellido}`.trim(),
+      initials: computeInitials(r.nombre, r.apellido),
+      role,
+      genero,
+      permisos: normalizePermissions(r.permisos_json, genero, role),
+      hasAvatar: Boolean(r.has_avatar),
+      canResetOriginal: Boolean(r.has_initial_pwd),
+      activo: Boolean(r.activo),
+      created_at: r.created_at,
+      updated_at: r.updated_at,
+    };
+  });
   return jsonResponse({ items }, 200, origin);
 }
 
@@ -796,6 +842,7 @@ async function handleCreateUser(request, env, session, origin) {
     );
   }
   const role = genero === 'F' ? 'member' : requestedRole;
+  const permisos = normalizePermissions(body.permisos, genero, role);
 
   if (!nombre || !apellido) {
     return jsonResponse({ error: 'Ingresa nombre y apellido.' }, 400, origin);
@@ -819,8 +866,8 @@ async function handleCreateUser(request, env, session, origin) {
   const now = new Date().toISOString();
 
   await env.DB.prepare(
-    `INSERT INTO usuarios (nombre, apellido, login_key, role, genero, password_salt, password_hash, password_enc, password_iv, initial_password_enc, initial_password_iv, avatar_data, token_version, activo, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 1, 1, ?, ?)`
+    `INSERT INTO usuarios (nombre, apellido, login_key, role, genero, permisos_json, password_salt, password_hash, password_enc, password_iv, initial_password_enc, initial_password_iv, avatar_data, token_version, activo, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 1, 1, ?, ?)`
   )
     .bind(
       nombre,
@@ -828,6 +875,7 @@ async function handleCreateUser(request, env, session, origin) {
       loginKey,
       role,
       genero,
+      JSON.stringify(permisos),
       saltHex,
       hashHex,
       vault.encHex,
@@ -840,17 +888,18 @@ async function handleCreateUser(request, env, session, origin) {
     .run();
 
   const created = await env.DB.prepare(
-    'SELECT id, nombre, apellido, role, genero, avatar_data FROM usuarios WHERE login_key = ?'
+    'SELECT id, nombre, apellido, role, genero, permisos_json, avatar_data FROM usuarios WHERE login_key = ?'
   )
     .bind(loginKey)
     .first();
 
   await bumpDatasetRevision(env);
+  const permDesc = role === 'admin' ? 'Administrador' : permisos.reuniones ? 'Encargado de reuniones' : 'Consulta';
   await logAudit(
     env,
     session.user?.fullName || 'Administrador',
     'create_user',
-    `Creó cuenta: ${nombre} ${apellido} (${genderLabelEs(genero)} · ${role === 'admin' ? 'Administrador' : 'Consulta'})`
+    `Creó cuenta: ${nombre} ${apellido} (${genderLabelEs(genero)} · ${permDesc})`
   );
   return jsonResponse({ ok: true, user: serializeUser(created) }, 201, origin);
 }
@@ -861,7 +910,7 @@ async function handleUpdateUser(userId, request, env, session, origin) {
     return jsonResponse({ error: 'ID de usuario inválido.' }, 400, origin);
   }
   const target = await env.DB.prepare(
-    'SELECT id, nombre, apellido, role, genero, avatar_data, token_version FROM usuarios WHERE id = ?'
+    'SELECT id, nombre, apellido, role, genero, permisos_json, avatar_data, token_version FROM usuarios WHERE id = ?'
   )
     .bind(targetId)
     .first();
@@ -893,29 +942,36 @@ async function handleUpdateUser(userId, request, env, session, origin) {
     nextRole = 'member';
   }
 
+  const nextPermisos = normalizePermissions(
+    body.permisos !== undefined ? body.permisos : target.permisos_json,
+    nextGenero,
+    nextRole
+  );
+
   const roleChanged = nextRole !== (target.role === 'admin' ? 'admin' : 'member');
   const nextTv = roleChanged ? Number(target.token_version || 1) + 1 : Number(target.token_version || 1);
   const now = new Date().toISOString();
 
   await env.DB.prepare(
-    'UPDATE usuarios SET genero = ?, role = ?, token_version = ?, updated_at = ? WHERE id = ?'
+    'UPDATE usuarios SET genero = ?, role = ?, permisos_json = ?, token_version = ?, updated_at = ? WHERE id = ?'
   )
-    .bind(nextGenero, nextRole, nextTv, now, targetId)
+    .bind(nextGenero, nextRole, JSON.stringify(nextPermisos), nextTv, now, targetId)
     .run();
 
   const updated = await env.DB.prepare(
-    'SELECT id, nombre, apellido, role, genero, avatar_data FROM usuarios WHERE id = ?'
+    'SELECT id, nombre, apellido, role, genero, permisos_json, avatar_data FROM usuarios WHERE id = ?'
   )
     .bind(targetId)
     .first();
   const user = serializeUser(updated);
 
   await bumpDatasetRevision(env);
+  const permDesc = user.role === 'admin' ? 'Administrador' : user.permisos?.reuniones ? 'Encargado de reuniones' : 'Consulta';
   await logAudit(
     env,
     session.user?.fullName || 'Administrador',
     'update_user',
-    `Actualizó cuenta: ${user.fullName} (${genderLabelEs(user.genero)} · ${user.role === 'admin' ? 'Administrador' : 'Consulta'})`
+    `Actualizó cuenta: ${user.fullName} (${genderLabelEs(user.genero)} · ${permDesc})`
   );
   return jsonResponse({ ok: true, user }, 200, origin);
 }
@@ -1004,6 +1060,502 @@ async function handleDeleteUser(userId, env, session, origin) {
     `Eliminó cuenta: ${target.nombre} ${target.apellido}`
   );
   return jsonResponse({ ok: true, deletedId: targetId }, 200, origin);
+}
+
+// ============================================================================
+// Propuestas de cambios pendientes de confirmación del administrador
+// ============================================================================
+
+function asPositiveIntOrNull(val) {
+  const n = Number(val);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+function sanitizeSafeUrl(val) {
+  const s = String(val ?? '').trim();
+  return /^https?:\/\/\S+$/i.test(s) ? s.slice(0, 500) : '';
+}
+
+function sanitizeReunionRows(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item) => item && typeof item === 'object')
+    .slice(0, 30)
+    .map((item) => ({
+      parte: String(item.parte ?? '').trim().slice(0, 140),
+      persona: String(item.persona ?? '').trim().slice(0, 120),
+      usuario_id: asPositiveIntOrNull(item.usuario_id),
+    }))
+    .filter((item) => item.parte || item.persona || item.usuario_id);
+}
+
+function sanitizeReunionPayload(raw, fallbackId = '', nowIso = new Date().toISOString()) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  const fecha = String(r.fecha ?? '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) {
+    throw Object.assign(new Error('Cada reunión debe incluir una fecha válida (AAAA-MM-DD).'), { status: 400 });
+  }
+  const rawHora = String(r.hora ?? '').trim();
+  const hm = /^(\d{1,2}):(\d{2})/.exec(rawHora);
+  const hora = hm ? `${hm[1].padStart(2, '0')}:${hm[2]}` : '';
+  const rawTipo = String(r.tipo_reunion ?? 'fin_de_semana').trim().toLowerCase();
+  const tipo_reunion = ['entre_semana', 'fin_de_semana', 'especial'].includes(rawTipo) ? rawTipo : 'fin_de_semana';
+  const rawMod = String(r.modalidad ?? 'interpretada_los_notros').trim().toLowerCase();
+  const modalidad = ['interpretada_los_notros', 'completa_senas', 'otra'].includes(rawMod)
+    ? rawMod
+    : 'interpretada_los_notros';
+  const rawDisc = String(r.discurso_tipo ?? '').trim().toLowerCase();
+  const discurso_tipo = ['', 'video_grabado', 'invitado', 'local'].includes(rawDisc) ? rawDisc : '';
+  const rawEstado = String(r.estado ?? 'programada').trim().toLowerCase();
+  const estado = ['programada', 'realizada', 'cancelada'].includes(rawEstado) ? rawEstado : 'programada';
+  const eq = r.equipo_tecnico && typeof r.equipo_tecnico === 'object' ? r.equipo_tecnico : {};
+  const id = String(r.id || fallbackId || `reu-${fecha}-${crypto.randomUUID().slice(0, 6)}`).trim().slice(0, 80);
+
+  return {
+    id,
+    fecha,
+    hora,
+    tipo_reunion,
+    modalidad,
+    modalidad_detalle: String(r.modalidad_detalle ?? '').trim().slice(0, 180),
+    lugar: String(r.lugar ?? '').trim().slice(0, 180) || 'Por definir',
+    zoom_url: sanitizeSafeUrl(r.zoom_url),
+    zoom_id: String(r.zoom_id ?? '').trim().slice(0, 60),
+    zoom_clave: String(r.zoom_clave ?? '').trim().slice(0, 60),
+    discurso_tipo: tipo_reunion === 'entre_semana' ? '' : discurso_tipo,
+    discurso_orador: tipo_reunion === 'entre_semana' ? '' : String(r.discurso_orador ?? '').trim().slice(0, 140),
+    discurso_orador_usuario_id: tipo_reunion === 'entre_semana' ? null : asPositiveIntOrNull(r.discurso_orador_usuario_id),
+    discurso_titulo: tipo_reunion === 'entre_semana' ? '' : String(r.discurso_titulo ?? '').trim().slice(0, 200),
+    interpretes: modalidad === 'completa_senas' ? [] : sanitizeReunionRows(r.interpretes),
+    equipo_tecnico: {
+      video: String(eq.video ?? '').trim().slice(0, 120),
+      video_usuario_id: asPositiveIntOrNull(eq.video_usuario_id),
+      audio_zoom: String(eq.audio_zoom ?? '').trim().slice(0, 120),
+      audio_zoom_usuario_id: asPositiveIntOrNull(eq.audio_zoom_usuario_id),
+      acomodador: String(eq.acomodador ?? '').trim().slice(0, 120),
+      acomodador_usuario_id: asPositiveIntOrNull(eq.acomodador_usuario_id),
+    },
+    asignaciones: sanitizeReunionRows(r.asignaciones),
+    notas: String(r.notas ?? '').trim().slice(0, 800),
+    estado,
+    fecha_creacion: String(r.fecha_creacion || nowIso),
+    fecha_actualizacion: nowIso,
+  };
+}
+
+function serializeProposalRow(row) {
+  let payload = {};
+  try {
+    payload = JSON.parse(row.payload_json || '{}');
+  } catch {
+    payload = {};
+  }
+  return {
+    id: Number(row.id),
+    tipo: row.tipo,
+    autor_usuario_id: Number(row.autor_usuario_id),
+    autor_nombre: row.autor_nombre,
+    titulo: row.titulo,
+    resumen: row.resumen || '',
+    payload,
+    estado: row.estado,
+    revisado_por: row.revisado_por || '',
+    comentario_admin: row.comentario_admin || '',
+    created_at: row.created_at,
+    reviewed_at: row.reviewed_at || '',
+  };
+}
+
+async function handleListProposals(env, session, origin) {
+  let rows = [];
+  if (session.role === 'admin') {
+    const [pendRes, revRes] = await env.DB.batch([
+      env.DB.prepare("SELECT * FROM propuestas_cambios WHERE estado = 'pendiente' ORDER BY id DESC LIMIT 80"),
+      env.DB.prepare("SELECT * FROM propuestas_cambios WHERE estado != 'pendiente' ORDER BY id DESC LIMIT 25"),
+    ]);
+    rows = [...(pendRes.results || []), ...(revRes.results || [])];
+  } else {
+    const res = await env.DB.prepare(
+      'SELECT * FROM propuestas_cambios WHERE autor_usuario_id = ? ORDER BY id DESC LIMIT 40'
+    )
+      .bind(Number(session.uid))
+      .all();
+    rows = res.results || [];
+  }
+  const items = rows.map(serializeProposalRow);
+  const pendingCount = items.filter((p) => p.estado === 'pendiente').length;
+  return jsonResponse({ items, pendingCount }, 200, origin);
+}
+
+async function handleCreateProposal(request, env, session, origin) {
+  const body = await readJsonBody(request);
+  const tipo = String(body.tipo ?? '').trim();
+  const payload = body.payload && typeof body.payload === 'object' ? body.payload : {};
+  const user = session.user;
+  const now = new Date().toISOString();
+
+  if (!user || !session.uid) {
+    return jsonResponse({ error: 'Inicia sesión con tu cuenta personal para enviar cambios.' }, 401, origin);
+  }
+
+  let cleanPayload = null;
+  let titulo = '';
+  let resumen = '';
+
+  if (tipo === 'reporte_territorio') {
+    const salidaId = String(payload.salida_id ?? '').trim();
+    const congId = String(payload.congregacion_id ?? '').trim();
+    const terrId = String(payload.territorio_id ?? '').trim();
+    if (!congId || !terrId) {
+      return jsonResponse({ error: 'Falta indicar la congregación y el territorio.' }, 400, origin);
+    }
+
+    const congRow = await env.DB.prepare('SELECT id, nombre, data_json FROM congregaciones WHERE id = ?')
+      .bind(congId)
+      .first();
+    if (!congRow) {
+      return jsonResponse({ error: 'La congregación indicada no existe.' }, 404, origin);
+    }
+    const congObj = JSON.parse(congRow.data_json);
+    const terrObj = (congObj.territorios || []).find((t) => t.id === terrId);
+    if (!terrObj) {
+      return jsonResponse({ error: 'El territorio indicado no existe en esta congregación.' }, 404, origin);
+    }
+
+    let salidaObj = null;
+    if (salidaId) {
+      const salRow = await env.DB.prepare('SELECT id, data_json FROM salidas WHERE id = ?').bind(salidaId).first();
+      if (salRow) salidaObj = JSON.parse(salRow.data_json);
+    }
+
+    // Verificar autorización: admin, capitán de la salida o encargado asignado del territorio
+    const userKey = buildLoginKey(user.nombre, user.apellido);
+    const isOutingCaptain =
+      salidaObj &&
+      (Number(salidaObj.encargado_usuario_id) === Number(user.id) ||
+        (salidaObj.encargado && buildLoginKey(salidaObj.encargado, '') === userKey));
+    const isTerrCaptain =
+      Number(terrObj.encargado_usuario_id) === Number(user.id) ||
+      (terrObj.encargado && buildLoginKey(terrObj.encargado, '') === userKey);
+
+    if (session.role !== 'admin' && !isOutingCaptain && !isTerrCaptain) {
+      return jsonResponse(
+        { error: 'Solo el hermano asignado para capitanear esta salida o territorio puede reportar su avance.' },
+        403,
+        origin
+      );
+    }
+
+    const estadoTerr = payload.estado_territorio === 'completado' ? 'completado' : 'en_progreso';
+    const fecha = /^\d{4}-\d{2}-\d{2}$/.test(String(payload.fecha ?? '').slice(0, 10))
+      ? String(payload.fecha).slice(0, 10)
+      : now.slice(0, 10);
+    const marcarSalida = Boolean(payload.marcar_salida_realizada);
+    const notas = String(payload.notas ?? '').trim().slice(0, 800);
+
+    const existingMzs = Array.isArray(terrObj.manzanas) ? terrObj.manzanas : [];
+    const validNums = new Set(existingMzs.map((m) => String(m.numero)));
+    let doneList = Array.isArray(payload.manzanas_completadas)
+      ? Array.from(new Set(payload.manzanas_completadas.map((n) => String(n).trim()).filter((n) => validNums.has(n))))
+      : [];
+    if (estadoTerr === 'completado' && existingMzs.length) {
+      doneList = existingMzs.map((m) => String(m.numero));
+    }
+    const doneSet = new Set(doneList);
+    const pendingList = existingMzs.map((m) => String(m.numero)).filter((n) => !doneSet.has(n));
+
+    cleanPayload = {
+      salida_id: salidaObj ? salidaObj.id : '',
+      salida_fecha: salidaObj ? salidaObj.fecha : fecha,
+      congregacion_id: congObj.id,
+      congregacion_nombre: congObj.nombre,
+      territorio_id: terrObj.id,
+      territorio_nombre: terrObj.nombre || `Territorio N° ${terrObj.numero}`,
+      territorio_sector: terrObj.sector || '',
+      estado_territorio: estadoTerr,
+      marcar_salida_realizada: marcarSalida,
+      fecha,
+      manzanas_total: existingMzs.length,
+      manzanas_completadas: doneList,
+      manzanas_pendientes: pendingList,
+      notas,
+    };
+
+    const statusLabel = estadoTerr === 'completado' ? 'Finalizado' : 'Parcial';
+    titulo = `${cleanPayload.territorio_nombre} · ${congObj.nombre} (${statusLabel})`;
+    const mzSummary = existingMzs.length
+      ? pendingList.length
+        ? `${doneList.length}/${existingMzs.length} manzanas completadas · Faltaron: ${pendingList.join(', ')}`
+        : `Todas las manzanas completadas (${existingMzs.length}/${existingMzs.length})`
+      : estadoTerr === 'completado'
+        ? 'Marcado como finalizado'
+        : 'Marcado con trabajo pendiente';
+    resumen = [mzSummary, notas ? `Notas: ${notas}` : ''].filter(Boolean).join(' · ');
+  } else if (['reunion_crear', 'reunion_editar', 'reunion_eliminar', 'reuniones_lote'].includes(tipo)) {
+    const canManageMeetings =
+      session.role === 'admin' || (user.genero === 'M' && Boolean(user.permisos?.reuniones));
+    if (!canManageMeetings) {
+      return jsonResponse(
+        { error: 'No tienes permiso habilitado para proponer asignaciones de reuniones.' },
+        403,
+        origin
+      );
+    }
+
+    if (tipo === 'reunion_crear') {
+      const reu = sanitizeReunionPayload(payload.reunion || payload, '', now);
+      cleanPayload = { reunion: reu };
+      titulo = `Nueva reunión · ${reu.fecha}${reu.hora ? ` (${reu.hora})` : ''}`;
+      resumen = `${reu.modalidad === 'completa_senas' ? '100% en Señas' : 'Interpretada · Los Notros'} · ${reu.lugar}`;
+    } else if (tipo === 'reunion_editar') {
+      const targetId = String(payload.reunion_id || payload.reunion?.id || '').trim();
+      if (!targetId) {
+        return jsonResponse({ error: 'Falta el identificador de la reunión a editar.' }, 400, origin);
+      }
+      const existingRow = await env.DB.prepare('SELECT id FROM reuniones WHERE id = ?').bind(targetId).first();
+      if (!existingRow) {
+        return jsonResponse({ error: 'La reunión indicada no existe.' }, 404, origin);
+      }
+      const reu = sanitizeReunionPayload(payload.reunion || payload, targetId, now);
+      cleanPayload = { reunion_id: targetId, reunion: reu };
+      titulo = `Editar reunión · ${reu.fecha}${reu.hora ? ` (${reu.hora})` : ''}`;
+      resumen = `${reu.modalidad === 'completa_senas' ? '100% en Señas' : 'Interpretada · Los Notros'} · ${reu.lugar}`;
+    } else if (tipo === 'reunion_eliminar') {
+      const targetId = String(payload.reunion_id || '').trim();
+      if (!targetId) {
+        return jsonResponse({ error: 'Falta el identificador de la reunión a eliminar.' }, 400, origin);
+      }
+      const existingRow = await env.DB.prepare('SELECT id, fecha, data_json FROM reuniones WHERE id = ?')
+        .bind(targetId)
+        .first();
+      if (!existingRow) {
+        return jsonResponse({ error: 'La reunión indicada no existe.' }, 404, origin);
+      }
+      const prevReu = JSON.parse(existingRow.data_json);
+      cleanPayload = { reunion_id: targetId, fecha: prevReu.fecha, lugar: prevReu.lugar || '' };
+      titulo = `Eliminar reunión · ${prevReu.fecha}`;
+      resumen = prevReu.lugar || 'Reunión programada';
+    } else if (tipo === 'reuniones_lote') {
+      const rawList = Array.isArray(payload.reuniones) ? payload.reuniones : [];
+      if (!rawList.length) {
+        return jsonResponse({ error: 'La planilla no contiene reuniones válidas para enviar.' }, 400, origin);
+      }
+      if (rawList.length > 60) {
+        return jsonResponse({ error: 'Máximo 60 reuniones por carga de planilla.' }, 400, origin);
+      }
+      const reuniones = rawList.map((item) => sanitizeReunionPayload(item, '', now));
+      const fileName = String(payload.archivo || 'Planilla Excel').trim().slice(0, 120);
+      cleanPayload = { archivo: fileName, reuniones };
+      const fechas = reuniones.map((r) => r.fecha).sort();
+      titulo = `Planilla de reuniones (${reuniones.length})`;
+      resumen = `${fileName} · Del ${fechas[0]} al ${fechas[fechas.length - 1]}`;
+    }
+  } else {
+    return jsonResponse({ error: 'Tipo de propuesta no soportado.' }, 400, origin);
+  }
+
+  const insertRes = await env.DB.prepare(
+    `INSERT INTO propuestas_cambios (tipo, autor_usuario_id, autor_nombre, titulo, resumen, payload_json, estado, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'pendiente', ?)`
+  )
+    .bind(tipo, Number(user.id), user.fullName, titulo, resumen.slice(0, 500), JSON.stringify(cleanPayload), now)
+    .run();
+
+  const newId = Number(insertRes?.meta?.last_row_id || 0);
+  const createdRow = await env.DB.prepare('SELECT * FROM propuestas_cambios WHERE id = ?').bind(newId).first();
+
+  await bumpDatasetRevision(env);
+  await logAudit(env, user.fullName, 'create_proposal', `Propuesta #${newId} (${tipo}): ${titulo}`);
+  return jsonResponse({ ok: true, proposal: serializeProposalRow(createdRow) }, 201, origin);
+}
+
+async function handleApproveProposal(proposalId, request, env, session, origin) {
+  const pid = Number(proposalId);
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return jsonResponse({ error: 'ID de propuesta inválido.' }, 400, origin);
+  }
+  const row = await env.DB.prepare('SELECT * FROM propuestas_cambios WHERE id = ?').bind(pid).first();
+  if (!row) {
+    return jsonResponse({ error: 'Propuesta no encontrada.' }, 404, origin);
+  }
+  if (row.estado !== 'pendiente') {
+    return jsonResponse({ error: `Esta propuesta ya fue ${row.estado}.` }, 409, origin);
+  }
+
+  const body = await readJsonBody(request);
+  const comentario = String(body.comentario ?? '').trim().slice(0, 400);
+  const payload = JSON.parse(row.payload_json || '{}');
+  const now = new Date().toISOString();
+
+  if (row.tipo === 'reporte_territorio') {
+    const congRow = await env.DB.prepare('SELECT id, nombre, data_json FROM congregaciones WHERE id = ?')
+      .bind(String(payload.congregacion_id || ''))
+      .first();
+    if (!congRow) {
+      return jsonResponse({ error: 'La congregación asociada ya no existe.' }, 404, origin);
+    }
+    const cong = JSON.parse(congRow.data_json);
+    const terr = (cong.territorios || []).find((t) => t.id === payload.territorio_id);
+    if (!terr) {
+      return jsonResponse({ error: 'El territorio asociado ya no existe.' }, 404, origin);
+    }
+
+    const reportFecha = /^\d{4}-\d{2}-\d{2}$/.test(String(payload.fecha || '')) ? payload.fecha : now.slice(0, 10);
+    const doneSet = new Set((payload.manzanas_completadas || []).map((n) => String(n)));
+    const isCompleted = payload.estado_territorio === 'completado';
+    const mzs = Array.isArray(terr.manzanas) ? terr.manzanas : [];
+
+    for (const m of mzs) {
+      const done = isCompleted || doneSet.has(String(m.numero));
+      m.completada = done;
+      if (done && !m.fecha) {
+        m.fecha = reportFecha;
+      }
+      if (!done) {
+        m.fecha = '';
+      }
+    }
+
+    const doneCount = mzs.filter((m) => m.completada).length;
+    terr.estado = isCompleted || (mzs.length > 0 && doneCount === mzs.length) ? 'completado' : 'en_progreso';
+    terr.fecha_ultimo_trabajo = reportFecha;
+    terr.encargado = row.autor_nombre;
+    terr.encargado_usuario_id = Number(row.autor_usuario_id);
+
+    const reportNote = String(payload.notas || '').trim();
+    const pendingList = mzs.filter((m) => !m.completada).map((m) => String(m.numero));
+    const histNoteParts = [];
+    if (pendingList.length) histNoteParts.push(`Faltaron Mz: ${pendingList.join(', ')}`);
+    if (reportNote) histNoteParts.push(reportNote);
+    const histNotes = histNoteParts.join(' · ');
+
+    if (reportNote) {
+      const prevNotes = String(terr.notas || '').trim();
+      const stamp = `Reporte ${reportFecha} (${row.autor_nombre}): ${reportNote}`;
+      terr.notas = prevNotes && !prevNotes.includes(reportNote) ? `${prevNotes}\n${stamp}` : prevNotes || stamp;
+    }
+
+    if (!Array.isArray(terr.historial_trabajo)) terr.historial_trabajo = [];
+    terr.historial_trabajo.unshift({
+      fecha: reportFecha,
+      tipo: terr.estado === 'completado' ? 'completado' : 'parcial',
+      encargado: row.autor_nombre,
+      encargado_usuario_id: Number(row.autor_usuario_id),
+      notas: histNotes,
+      ...(mzs.length ? { manzanas_completadas: doneCount, manzanas_total: mzs.length } : {}),
+    });
+    terr.historial_trabajo = terr.historial_trabajo.slice(0, 30);
+    cong.fecha_actualizacion = now;
+
+    await env.DB.prepare('UPDATE congregaciones SET data_json = ?, updated_at = ? WHERE id = ?')
+      .bind(JSON.stringify(cong), now, cong.id)
+      .run();
+
+    if (payload.marcar_salida_realizada && payload.salida_id) {
+      const salRow = await env.DB.prepare('SELECT id, data_json FROM salidas WHERE id = ?')
+        .bind(String(payload.salida_id))
+        .first();
+      if (salRow) {
+        const sal = JSON.parse(salRow.data_json);
+        sal.estado = 'realizada';
+        sal.fecha_actualizacion = now;
+        await env.DB.prepare('UPDATE salidas SET estado = ?, data_json = ?, updated_at = ? WHERE id = ?')
+          .bind('realizada', JSON.stringify(sal), now, sal.id)
+          .run();
+      }
+    }
+  } else if (row.tipo === 'reunion_crear') {
+    const reu = sanitizeReunionPayload(payload.reunion, '', now);
+    await env.DB.prepare('INSERT OR REPLACE INTO reuniones (id, fecha, estado, data_json, updated_at) VALUES (?, ?, ?, ?, ?)')
+      .bind(reu.id, reu.fecha, reu.estado, JSON.stringify(reu), now)
+      .run();
+  } else if (row.tipo === 'reunion_editar') {
+    const targetId = String(payload.reunion_id || payload.reunion?.id || '');
+    const existingRow = await env.DB.prepare('SELECT id, data_json FROM reuniones WHERE id = ?').bind(targetId).first();
+    const prevCreated = existingRow ? JSON.parse(existingRow.data_json)?.fecha_creacion : now;
+    const reu = sanitizeReunionPayload({ ...payload.reunion, fecha_creacion: prevCreated }, targetId, now);
+    await env.DB.prepare('INSERT OR REPLACE INTO reuniones (id, fecha, estado, data_json, updated_at) VALUES (?, ?, ?, ?, ?)')
+      .bind(reu.id, reu.fecha, reu.estado, JSON.stringify(reu), now)
+      .run();
+  } else if (row.tipo === 'reunion_eliminar') {
+    await env.DB.prepare('DELETE FROM reuniones WHERE id = ?').bind(String(payload.reunion_id || '')).run();
+  } else if (row.tipo === 'reuniones_lote') {
+    const { results: existingRows } = await env.DB.prepare('SELECT id, data_json FROM reuniones').all();
+    const byDateType = new Map();
+    for (const er of existingRows || []) {
+      const obj = JSON.parse(er.data_json);
+      byDateType.set(`${obj.fecha}::${obj.tipo_reunion}`, obj);
+    }
+    const stmts = [];
+    for (const rawItem of payload.reuniones || []) {
+      const clean = sanitizeReunionPayload(rawItem, '', now);
+      const match = byDateType.get(`${clean.fecha}::${clean.tipo_reunion}`);
+      const finalObj = match
+        ? { ...clean, id: match.id, fecha_creacion: match.fecha_creacion || now, fecha_actualizacion: now }
+        : clean;
+      byDateType.set(`${finalObj.fecha}::${finalObj.tipo_reunion}`, finalObj);
+      stmts.push(
+        env.DB.prepare('INSERT OR REPLACE INTO reuniones (id, fecha, estado, data_json, updated_at) VALUES (?, ?, ?, ?, ?)').bind(
+          finalObj.id,
+          finalObj.fecha,
+          finalObj.estado,
+          JSON.stringify(finalObj),
+          now
+        )
+      );
+    }
+    if (stmts.length) {
+      await runBatchedStatements(env.DB, stmts, 40);
+    }
+  }
+
+  await env.DB.prepare(
+    "UPDATE propuestas_cambios SET estado = 'aprobada', revisado_por = ?, comentario_admin = ?, reviewed_at = ? WHERE id = ?"
+  )
+    .bind(session.user?.fullName || 'Administrador', comentario, now, pid)
+    .run();
+
+  const rev = await bumpDatasetRevision(env);
+  await logAudit(
+    env,
+    session.user?.fullName || 'Administrador',
+    'approve_proposal',
+    `Confirmó propuesta #${pid} de ${row.autor_nombre}: ${row.titulo}`
+  );
+  return jsonResponse({ ok: true, id: pid, estado: 'aprobada', revision: rev }, 200, origin);
+}
+
+async function handleRejectProposal(proposalId, request, env, session, origin) {
+  const pid = Number(proposalId);
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return jsonResponse({ error: 'ID de propuesta inválido.' }, 400, origin);
+  }
+  const row = await env.DB.prepare('SELECT * FROM propuestas_cambios WHERE id = ?').bind(pid).first();
+  if (!row) {
+    return jsonResponse({ error: 'Propuesta no encontrada.' }, 404, origin);
+  }
+  if (row.estado !== 'pendiente') {
+    return jsonResponse({ error: `Esta propuesta ya fue ${row.estado}.` }, 409, origin);
+  }
+
+  const body = await readJsonBody(request);
+  const comentario = String(body.comentario ?? '').trim().slice(0, 400);
+  const now = new Date().toISOString();
+
+  await env.DB.prepare(
+    "UPDATE propuestas_cambios SET estado = 'rechazada', revisado_por = ?, comentario_admin = ?, reviewed_at = ? WHERE id = ?"
+  )
+    .bind(session.user?.fullName || 'Administrador', comentario, now, pid)
+    .run();
+
+  const rev = await bumpDatasetRevision(env);
+  await logAudit(
+    env,
+    session.user?.fullName || 'Administrador',
+    'reject_proposal',
+    `Rechazó propuesta #${pid} de ${row.autor_nombre}: ${row.titulo}${comentario ? ` (${comentario})` : ''}`
+  );
+  return jsonResponse({ ok: true, id: pid, estado: 'rechazada', revision: rev }, 200, origin);
 }
 
 // ============================================================================
@@ -1261,12 +1813,49 @@ export default {
         }
         const metaRow = await env.DB.prepare("SELECT value_json FROM kv_store WHERE key = 'meta'").first();
         const curRev = metaRow ? Number(JSON.parse(metaRow.value_json)?.revision || 1) : 0;
-        const etag = `"d1-rev-${curRev}"`;
+        const scopeKey = session.role === 'admin' ? 'adm' : session.uid ? `u${session.uid}` : 'g';
+        const etag = `"d1-rev-${curRev}-${scopeKey}"`;
         if (curRev > 0 && request.headers.get('If-None-Match') === etag) {
           return new Response(null, { status: 304, headers: buildHeaders(origin, { ETag: etag }) });
         }
-        const { dataset } = await readFullDataset(env);
+        const { dataset } = await readFullDataset(env, session);
         return jsonResponse(dataset, 200, origin, { ETag: etag });
+      }
+
+      if (request.method === 'GET' && path === '/api/proposals') {
+        const session = await getAuthenticatedSession(request, env);
+        if (!session || !session.uid) {
+          return jsonResponse({ error: 'Inicia sesión con tu cuenta personal para ver propuestas.' }, 401, origin);
+        }
+        return await handleListProposals(env, session, origin);
+      }
+
+      if (request.method === 'POST' && path === '/api/proposals') {
+        const session = await getAuthenticatedSession(request, env);
+        if (!session || !session.uid) {
+          return jsonResponse({ error: 'Inicia sesión con tu cuenta personal para enviar cambios.' }, 401, origin);
+        }
+        return await handleCreateProposal(request, env, session, origin);
+      }
+
+      const approveProposalMatch = /^\/api\/admin\/proposals\/(\d+)\/approve$/.exec(path);
+      if (request.method === 'POST' && approveProposalMatch) {
+        const session = await getAuthenticatedSession(request, env);
+        if (!session) return jsonResponse({ error: 'No autenticado.' }, 401, origin);
+        if (session.role !== 'admin') {
+          return jsonResponse({ error: 'Solo el administrador puede confirmar cambios pendientes.' }, 403, origin);
+        }
+        return await handleApproveProposal(approveProposalMatch[1], request, env, session, origin);
+      }
+
+      const rejectProposalMatch = /^\/api\/admin\/proposals\/(\d+)\/reject$/.exec(path);
+      if (request.method === 'POST' && rejectProposalMatch) {
+        const session = await getAuthenticatedSession(request, env);
+        if (!session) return jsonResponse({ error: 'No autenticado.' }, 401, origin);
+        if (session.role !== 'admin') {
+          return jsonResponse({ error: 'Solo el administrador puede rechazar cambios pendientes.' }, 403, origin);
+        }
+        return await handleRejectProposal(rejectProposalMatch[1], request, env, session, origin);
       }
 
       if (request.method === 'PUT' && path === '/api/dataset') {

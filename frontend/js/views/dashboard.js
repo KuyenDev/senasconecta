@@ -13,6 +13,7 @@ import {
   renderLoading,
 } from '../components.js';
 import { getInitials, icon } from '../icons.js';
+import { renderPendingProposalsBanner } from '../proposalsPanel.js';
 import { state } from '../state.js';
 import { renderUserChip } from '../userDirectory.js';
 import {
@@ -616,6 +617,8 @@ export async function renderDashboardView(container, { navigateTo }) {
     mainBottomSection = el('div', { className: 'home-section-grid' }, locPanel, recentPanel);
   }
 
+  const pendingProposalsBanner = renderPendingProposalsBanner({ onResolved: rerender });
+
   container.appendChild(
     el(
       'div',
@@ -627,6 +630,7 @@ export async function renderDashboardView(container, { navigateTo }) {
         el('span', { text: 'Señas Osorno · Territorio · Comunicación · Predicación' })
       ),
       el('div', { className: 'home-hero' }, searchForm, heroActions),
+      pendingProposalsBanner,
       nextOutingBanner,
       nextReunionBanner,
       modulesGrid,

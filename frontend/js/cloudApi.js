@@ -400,9 +400,18 @@ export async function listAdminUsers(token) {
   return Array.isArray(data?.items) ? data.items : [];
 }
 
-export async function createAdminUser({ token, nombre, apellido, password, role = 'member', genero = 'M' } = {}) {
+export async function createAdminUser({
+  token,
+  nombre,
+  apellido,
+  password,
+  role = 'member',
+  genero = 'M',
+  permisos = null,
+} = {}) {
   const sessionToken = token || loadCloudSession()?.token;
   const cleanGenero = String(genero || 'M').trim().toUpperCase() === 'F' ? 'F' : 'M';
+  const cleanRole = cleanGenero === 'F' ? 'member' : role === 'admin' ? 'admin' : 'member';
   const { data } = await cloudFetch('/api/admin/users', {
     method: 'POST',
     token: sessionToken,
@@ -411,13 +420,14 @@ export async function createAdminUser({ token, nombre, apellido, password, role 
       apellido: String(apellido ?? '').trim(),
       password: String(password ?? ''),
       genero: cleanGenero,
-      role: cleanGenero === 'F' ? 'member' : role === 'admin' ? 'admin' : 'member',
+      role: cleanRole,
+      permisos: cleanGenero === 'F' ? { reuniones: false } : { reuniones: Boolean(permisos?.reuniones) },
     },
   });
   return data.user;
 }
 
-export async function updateAdminUser({ token, userId, genero, role } = {}) {
+export async function updateAdminUser({ token, userId, genero, role, permisos } = {}) {
   const sessionToken = token || loadCloudSession()?.token;
   const body = {};
   if (genero !== undefined) {
@@ -425,6 +435,9 @@ export async function updateAdminUser({ token, userId, genero, role } = {}) {
   }
   if (role !== undefined) {
     body.role = role === 'admin' ? 'admin' : 'member';
+  }
+  if (permisos !== undefined) {
+    body.permisos = { reuniones: Boolean(permisos?.reuniones) };
   }
   const { data } = await cloudFetch(`/api/admin/users/${Number(userId)}`, {
     method: 'PUT',
@@ -555,4 +568,48 @@ export async function fetchAdminAuditLog(token) {
     token: sessionToken,
   });
   return Array.isArray(data?.items) ? data.items : [];
+}
+
+export async function fetchProposals(token) {
+  const sessionToken = token || loadCloudSession()?.token;
+  const { data } = await cloudFetch('/api/proposals', {
+    method: 'GET',
+    token: sessionToken,
+  });
+  return {
+    items: Array.isArray(data?.items) ? data.items : [],
+    pendingCount: Number(data?.pendingCount || 0),
+  };
+}
+
+export async function submitProposal({ token, tipo, payload } = {}) {
+  const sessionToken = token || loadCloudSession()?.token;
+  const { data } = await cloudFetch('/api/proposals', {
+    method: 'POST',
+    token: sessionToken,
+    body: { tipo, payload },
+    timeoutMs: 20000,
+  });
+  return data.proposal;
+}
+
+export async function approveProposal({ token, proposalId, comentario = '' } = {}) {
+  const sessionToken = token || loadCloudSession()?.token;
+  const { data } = await cloudFetch(`/api/admin/proposals/${Number(proposalId)}/approve`, {
+    method: 'POST',
+    token: sessionToken,
+    body: { comentario: String(comentario ?? '').trim() },
+    timeoutMs: 20000,
+  });
+  return data;
+}
+
+export async function rejectProposal({ token, proposalId, comentario = '' } = {}) {
+  const sessionToken = token || loadCloudSession()?.token;
+  const { data } = await cloudFetch(`/api/admin/proposals/${Number(proposalId)}/reject`, {
+    method: 'POST',
+    token: sessionToken,
+    body: { comentario: String(comentario ?? '').trim() },
+  });
+  return data;
 }

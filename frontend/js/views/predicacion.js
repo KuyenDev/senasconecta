@@ -7,7 +7,8 @@
  *   seleccionando siempre congregaciones y territorios reales ya cargados.
  */
 
-import { apiFetch, refreshReferenceData } from '../api.js';
+import { apiFetch, refreshReferenceData, syncRemoteDataFromCloud } from '../api.js';
+import { isCloudBackendEnabled, submitProposal } from '../cloudApi.js';
 import {
   buildCommChips,
   closeModal,
@@ -30,8 +31,9 @@ import {
 } from '../dataStore.js';
 import { icon } from '../icons.js';
 import { loadLeafletAssets } from '../leafletLoader.js';
+import { renderPendingProposalsBanner } from '../proposalsPanel.js';
 import { state } from '../state.js';
-import { createUserPicker, renderUserChip } from '../userDirectory.js';
+import { createUserPicker, isCurrentUserCaptainOfSalida, renderUserChip } from '../userDirectory.js';
 import { renderReunionesSection } from './reunionesPanel.js';
 import {
   appendBatch,
@@ -704,6 +706,27 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       );
     }
 
+    const isCaptainReporter = Boolean(
+      !isAdmin && isCloudBackendEnabled() && terr && isCurrentUserCaptainOfSalida(salida)
+    );
+    if (isCaptainReporter) {
+      footer.push(
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-secondary btn-sm',
+            onClick: () => {
+              closeModal();
+              openCaptainTerritoryReportModal(salida);
+            },
+          },
+          icon('checkCircle', { size: 14 }),
+          el('span', { text: 'Reportar territorio' })
+        )
+      );
+    }
+
     if (terr) {
       footer.push(
         el(
@@ -730,6 +753,253 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       title: 'Detalle de salida',
       body,
       footer,
+    });
+  }
+
+  function openCaptainTerritoryReportModal(salida) {
+    const terr = salida?.territorio;
+    if (!terr) return;
+    const manzanas = Array.isArray(terr.manzanas) ? terr.manzanas : [];
+    const allNums = manzanas.map((m) => String(m.numero));
+    const initialDone = manzanas.filter((m) => m.completada).map((m) => String(m.numero));
+    const hasPartialInit = allNums.length > 0 && initialDone.length > 0 && initialDone.length < allNums.length;
+
+    let reportMode = hasPartialInit ? 'en_progreso' : 'completado';
+    const doneSet = new Set(hasPartialInit ? initialDone : allNums);
+
+    const btnModeDone = el(
+      'button',
+      { type: 'button', className: 'segment-btn' },
+      icon('checkCircle', { size: 14 }),
+      el('span', { text: 'Territorio finalizado' })
+    );
+    const btnModePartial = el(
+      'button',
+      { type: 'button', className: 'segment-btn' },
+      icon('clock', { size: 14 }),
+      el('span', { text: 'Faltaron manzanas' })
+    );
+
+    const mzChipsHost = el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px' } });
+    const mzSummaryEl = el('div', { className: 'field-hint', style: { margin: 0 } });
+    const mzHelperHint = el('p', {
+      className: 'field-hint',
+      style: { margin: 0 },
+      text: 'Toca las manzanas realizadas (verde) o desmarca las que faltaron por recorrer.',
+    });
+
+    const inFecha = el('input', {
+      id: 'cap-rep-fecha',
+      type: 'date',
+      className: 'input',
+      value: salida.fecha || todayIsoDate(),
+    });
+    const cbSalida = el('input', {
+      type: 'checkbox',
+      checked: salida.estado === 'programada',
+    });
+    const inNotas = el('textarea', {
+      id: 'cap-rep-notas',
+      className: 'textarea',
+      rows: 3,
+      placeholder: allNums.length
+        ? 'Opcional: detalles útiles sobre las manzanas que faltaron o alguna observación.'
+        : 'Si faltaron manzanas o calles, detállalas aquí para el registro.',
+    });
+    const errBox = el('div', { className: 'alert alert-error hidden' });
+
+    function syncReportUi() {
+      btnModeDone.classList.toggle('is-active', reportMode === 'completado');
+      btnModePartial.classList.toggle('is-active', reportMode === 'en_progreso');
+
+      if (allNums.length) {
+        clearNode(mzChipsHost);
+        for (const num of allNums) {
+          const isDone = doneSet.has(num);
+          mzChipsHost.appendChild(
+            el(
+              'button',
+              {
+                type: 'button',
+                className: `btn btn-xs ${isDone ? 'btn-secondary' : 'btn-outline'}`,
+                style: isDone
+                  ? { borderColor: 'var(--color-accent-green, #4e8d70)', fontWeight: 600 }
+                  : { opacity: 0.78 },
+                onClick: () => {
+                  if (doneSet.has(num)) {
+                    doneSet.delete(num);
+                  } else {
+                    doneSet.add(num);
+                  }
+                  reportMode = doneSet.size === allNums.length ? 'completado' : 'en_progreso';
+                  syncReportUi();
+                },
+              },
+              icon(isDone ? 'check' : 'clock', { size: 12 }),
+              el('span', { text: `Mz ${num}` })
+            )
+          );
+        }
+        const pending = allNums.filter((n) => !doneSet.has(n));
+        if (!pending.length && reportMode === 'completado') {
+          mzSummaryEl.textContent = `Todas las manzanas completadas (${allNums.length}/${allNums.length}).`;
+        } else if (!pending.length && reportMode === 'en_progreso') {
+          mzSummaryEl.textContent = 'Todas están marcadas como hechas. Toca las manzanas que faltaron para desmarcarlas.';
+        } else {
+          mzSummaryEl.textContent = `Hechas: ${doneSet.size}/${allNums.length} · Faltaron (${pending.length}): ${pending.map((n) => `Mz ${n}`).join(', ')}`;
+        }
+      }
+    }
+
+    btnModeDone.addEventListener('click', () => {
+      reportMode = 'completado';
+      allNums.forEach((n) => doneSet.add(n));
+      syncReportUi();
+    });
+    btnModePartial.addEventListener('click', () => {
+      reportMode = 'en_progreso';
+      syncReportUi();
+    });
+    syncReportUi();
+
+    const body = el(
+      'div',
+      { style: { display: 'grid', gap: '14px' } },
+      el(
+        'div',
+        { className: 'detail-note-callout', style: { margin: 0 } },
+        el('strong', { text: `${terr.nombre} — ${salida.congregacion_nombre}` }),
+        el('span', {
+          className: 'field-hint',
+          style: { margin: 0 },
+          text: `Salida del ${formatOutingDayShort(salida.fecha)} · ${salida.hora || ''}`.trim(),
+        })
+      ),
+      el(
+        'div',
+        { className: 'form-group' },
+        el('label', { className: 'label', text: '¿Cómo quedó este territorio?' }),
+        el('div', { className: 'segment-control', style: { width: '100%' } }, btnModeDone, btnModePartial)
+      ),
+      allNums.length
+        ? el(
+            'div',
+            { className: 'form-group', style: { gap: '8px' } },
+            el(
+              'div',
+              { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+              el('label', { className: 'label', style: { margin: 0 }, text: `Manzanas (${allNums.length})` }),
+              el(
+                'div',
+                { style: { display: 'flex', gap: '6px' } },
+                el('button', {
+                  type: 'button',
+                  className: 'btn btn-outline btn-xs',
+                  text: 'Marcar todas',
+                  onClick: () => {
+                    allNums.forEach((n) => doneSet.add(n));
+                    reportMode = 'completado';
+                    syncReportUi();
+                  },
+                }),
+                el('button', {
+                  type: 'button',
+                  className: 'btn btn-outline btn-xs',
+                  text: 'Limpiar',
+                  onClick: () => {
+                    doneSet.clear();
+                    reportMode = 'en_progreso';
+                    syncReportUi();
+                  },
+                })
+              )
+            ),
+            mzHelperHint,
+            mzChipsHost,
+            mzSummaryEl
+          )
+        : null,
+      el(
+        'div',
+        { className: 'form-grid' },
+        el('div', { className: 'form-group' }, el('label', { className: 'label', htmlFor: 'cap-rep-fecha', text: 'Fecha de trabajo' }), inFecha),
+        el(
+          'label',
+          { style: { display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', alignSelf: 'end', paddingBottom: '8px' } },
+          cbSalida,
+          el('span', { style: { fontSize: '0.86rem' }, text: 'Marcar esta salida como realizada' })
+        )
+      ),
+      el('div', { className: 'form-group' }, el('label', { className: 'label', htmlFor: 'cap-rep-notas', text: 'Observaciones / manzanas faltantes' }), inNotas),
+      el(
+        'div',
+        { className: 'alert alert-info', style: { margin: 0 } },
+        'Este reporte se enviará al administrador para su confirmación antes de quedar reflejado en el registro oficial.'
+      ),
+      errBox
+    );
+
+    const btnSend = el(
+      'button',
+      {
+        type: 'button',
+        className: 'btn btn-primary btn-sm',
+        onClick: async () => {
+          errBox.classList.add('hidden');
+          const pendingNums = allNums.filter((n) => !doneSet.has(n));
+          if (reportMode === 'en_progreso' && allNums.length > 0 && pendingNums.length === 0) {
+            errBox.textContent = 'Desmarca al menos una manzana que haya faltado, o selecciona "Territorio finalizado".';
+            errBox.classList.remove('hidden');
+            return;
+          }
+          if (reportMode === 'en_progreso' && allNums.length === 0 && !inNotas.value.trim()) {
+            errBox.textContent = 'Indica brevemente en observaciones qué manzanas o calles faltaron.';
+            errBox.classList.remove('hidden');
+            return;
+          }
+          btnSend.disabled = true;
+          try {
+            await submitProposal({
+              tipo: 'reporte_territorio',
+              payload: {
+                salida_id: salida.id,
+                congregacion_id: salida.congregacion_id,
+                territorio_id: terr.id,
+                estado_territorio: reportMode,
+                marcar_salida_realizada: Boolean(cbSalida.checked),
+                fecha: inFecha.value || salida.fecha || todayIsoDate(),
+                manzanas_completadas: Array.from(doneSet),
+                notas: inNotas.value.trim(),
+              },
+            });
+            await syncRemoteDataFromCloud({ forceReload: true }).catch(() => {
+              state.meta = {
+                ...(state.meta || {}),
+                pending_proposals: Number(state.meta?.pending_proposals || 0) + 1,
+              };
+            });
+            closeModal();
+            showToast('Reporte enviado. Se aplicará cuando el administrador lo confirme.', 'success');
+            await refreshAndRender();
+          } catch (err) {
+            errBox.textContent = err.message || 'No se pudo enviar el reporte.';
+            errBox.classList.remove('hidden');
+            btnSend.disabled = false;
+          }
+        },
+      },
+      icon('checkCircle', { size: 15 }),
+      el('span', { text: 'Enviar para confirmación' })
+    );
+
+    openModal({
+      title: 'Reportar avance del territorio',
+      size: 'md',
+      body,
+      footer: [
+        el('button', { type: 'button', className: 'btn btn-outline btn-sm', text: 'Cancelar', onClick: closeModal }),
+        btnSend,
+      ],
     });
   }
 
@@ -1271,6 +1541,18 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
                 el('span', { text: 'Waze' })
               )
             : null,
+          !isAdmin && isCloudBackendEnabled() && isCurrentUserCaptainOfSalida(salida)
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'btn btn-primary btn-xs',
+                  onClick: () => openCaptainTerritoryReportModal(salida),
+                },
+                icon('checkCircle', { size: 13 }),
+                el('span', { text: 'Reportar avance' })
+              )
+            : null,
           el('button', {
             type: 'button',
             className: 'btn btn-outline btn-xs',
@@ -1674,6 +1956,18 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
                 },
                 icon('checkCircle', { size: 13 }),
                 el('span', { text: 'Completado · Reabrir' })
+              )
+            : null,
+          !isAdmin && isCloudBackendEnabled() && isCurrentUserCaptainOfSalida(salida)
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'btn btn-primary btn-xs',
+                  onClick: () => openCaptainTerritoryReportModal(salida),
+                },
+                icon('checkCircle', { size: 13 }),
+                el('span', { text: 'Reportar territorio' })
               )
             : null,
           imgSrc
@@ -2082,6 +2376,19 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
               icon('navigation', { size: 15 })
             )
           : null,
+        !isAdmin && isCloudBackendEnabled() && terr && isCurrentUserCaptainOfSalida(salida)
+          ? el(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn-secondary btn-sm',
+                title: 'Marcar territorio finalizado o indicar manzanas faltantes (requiere confirmación)',
+                onClick: () => openCaptainTerritoryReportModal(salida),
+              },
+              icon('checkCircle', { size: 14 }),
+              el('span', { text: 'Reportar territorio' })
+            )
+          : null,
         isAdmin && terr && terr.estado !== 'completado'
           ? el(
               'button',
@@ -2169,6 +2476,12 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       )
     );
 
+    const pendingBanner = renderPendingProposalsBanner({
+      onResolved: async () => {
+        await refreshAndRender();
+      },
+    });
+
     if (activeSection === 'reuniones') {
       const reuHost = el('div', { className: 'predicacion-stack' });
       renderReunionesSection(reuHost, {
@@ -2183,7 +2496,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
           await refreshAndRender();
         },
       });
-      container.appendChild(el('div', { className: 'predicacion-stack' }, sectionSwitcher, reuHost));
+      container.appendChild(el('div', { className: 'predicacion-stack' }, sectionSwitcher, pendingBanner, reuHost));
       return;
     }
 
@@ -2224,7 +2537,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
         : null
     );
 
-    const stack = el('div', { className: 'predicacion-stack' }, sectionSwitcher, topBar);
+    const stack = el('div', { className: 'predicacion-stack' }, sectionSwitcher, pendingBanner, topBar);
 
     if (activeTab === 'proximas') {
       if (!programadas.length) {

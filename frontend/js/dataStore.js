@@ -494,6 +494,9 @@ export function normalizeSnapshot(raw) {
         initials: String(u.initials ?? '').trim() || `${nombre[0] || ''}${apellido[0] || ''}`.toUpperCase() || 'SO',
         role: u.role === 'admin' ? 'admin' : 'member',
         genero: String(u.genero ?? 'M').trim().toUpperCase() === 'F' ? 'F' : 'M',
+        permisos: {
+          reuniones: u.role === 'admin' || (String(u.genero ?? 'M').trim().toUpperCase() !== 'F' && Boolean(u.permisos?.reuniones)),
+        },
         avatar_data: String(u.avatar_data ?? '').trim(),
       };
     });
@@ -504,6 +507,7 @@ export function normalizeSnapshot(raw) {
     grupo: String(rawMeta.grupo || 'Grupo Señas Osorno').trim() || 'Grupo Señas Osorno',
     ultima_actualizacion: rawMeta.ultima_actualizacion || nowIso(),
     revision: Number(rawMeta.revision || 0) || 0,
+    pending_proposals: Number(rawMeta.pending_proposals || 0) || 0,
     almacenamiento: String(rawMeta.almacenamiento || '').trim(),
     fuentes_excel: asArray(rawMeta.fuentes_excel),
     fuentes: asArray(rawMeta.fuentes),

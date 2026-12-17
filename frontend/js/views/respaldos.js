@@ -35,6 +35,7 @@ import {
   updateGroupMetadata,
 } from '../dataStore.js';
 import { icon } from '../icons.js';
+import { openProposalsInboxModal } from '../proposalsPanel.js';
 import { state } from '../state.js';
 import { createUserAvatarNode, getGenderLabel, normalizeUserGender, resolveAssignedUser } from '../userDirectory.js';
 import {
@@ -690,6 +691,23 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
         text: 'Mujer',
       });
 
+      const chkNewPermReuniones = el('input', { type: 'checkbox', id: 'new-user-perm-reuniones' });
+      const newPermReunionesRow = el(
+        'label',
+        { className: 'checkbox-row', for: 'new-user-perm-reuniones' },
+        chkNewPermReuniones,
+        el('span', { text: 'Puede proponer asignaciones de reuniones (manual o Excel · requiere tu confirmación)' })
+      );
+
+      function syncNewPermVisibility() {
+        const isF = newGenero === 'F';
+        const isAdm = selNewRole.value === 'admin';
+        newPermReunionesRow.classList.toggle('hidden', isF || isAdm);
+        if (isF) chkNewPermReuniones.checked = false;
+      }
+
+      selNewRole.addEventListener('change', syncNewPermVisibility);
+
       function setNewGenero(next) {
         newGenero = next === 'F' ? 'F' : 'M';
         const isF = newGenero === 'F';
@@ -700,12 +718,14 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
         optNewRoleAdmin.disabled = isF;
         if (isF) {
           selNewRole.value = 'member';
+          chkNewPermReuniones.checked = false;
           genderHint.textContent =
             'Las cuentas de hermanas (mujeres) quedan disponibles para interpretación LSCh y asignaciones generales de demostración.';
         } else {
           genderHint.textContent =
-            'Los hombres pueden capitanear salidas, ser encargados de territorio, atender video/Zoom y organizar asignaciones.';
+            'Los hombres pueden capitanear salidas (y reportar su territorio), atender video/Zoom y organizar asignaciones.';
         }
+        syncNewPermVisibility();
       }
 
       btnGenM.addEventListener('click', () => setNewGenero('M'));
@@ -736,10 +756,12 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
               password,
               genero: newGenero,
               role: newGenero === 'F' ? 'member' : selNewRole.value,
+              permisos: { reuniones: newGenero === 'M' && chkNewPermReuniones.checked },
             });
             inNewNombre.value = '';
             inNewApellido.value = '';
             inNewPwd.value = '';
+            chkNewPermReuniones.checked = false;
             setNewGenero('M');
             selNewRole.value = 'member';
             userFormMsg.className = 'alert alert-info';
@@ -788,6 +810,27 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
           text: 'Mujer',
         });
 
+        const chkEditPermReu = el('input', {
+          type: 'checkbox',
+          id: 'edit-user-perm-reuniones',
+          checked: Boolean(targetUser.permisos?.reuniones),
+          disabled: isMe,
+        });
+        const editPermReuRow = el(
+          'label',
+          { className: 'checkbox-row', for: 'edit-user-perm-reuniones' },
+          chkEditPermReu,
+          el('span', { text: 'Encargado de asignaciones de reuniones (manual o Excel · requiere confirmación)' })
+        );
+
+        function syncEditPermVisibility() {
+          const isF = editGenero === 'F';
+          const isAdm = selEditRole.value === 'admin';
+          editPermReuRow.classList.toggle('hidden', isF || isAdm);
+          if (isF) chkEditPermReu.checked = false;
+        }
+        selEditRole.addEventListener('change', syncEditPermVisibility);
+
         function applyEditGenero(next) {
           editGenero = next === 'F' ? 'F' : 'M';
           const isF = editGenero === 'F';
@@ -798,12 +841,14 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
           optRoleAdmin.disabled = isF;
           if (isF) {
             selEditRole.value = 'member';
+            chkEditPermReu.checked = false;
             hintEl.textContent =
               'Disponible para interpretación LSCh y asignaciones generales; no aparece como capitán de salida ni encargado de territorio.';
           } else {
             hintEl.textContent =
-              'Disponible para capitanear salidas, ser encargado de territorio, equipo técnico, discursos y organizar reuniones.';
+              'Disponible para capitanear salidas (y reportar su territorio), ser encargado de territorio, equipo técnico, discursos y organizar reuniones.';
           }
+          syncEditPermVisibility();
         }
         btnM.addEventListener('click', () => applyEditGenero('M'));
         btnF.addEventListener('click', () => applyEditGenero('F'));
@@ -823,6 +868,7 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
                 userId: targetUser.id,
                 genero: editGenero,
                 role: editGenero === 'F' ? 'member' : selEditRole.value,
+                permisos: { reuniones: editGenero === 'M' && chkEditPermReu.checked },
               });
               closeModal();
               showToast(`Cuenta de ${targetUser.fullName} actualizada.`, 'success');
@@ -857,7 +903,8 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
               { className: 'field' },
               el('label', { className: 'field-label', for: 'edit-user-role', text: 'Permisos de la cuenta' }),
               selEditRole
-            )
+            ),
+            editPermReuRow
           ),
           footer: el(
             'div',
@@ -899,7 +946,13 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
                       el('strong', { style: { fontSize: '0.88rem' }, text: `${u.fullName}${isMe ? ' (Tú)' : ''}` }),
                       el('div', {
                         className: 'activity-meta',
-                        text: `${gLabel} · ${u.role === 'admin' ? 'Administrador' : 'Consulta'}`,
+                        text: `${gLabel} · ${
+                          u.role === 'admin'
+                            ? 'Administrador'
+                            : u.permisos?.reuniones
+                              ? 'Encargado de reuniones'
+                              : 'Consulta'
+                        }`,
                       })
                     )
                   ),
@@ -907,6 +960,7 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
                     'div',
                     { className: 'row-actions' },
                     createBadge(gLabel, isFemale ? 'badge-neutral' : 'badge-info'),
+                    u.role !== 'admin' && u.permisos?.reuniones ? createBadge('Reuniones', 'badge-warning') : null,
                     createBadge(u.role === 'admin' ? 'Admin' : 'Usuario', u.role === 'admin' ? 'badge-success' : 'badge-neutral'),
                     !isMe
                       ? el('button', {
@@ -1014,17 +1068,27 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
                       item.action === 'change_password' ||
                       item.action === 'reset_user_password'
                       ? 'Seguridad'
-                      : item.action === 'user_signin' ||
-                          item.action === 'create_user' ||
-                          item.action === 'update_user' ||
-                          item.action === 'delete_user'
-                        ? 'Cuenta'
-                        : 'D1',
+                      : item.action === 'create_proposal'
+                        ? 'Propuesta'
+                        : item.action === 'approve_proposal'
+                          ? 'Confirmado'
+                          : item.action === 'reject_proposal'
+                            ? 'Rechazado'
+                            : item.action === 'user_signin' ||
+                                item.action === 'create_user' ||
+                                item.action === 'update_user' ||
+                                item.action === 'delete_user'
+                              ? 'Cuenta'
+                              : 'D1',
                     item.action === 'change_group_code' ||
                       item.action === 'change_password' ||
                       item.action === 'reset_user_password'
                       ? 'badge-warning'
-                      : 'badge-success'
+                      : item.action === 'create_proposal'
+                        ? 'badge-info'
+                        : item.action === 'reject_proposal'
+                          ? 'badge-neutral'
+                          : 'badge-success'
                   )
                 )
               )
@@ -1053,7 +1117,18 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
           ),
           el(
             'div',
-            { className: 'row-actions' },
+            { className: 'row-actions', style: { flexWrap: 'wrap' } },
+            el('button', {
+              type: 'button',
+              className: `btn ${Number(meta.pending_proposals || 0) > 0 ? 'btn-primary' : 'btn-outline'} btn-xs`,
+              text:
+                Number(meta.pending_proposals || 0) > 0
+                  ? `Por confirmar (${Number(meta.pending_proposals)})`
+                  : 'Por confirmar',
+              onClick: () => {
+                openProposalsInboxModal({ onResolved: rerender });
+              },
+            }),
             el('button', {
               type: 'button',
               className: 'btn btn-outline btn-xs',
@@ -1123,6 +1198,7 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
                 el('div', { style: { display: 'grid', gap: '6px' } }, newGeneroRow, genderHint),
                 el('div', { style: { display: 'flex', gap: '8px' } }, inNewPwd, btnToggleNewPwd),
                 selNewRole,
+                newPermReunionesRow,
                 el('div', { style: { display: 'flex', justifyContent: 'flex-end' } }, btnCreateUser)
               )
             )
