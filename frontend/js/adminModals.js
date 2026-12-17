@@ -8,7 +8,16 @@
  * - Edición masiva en lote y hoja imprimible de territorio
  */
 
-import { refreshReferenceData, syncRemoteDataFromGitHub } from './api.js';
+import {
+  refreshReferenceData,
+  syncDraftToCloudNow,
+  syncRemoteDataFromCloud,
+  syncRemoteDataFromGitHub,
+} from './api.js';
+import {
+  isCloudBackendEnabled,
+  loginAdminWithGitHubCloud,
+} from './cloudApi.js';
 import { closeModal, openModal, showToast } from './components.js';
 import {
   addPersonaVisit,
@@ -176,10 +185,11 @@ export function openGitHubLoginModal({ onSuccess } = {}) {
     },
   });
 
+  const isCloud = isCloudBackendEnabled();
   const chkRemember = el('input', {
     id: 'gh-remember-device',
     type: 'checkbox',
-    checked: false,
+    checked: isCloud,
   });
 
   const btnSubmit = el('button', {
@@ -202,10 +212,44 @@ export function openGitHubLoginModal({ onSuccess } = {}) {
     btnSubmit.textContent = 'Verificando con GitHub…';
 
     try {
-      const session = await verifyGitHubAdminToken(rawToken);
       const remember = Boolean(chkRemember.checked);
 
+      if (isCloud) {
+        const cloudSession = await loginAdminWithGitHubCloud(rawToken, remember);
+        state.auth = {
+          role: 'admin',
+          isAdmin: true,
+          token: cloudSession.token,
+          user: cloudSession.user,
+          repo: `${GITHUB_CONFIG.owner}/${GITHUB_CONFIG.repo}`,
+          headSha: null,
+          remember,
+          lastPublish: state.auth.lastPublish || null,
+        };
+        try {
+          await syncRemoteDataFromCloud({ forceReload: true });
+        } catch {
+          await refreshReferenceData(false);
+        }
+        const restoredDraft = restoreSavedLocalDraftIfAny();
+        await refreshReferenceData(false);
+        if (restoredDraft) {
+          syncDraftToCloudNow().catch(() => {});
+        }
+        closeModal();
+        showToast(
+          restoredDraft
+            ? `Bienvenido @${cloudSession.user.login}. Sincronizando cambios pendientes en Cloudflare D1…`
+            : `Sesión iniciada como @${cloudSession.user.login}. Tus cambios se guardan automáticamente en la nube.`,
+          'success'
+        );
+        if (onSuccess) await onSuccess(cloudSession);
+        return;
+      }
+
+      const session = await verifyGitHubAdminToken(rawToken);
       state.auth = {
+        role: 'admin',
         isAdmin: true,
         token: session.token,
         user: session.user,
@@ -256,7 +300,9 @@ export function openGitHubLoginModal({ onSuccess } = {}) {
     el(
       'div',
       { className: 'alert alert-info', style: { marginBottom: 0 } },
-      `Acceso exclusivo para el encargado del grupo (@${GITHUB_CONFIG.owner}). Tus cambios se guardan directamente en el repositorio ${GITHUB_CONFIG.owner}/${GITHUB_CONFIG.repo} sin servidores intermedios.`
+      isCloud
+        ? `Acceso exclusivo para @${GITHUB_CONFIG.owner}. Tu token se valida una sola vez contra GitHub (no se guarda en el navegador) y cada cambio se guarda automáticamente al instante en Cloudflare D1.`
+        : `Acceso exclusivo para el encargado del grupo (@${GITHUB_CONFIG.owner}). Tus cambios se guardan directamente en el repositorio ${GITHUB_CONFIG.owner}/${GITHUB_CONFIG.repo} sin servidores intermedios.`
     ),
     errorBox,
     el(
@@ -292,14 +338,24 @@ export function openGitHubLoginModal({ onSuccess } = {}) {
           }),
           ' con tu cuenta @KuyenDev.'
         ),
-        el('li', {}, 'En "Repository access" selecciona "Only select repositories" → ', el('strong', { text: 'senasconecta' }), '.'),
         el(
           'li',
           {},
-          'En "Repository permissions" activa ',
-          el('strong', { text: 'Contents: Read and write' }),
-          ' (y opcionalmente Actions: Read-only), presiona Generate token y pégalo arriba.'
-        )
+          isCloud
+            ? 'No necesitas permisos de escritura en repositorios: basta con generar un token con tu cuenta @KuyenDev (si ya tienes uno creado para Señas Osorno, también sirve).'
+            : 'En "Repository access" selecciona "Only select repositories" → ',
+          isCloud ? null : el('strong', { text: 'senasconecta' }),
+          isCloud ? null : '.'
+        ),
+        isCloud
+          ? null
+          : el(
+              'li',
+              {},
+              'En "Repository permissions" activa ',
+              el('strong', { text: 'Contents: Read and write' }),
+              ' (y opcionalmente Actions: Read-only), presiona Generate token y pégalo arriba.'
+            )
       )
     )
   );
@@ -394,10 +450,13 @@ export function openPublishReviewModal({ onPublished } = {}) {
     );
   }
 
+  const isCloud = isCloudBackendEnabled();
   const btnPublish = el('button', {
     type: 'button',
     className: 'btn btn-primary',
-    text: `Publicar ${summary.totalCount} cambio(s) en GitHub`,
+    text: isCloud
+      ? `Guardar ${summary.totalCount} cambio(s) en la nube`
+      : `Publicar ${summary.totalCount} cambio(s) en GitHub`,
   });
 
   async function executePublish(force = false) {
@@ -406,9 +465,20 @@ export function openPublishReviewModal({ onPublished } = {}) {
     clearNode(conflictActions);
 
     btnPublish.disabled = true;
-    btnPublish.textContent = 'Publicando commit atómico…';
+    btnPublish.textContent = isCloud ? 'Guardando en Cloudflare D1…' : 'Publicando commit atómico…';
 
     try {
+      if (isCloud) {
+        const result = await syncDraftToCloudNow({ message: msgInput.value.trim() });
+        closeModal();
+        showToast(
+          `Cambios guardados en Cloudflare D1 (rev. ${result?.revision || state.cloudSync.revision || ''}).`,
+          'success'
+        );
+        if (onPublished) await onPublished(result);
+        return;
+      }
+
       const { metaOut, files } = buildGitHubPublishFiles();
       const result = await publishFilesToGitHub({
         token: state.auth.token,
@@ -430,10 +500,10 @@ export function openPublishReviewModal({ onPublished } = {}) {
       );
       if (onPublished) await onPublished(result);
     } catch (err) {
-      errorBox.textContent = err.message || 'No se pudieron publicar los cambios en GitHub.';
+      errorBox.textContent = err.message || (isCloud ? 'No se pudieron guardar los cambios en la nube.' : 'No se pudieron publicar los cambios en GitHub.');
       errorBox.classList.remove('hidden');
 
-      if (err.code === 'REMOTE_CONFLICT') {
+      if (!isCloud && err.code === 'REMOTE_CONFLICT') {
         conflictActions.classList.remove('hidden');
         conflictActions.appendChild(
           el('button', {
@@ -446,7 +516,9 @@ export function openPublishReviewModal({ onPublished } = {}) {
       }
     } finally {
       btnPublish.disabled = false;
-      btnPublish.textContent = `Publicar ${summary.totalCount} cambio(s) en GitHub`;
+      btnPublish.textContent = isCloud
+        ? `Guardar ${summary.totalCount} cambio(s) en la nube`
+        : `Publicar ${summary.totalCount} cambio(s) en GitHub`;
     }
   }
 
@@ -458,7 +530,9 @@ export function openPublishReviewModal({ onPublished } = {}) {
     el(
       'div',
       { className: 'alert alert-info', style: { marginBottom: 0 } },
-      `Todos tus cambios se subirán juntos en 1 solo commit atómico a ${GITHUB_CONFIG.owner}/${GITHUB_CONFIG.repo} (${GITHUB_CONFIG.branch}), activando una única publicación en GitHub Pages.`
+      isCloud
+        ? 'Estos cambios pendientes se guardarán inmediatamente en la base de datos segura Cloudflare D1 (api.senasosorno.cl).'
+        : `Todos tus cambios se subirán juntos en 1 solo commit atómico a ${GITHUB_CONFIG.owner}/${GITHUB_CONFIG.repo} (${GITHUB_CONFIG.branch}), activando una única publicación en GitHub Pages.`
     ),
     errorBox,
     conflictActions,
@@ -487,13 +561,13 @@ export function openPublishReviewModal({ onPublished } = {}) {
     el(
       'div',
       { className: 'field' },
-      el('label', { className: 'field-label', for: 'gh-commit-msg', text: 'Mensaje del commit en GitHub' }),
+      el('label', { className: 'field-label', for: 'gh-commit-msg', text: isCloud ? 'Nota para la bitácora (opcional)' : 'Mensaje del commit en GitHub' }),
       msgInput
     )
   );
 
   openModal({
-    title: 'Revisar y publicar cambios en GitHub',
+    title: isCloud ? 'Sincronizar cambios pendientes en la nube' : 'Revisar y publicar cambios en GitHub',
     body,
     footer: [
       el('button', { type: 'button', className: 'btn btn-outline', text: 'Seguir editando', onClick: closeModal }),

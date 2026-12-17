@@ -69,100 +69,59 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
         loc_names = {l['nombre'] for l in localidades}
         for base_loc in ('Osorno', 'Río Negro', 'San Pablo'):
             self.assertIn(base_loc, loc_names)
-        self.assertIsInstance(personas, list)
-        self.assertIsInstance(territorios, list)
-        self.assertIsInstance(congregaciones, list)
-        mirasur = next((c for c in congregaciones if c.get('id') == 'mirasur'), None)
-        self.assertIsNotNone(mirasur, 'Falta Congregación Mirasur en congregaciones_territorios.json')
-        self.assertEqual(len(mirasur.get('territorios', [])), 86)
-        for terr in mirasur['territorios']:
-            local_img = str(terr.get('imagen_local') or '')
-            self.assertTrue(local_img.startswith('./assets/tarjetas/mirasur/'))
-            self.assertTrue((FRONTEND_DIR / local_img.removeprefix('./')).exists(), f'Falta tarjeta {local_img}')
+        self.assertEqual(personas, [], 'Los datos personales no deben exponerse en el JSON público de GitHub Pages')
+        self.assertEqual(territorios, [], 'Los territorios privados deben residir en Cloudflare D1')
+        self.assertEqual(congregaciones, [], 'Los territorios de congregaciones deben residir en Cloudflare D1')
+        salidas = json.loads((DATA_DIR / 'salidas.json').read_text(encoding='utf-8'))
+        reuniones = json.loads((DATA_DIR / 'reuniones.json').read_text(encoding='utf-8'))
+        self.assertEqual(salidas, [], 'Las salidas privadas deben residir en Cloudflare D1')
+        self.assertEqual(reuniones, [], 'Las reuniones privadas deben residir en Cloudflare D1')
 
-        los_notros = next((c for c in congregaciones if c.get('id') == 'los-notros'), None)
-        self.assertIsNotNone(los_notros, 'Falta Congregación Los Notros en congregaciones_territorios.json')
-        self.assertEqual(len(los_notros.get('territorios', [])), 33)
-        total_mz_ln = sum(len(t.get('manzanas', [])) for t in los_notros['territorios'])
-        self.assertEqual(total_mz_ln, 214)
-        for terr in los_notros['territorios']:
-            for mz in terr.get('manzanas', []):
-                self.assertGreaterEqual(len(mz.get('coordenadas', [])), 3)
+        # Verificar que las tarjetas cartográficas estáticas siguen presentes en assets/tarjetas/
+        self.assertGreaterEqual(len(list((FRONTEND_DIR / 'assets' / 'tarjetas' / 'mirasur').glob('*.png'))), 86)
+        self.assertGreaterEqual(len(list((FRONTEND_DIR / 'assets' / 'tarjetas' / 'francke').glob('*.png'))), 50)
+        self.assertGreaterEqual(len(list((FRONTEND_DIR / 'assets' / 'tarjetas' / 'ovejeria').glob('*.png'))), 45)
+        self.assertGreaterEqual(len(list((FRONTEND_DIR / 'assets' / 'tarjetas' / 'las-quemas').glob('*.png'))), 34)
 
-        francke = next((c for c in congregaciones if c.get('id') == 'francke'), None)
-        self.assertIsNotNone(francke, 'Falta Congregación Francke en congregaciones_territorios.json')
-        self.assertEqual(len(francke.get('territorios', [])), 54)
-        etiquetas_fr = {str(t.get('etiqueta', '')) for t in francke['territorios']}
-        for lbl in ('1', '18', '50', 'A', 'B', 'C', 'D'):
-            self.assertIn(lbl, etiquetas_fr)
-        for terr in francke['territorios']:
-            local_img = str(terr.get('imagen_local') or '')
-            self.assertTrue(local_img.startswith('./assets/tarjetas/francke/'))
-            self.assertTrue((FRONTEND_DIR / local_img.removeprefix('./')).exists(), f'Falta tarjeta {local_img}')
-        for ref_map in francke.get('mapas_referencia', []):
-            ref_img = str(ref_map.get('imagen_local') or '')
-            self.assertTrue((FRONTEND_DIR / ref_img.removeprefix('./')).exists(), f'Falta mapa ref {ref_img}')
-
-        ovejeria = next((c for c in congregaciones if c.get('id') == 'ovejeria'), None)
-        self.assertIsNotNone(ovejeria, 'Falta Congregación Ovejería en congregaciones_territorios.json')
-        self.assertEqual(len(ovejeria.get('territorios', [])), 45)
-        total_mz_ov = sum(len(t.get('manzanas', [])) for t in ovejeria['territorios'])
-        self.assertEqual(total_mz_ov, 332)
-        for terr in ovejeria['territorios']:
-            local_img = str(terr.get('imagen_local') or '')
-            self.assertTrue(local_img.startswith('./assets/tarjetas/ovejeria/'))
-            self.assertTrue((FRONTEND_DIR / local_img.removeprefix('./')).exists(), f'Falta tarjeta {local_img}')
-            for mz in terr.get('manzanas', []):
-                self.assertGreaterEqual(len(mz.get('coordenadas', [])), 3)
-        for ref_map in ovejeria.get('mapas_referencia', []):
-            ref_img = str(ref_map.get('imagen_local') or '')
-            self.assertTrue((FRONTEND_DIR / ref_img.removeprefix('./')).exists(), f'Falta mapa ref {ref_img}')
-
-        real_cong = next((c for c in congregaciones if c.get('id') == 'real'), None)
-        self.assertIsNotNone(real_cong, 'Falta Congregación Real en congregaciones_territorios.json')
-        self.assertEqual(len(real_cong.get('territorios', [])), 66)
-        total_mz_real = sum(len(t.get('manzanas', [])) for t in real_cong['territorios'])
-        self.assertEqual(total_mz_real, 444)
-        for terr in real_cong['territorios']:
-            local_img = str(terr.get('imagen_local') or '')
-            if local_img:
-                self.assertTrue(local_img.startswith('./assets/tarjetas/real/'))
-                self.assertTrue((FRONTEND_DIR / local_img.removeprefix('./')).exists(), f'Falta tarjeta {local_img}')
-            for mz in terr.get('manzanas', []):
-                self.assertGreaterEqual(len(mz.get('coordenadas', [])), 3)
-
-        rahue = next((c for c in congregaciones if c.get('id') == 'rahue'), None)
-        self.assertIsNotNone(rahue, 'Falta Congregación Rahue en congregaciones_territorios.json')
-        self.assertEqual(len(rahue.get('territorios', [])), 62)
-        etiquetas_rh = {str(t.get('etiqueta', '')) for t in rahue['territorios']}
-        for lbl in ('3', '12', '27', '39', '40', '60', 'C1', 'C2', 'C3', 'C4'):
-            self.assertIn(lbl, etiquetas_rh)
-        total_mz_rh = sum(len(t.get('manzanas', [])) for t in rahue['territorios'])
-        self.assertEqual(total_mz_rh, 412)
-        for terr in rahue['territorios']:
-            mz_nums = [str(m.get('numero', '')) for m in terr.get('manzanas', [])]
-            self.assertEqual(len(mz_nums), len(set(mz_nums)), f'Manzanas duplicadas en {terr.get("id")}')
-            for mz in terr.get('manzanas', []):
-                self.assertGreaterEqual(len(mz.get('coordenadas', [])), 3)
-
-        las_quemas = next((c for c in congregaciones if c.get('id') == 'las-quemas'), None)
-        self.assertIsNotNone(las_quemas, 'Falta Congregación Las Quemas en congregaciones_territorios.json')
-        self.assertEqual(len(las_quemas.get('territorios', [])), 34)
-        total_mz_lq = sum(len(t.get('manzanas', [])) for t in las_quemas['territorios'])
-        self.assertEqual(total_mz_lq, 214)
-        for terr in las_quemas['territorios']:
-            local_img = str(terr.get('imagen_local') or '')
-            self.assertTrue(local_img.startswith('./assets/tarjetas/las-quemas/'))
-            self.assertTrue((FRONTEND_DIR / local_img.removeprefix('./')).exists(), f'Falta tarjeta {local_img}')
-            for mz in terr.get('manzanas', []):
-                self.assertGreaterEqual(len(mz.get('coordenadas', [])), 3)
-        for ref_map in las_quemas.get('mapas_referencia', []):
-            ref_img = str(ref_map.get('imagen_local') or '')
-            self.assertTrue((FRONTEND_DIR / ref_img.removeprefix('./')).exists(), f'Falta mapa ref {ref_img}')
         self.assertEqual(meta['app'], 'senasconecta')
         self.assertEqual(meta['grupo'], 'Grupo Señas Osorno')
+        self.assertEqual(meta.get('almacenamiento'), 'cloudflare-d1')
+        self.assertEqual(meta.get('api'), 'https://api.senasosorno.cl')
         self.assertNotIn('seguimientos', meta.get('totales', {}))
         self.assertNotIn('data-route="seguimientos"', (FRONTEND_DIR / 'index.html').read_text(encoding='utf-8'))
+
+    def test_cloudflare_worker_and_cloud_client_security_invariants(self):
+        worker_src = ROOT_DIR / 'worker' / 'src' / 'index.js'
+        worker_cfg = ROOT_DIR / 'worker' / 'wrangler.jsonc'
+        worker_sql = ROOT_DIR / 'worker' / 'schema.sql'
+        cloud_client = FRONTEND_DIR / 'js' / 'cloudApi.js'
+
+        for p in (worker_src, worker_cfg, worker_sql, cloud_client):
+            self.assertTrue(p.exists(), f'Falta archivo de backend seguro: {p}')
+
+        w_text = worker_src.read_text(encoding='utf-8')
+        self.assertIn('PBKDF2', w_text)
+        self.assertIn('timingSafeEqual', w_text)
+        self.assertIn('SESSION_SIGNING_SECRET', w_text)
+        self.assertIn("https://senasosorno.cl", w_text)
+        self.assertIn('rate_limits', w_text)
+        self.assertIn('audit_log', w_text)
+        self.assertIsNone(
+            re.search(r'\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b', w_text),
+            'Hardcoded GitHub token detected in worker',
+        )
+
+        c_text = cloud_client.read_text(encoding='utf-8')
+        self.assertIn("CLOUD_API_BASE = 'https://api.senasosorno.cl'", c_text)
+        self.assertIn('/api/auth/unlock', c_text)
+        self.assertIn('/api/auth/admin-github', c_text)
+        self.assertIn('/api/dataset', c_text)
+        self.assertIn('/api/admin/group-code', c_text)
+
+        cfg_text = worker_cfg.read_text(encoding='utf-8')
+        self.assertIn('senas-osorno-api', cfg_text)
+        self.assertIn('api.senasosorno.cl', cfg_text)
+        self.assertIn('"observability"', cfg_text)
 
     def test_security_and_static_hygiene_invariants(self):
         forbidden_tokens = [

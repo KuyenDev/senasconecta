@@ -1,0 +1,82 @@
+-- Esquema SQLite / Cloudflare D1 para Señas Osorno (api.senasosorno.cl)
+
+CREATE TABLE IF NOT EXISTS kv_store (
+  key TEXT PRIMARY KEY,
+  value_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS localidades (
+  id INTEGER PRIMARY KEY,
+  nombre TEXT NOT NULL,
+  activa INTEGER NOT NULL DEFAULT 1,
+  data_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS personas (
+  id INTEGER PRIMARY KEY,
+  codigo_interno TEXT,
+  nombre TEXT NOT NULL,
+  apellido TEXT NOT NULL DEFAULT '',
+  localidad_id INTEGER,
+  sector TEXT NOT NULL DEFAULT '',
+  estado TEXT NOT NULL DEFAULT 'por_confirmar',
+  data_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_personas_estado ON personas(estado);
+CREATE INDEX IF NOT EXISTS idx_personas_localidad ON personas(localidad_id);
+
+CREATE TABLE IF NOT EXISTS territorios (
+  id INTEGER PRIMARY KEY,
+  nombre TEXT NOT NULL,
+  activo INTEGER NOT NULL DEFAULT 1,
+  data_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS congregaciones (
+  id TEXT PRIMARY KEY,
+  nombre TEXT NOT NULL,
+  data_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS salidas (
+  id TEXT PRIMARY KEY,
+  fecha TEXT NOT NULL DEFAULT '',
+  estado TEXT NOT NULL DEFAULT 'programada',
+  data_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_salidas_fecha ON salidas(fecha);
+
+CREATE TABLE IF NOT EXISTS reuniones (
+  id TEXT PRIMARY KEY,
+  fecha TEXT NOT NULL DEFAULT '',
+  estado TEXT NOT NULL DEFAULT 'programada',
+  data_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_reuniones_fecha ON reuniones(fecha);
+
+CREATE TABLE IF NOT EXISTS config_seguridad (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS rate_limits (
+  ip_hash TEXT PRIMARY KEY,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  window_start INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  actor TEXT NOT NULL,
+  action TEXT NOT NULL,
+  details TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);

@@ -1,4 +1,9 @@
 import {
+  fetchCloudDataset,
+  isCloudBackendEnabled,
+  saveCachedCloudDataset,
+} from './cloudApi.js';
+import {
   buildGoogleMapsUrl,
   daysSinceDate,
   distancePointToPolygonMeters,
@@ -467,6 +472,8 @@ export function normalizeSnapshot(raw) {
     app: 'senasconecta',
     grupo: String(rawMeta.grupo || 'Grupo Señas Osorno').trim() || 'Grupo Señas Osorno',
     ultima_actualizacion: rawMeta.ultima_actualizacion || nowIso(),
+    revision: Number(rawMeta.revision || 0) || 0,
+    almacenamiento: String(rawMeta.almacenamiento || '').trim(),
     fuentes_excel: asArray(rawMeta.fuentes_excel),
     fuentes: asArray(rawMeta.fuentes),
     archivos_requieren_revision: asArray(rawMeta.archivos_requieren_revision),
@@ -755,6 +762,10 @@ export function getPendingChangesSummary() {
   return summary;
 }
 
+export function getWorkingRevision() {
+  return workingRev;
+}
+
 export function getDraftStatus() {
   const summary = getPendingChangesSummary();
   return {
@@ -932,16 +943,100 @@ export function buildGitHubPublishFiles() {
   };
 }
 
-export function markWorkingSnapshotPublished(metaOut) {
+export function buildCloudSyncPayload() {
+  const snap = ensureWorkingSnapshot();
+  const summary = getPendingChangesSummary();
+  const changedCollections = [];
+  const data = {};
+  let congregacionesUpsert = null;
+  let congregacionesDelete = null;
+
+  if (summary.personas.added.length || summary.personas.updated.length || summary.personas.deleted.length) {
+    changedCollections.push('personas');
+    data.personas = snap.personas;
+  }
+  if (summary.localidades.added.length || summary.localidades.updated.length || summary.localidades.deleted.length) {
+    changedCollections.push('localidades');
+    data.localidades = snap.localidades;
+  }
+  if (summary.territorios.added.length || summary.territorios.updated.length || summary.territorios.deleted.length) {
+    changedCollections.push('territorios');
+    data.territorios = snap.territorios;
+  }
+  if (summary.congregaciones.added.length || summary.congregaciones.updated.length || summary.congregaciones.deleted.length) {
+    changedCollections.push('congregaciones');
+    const touchedIds = new Set([
+      ...summary.congregaciones.added.map((c) => c.id),
+      ...summary.congregaciones.updated.map((c) => c.id),
+    ]);
+    congregacionesUpsert = asArray(snap.congregaciones).filter((c) => touchedIds.has(c.id));
+    congregacionesDelete = summary.congregaciones.deleted.map((c) => c.id);
+    if (!congregacionesUpsert.length && !congregacionesDelete.length) {
+      data.congregaciones = asArray(snap.congregaciones);
+    }
+  }
+  if (summary.salidas.added.length || summary.salidas.updated.length || summary.salidas.deleted.length) {
+    changedCollections.push('salidas');
+    data.salidas = asArray(snap.salidas);
+  }
+  if (summary.reuniones.added.length || summary.reuniones.updated.length || summary.reuniones.deleted.length) {
+    changedCollections.push('reuniones');
+    data.reuniones = asArray(snap.reuniones);
+  }
+  if (summary.categoriasChanged) {
+    changedCollections.push('categorias');
+    data.categorias = snap.categorias;
+  }
+  if (summary.metaChanged || changedCollections.length) {
+    changedCollections.push('meta');
+    const metaOut = {
+      ...deepClone(snap.meta),
+      ultima_actualizacion: nowIso(),
+    };
+    delete metaOut.es_vista_previa;
+    data.meta = metaOut;
+  }
+
+  return {
+    summary,
+    changedCollections,
+    data,
+    congregacionesUpsert,
+    congregacionesDelete,
+  };
+}
+
+export function clearLoadedDataset() {
+  publishedSnapshot = null;
+  workingSnapshot = null;
+  previewSnapshot = null;
+  loadPromise = null;
+  undoStack = [];
+  redoStack = [];
+  publishedRev += 1;
+  workingRev += 1;
+  previewRev += 1;
+  pendingSummaryCache = { pubRev: -1, workRev: -1, value: null };
+  datasetIndexCache = { dataset: null, rev: -1, value: null };
+  clearSavedLocalDraft();
+}
+
+export function markWorkingSnapshotPublished(metaOut, { keepHistory = false } = {}) {
   if (!workingSnapshot) return;
   workingSnapshot.meta = metaOut || workingSnapshot.meta;
   publishedSnapshot = normalizeSnapshot(deepClone(workingSnapshot));
   publishedRev += 1;
   workingSnapshot = null;
-  undoStack = [];
-  redoStack = [];
+  if (!keepHistory) {
+    undoStack = [];
+    redoStack = [];
+  }
   bumpWorkingRev();
   clearSavedLocalDraft();
+  if (isCloudBackendEnabled()) {
+    const rev = Number(publishedSnapshot.meta?.revision || 0);
+    saveCachedCloudDataset(publishedSnapshot, rev > 0 ? `"d1-rev-${rev}"` : '');
+  }
   notifyDraftChanged();
 }
 
@@ -998,6 +1093,13 @@ export async function loadPublishedDataset(forceReload = false) {
   }
 
   loadPromise = (async () => {
+    if (isCloudBackendEnabled()) {
+      const { dataset } = await fetchCloudDataset({ forceReload });
+      publishedSnapshot = normalizeSnapshot(dataset);
+      publishedRev += 1;
+      return publishedSnapshot;
+    }
+
     const [categorias, localidades, personas, territorios, congregaciones, salidas, reuniones, meta] = await Promise.all([
       fetchJson('./data/categorias.json', forceReload),
       fetchJson('./data/localidades.json', forceReload),

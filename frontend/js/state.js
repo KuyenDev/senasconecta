@@ -13,8 +13,9 @@ export const state = {
   predicacionPreset: null,
   previewMode: false,
   previewLabel: null,
-  // Sesión de administrador GitHub (@KuyenDev)
+  // Sesión de acceso (código del grupo o administrador @KuyenDev en Cloudflare D1)
   auth: {
+    role: null,
     isAdmin: false,
     token: null,
     user: null,
@@ -22,6 +23,13 @@ export const state = {
     headSha: null,
     remember: false,
     lastPublish: null,
+  },
+  // Estado de sincronización automática con Cloudflare D1
+  cloudSync: {
+    status: 'idle', // 'idle' | 'saving' | 'saved' | 'error'
+    lastSavedAt: null,
+    error: null,
+    revision: 0,
   },
   // Estado de borrador pendiente y deshacer/rehacer
   draft: {

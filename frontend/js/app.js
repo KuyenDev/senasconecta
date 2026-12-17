@@ -8,10 +8,21 @@
 import {
   refreshReferenceData,
   restorePublishedJsonData,
+  scheduleCloudAutoSync,
+  subscribeCloudSyncState,
+  syncDraftToCloudNow,
   syncRemoteDataFromGitHub,
 } from './api.js';
+import {
+  clearCloudSession,
+  isCloudBackendEnabled,
+  loadCloudSession,
+  unlockWithGroupCode,
+  verifyCloudSession,
+} from './cloudApi.js';
 import { closeModal, openModal, renderLoading, showToast } from './components.js';
 import {
+  clearLoadedDataset,
   discardDraftChanges,
   getDraftStatus,
   redoDraftChange,
@@ -105,6 +116,13 @@ const ROUTES = {
 };
 
 const bootScreen = document.getElementById('boot-screen');
+const accessGate = document.getElementById('access-gate');
+const accessGateForm = document.getElementById('access-gate-form');
+const accessCodeInput = document.getElementById('access-code-input');
+const btnToggleCodeVisibility = document.getElementById('btn-toggle-code-visibility');
+const btnAccessUnlock = document.getElementById('btn-access-unlock');
+const btnGateAdminLogin = document.getElementById('btn-gate-admin-login');
+const accessGateError = document.getElementById('access-gate-error');
 const appShell = document.getElementById('app-shell');
 const sidebar = document.getElementById('app-sidebar');
 const sidebarBackdrop = document.getElementById('sidebar-backdrop');
@@ -125,6 +143,7 @@ const sidebarAdminAvatar = document.getElementById('sidebar-admin-avatar');
 const sidebarAdminHandle = document.getElementById('sidebar-admin-handle');
 const btnSidebarLogin = document.getElementById('btn-sidebar-login');
 const btnSidebarLogout = document.getElementById('btn-sidebar-logout');
+const btnSidebarLock = document.getElementById('btn-sidebar-lock');
 const sidebarAdminDivider = document.getElementById('sidebar-admin-divider');
 const sidebarAdminGroupLabel = document.getElementById('sidebar-admin-group-label');
 const navRegistroTerritorios = document.getElementById('nav-registro-territorios');
@@ -144,6 +163,7 @@ const btnUpdateApp = document.getElementById('btn-update-app');
 
 const draftPublishBanner = document.getElementById('draft-publish-banner');
 const draftBannerText = document.getElementById('draft-banner-text');
+const draftBannerHint = document.getElementById('draft-banner-hint');
 const btnDraftUndo = document.getElementById('btn-draft-undo');
 const btnDraftRedo = document.getElementById('btn-draft-redo');
 const btnDraftDiscard = document.getElementById('btn-draft-discard');
@@ -161,6 +181,7 @@ const navRouteButtons = Array.from(document.querySelectorAll('.nav-item[data-rou
 let dataLoaded = false;
 let activeViewCleanup = null;
 let navigationSeq = 0;
+let savedBadgeResetTimer = null;
 
 function runActiveViewCleanup() {
   if (typeof activeViewCleanup === 'function') {
@@ -175,9 +196,11 @@ function runActiveViewCleanup() {
 }
 
 export function updateAuthAndDraftUi() {
+  const isCloud = isCloudBackendEnabled();
   const isAdmin = Boolean(state.auth?.isAdmin);
   const user = state.auth?.user || null;
   const draft = getDraftStatus();
+  const syncStatus = state.cloudSync?.status || 'idle';
   state.draft = draft;
 
   document.body?.classList?.toggle('is-admin-mode', isAdmin);
@@ -189,6 +212,7 @@ export function updateAuthAndDraftUi() {
   sidebarAdminIdentity?.classList?.toggle('hidden', !isAdmin);
   btnSidebarLogin?.classList?.toggle('hidden', isAdmin);
   btnSidebarLogout?.classList?.toggle('hidden', !isAdmin);
+  btnSidebarLock?.classList?.toggle('hidden', !isCloud || isAdmin);
   sidebarAdminDivider?.classList?.toggle('hidden', !isAdmin);
   sidebarAdminGroupLabel?.classList?.toggle('hidden', !isAdmin);
   navRegistroTerritorios?.classList?.toggle('hidden', !isAdmin);
@@ -202,20 +226,40 @@ export function updateAuthAndDraftUi() {
       if (sidebarAdminAvatar) sidebarAdminAvatar.src = user.avatar_url;
     }
     if (sidebarPanelTitle) sidebarPanelTitle.textContent = 'Modo Editor';
-    if (sidebarPanelHint) sidebarPanelHint.textContent = 'Cambios en borrador · GitHub';
+    if (sidebarPanelHint) {
+      sidebarPanelHint.textContent = isCloud
+        ? 'Guardado automático · Cloudflare D1'
+        : 'Cambios en borrador · GitHub';
+    }
   } else {
-    if (sidebarPanelTitle) sidebarPanelTitle.textContent = 'Modo consulta';
+    if (sidebarPanelTitle) sidebarPanelTitle.textContent = isCloud ? 'Acceso del grupo' : 'Modo consulta';
     if (sidebarPanelHint) sidebarPanelHint.textContent = 'Grupo Señas Osorno';
   }
 
-  const showDraftBar = isAdmin && draft.hasChanges && !state.previewMode;
+  const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  const showDraftBar = isAdmin && draft.hasChanges && !state.previewMode && (!isCloud || syncStatus === 'error' || isOffline);
   draftPublishBanner?.classList?.toggle('hidden', !showDraftBar);
   if (showDraftBar) {
     if (draftBannerText) {
-      draftBannerText.textContent =
-        draft.changeCount === 1
-          ? '1 cambio pendiente en borrador'
-          : `${draft.changeCount} cambios pendientes en borrador`;
+      if (isCloud) {
+        draftBannerText.textContent =
+          draft.changeCount === 1
+            ? '1 cambio pendiente por guardar en la nube'
+            : `${draft.changeCount} cambios pendientes por guardar en la nube`;
+      } else {
+        draftBannerText.textContent =
+          draft.changeCount === 1
+            ? '1 cambio pendiente en borrador'
+            : `${draft.changeCount} cambios pendientes en borrador`;
+      }
+    }
+    if (draftBannerHint) {
+      draftBannerHint.textContent = isCloud
+        ? (state.cloudSync?.error || 'Sin conexión · se sincronizará automáticamente al volver internet')
+        : 'Guardado localmente · Falta publicar en GitHub';
+    }
+    if (btnDraftPublish) {
+      btnDraftPublish.textContent = isCloud ? 'Guardar ahora' : 'Publicar en GitHub';
     }
     if (btnDraftUndo) btnDraftUndo.disabled = !draft.canUndo;
     if (btnDraftRedo) btnDraftRedo.disabled = !draft.canRedo;
@@ -223,6 +267,7 @@ export function updateAuthAndDraftUi() {
 }
 
 export function updateDatasetMetaUi() {
+  const isCloud = isCloudBackendEnabled();
   const groupName = state.meta?.grupo || 'Grupo Señas Osorno';
   if (sidebarGroupName) sidebarGroupName.textContent = groupName;
 
@@ -236,10 +281,24 @@ export function updateDatasetMetaUi() {
   }
 
   if (datasetPill) {
+    datasetPill.classList.remove('is-saving', 'is-saved', 'is-error');
+    const syncStatus = state.cloudSync?.status || 'idle';
     if (state.previewMode) {
       datasetPill.textContent = 'Vista previa';
       datasetPill.classList.remove('hidden');
-    } else if (state.auth?.isAdmin && state.draft?.hasChanges) {
+    } else if (isCloud && state.auth?.isAdmin && syncStatus === 'saving') {
+      datasetPill.textContent = 'Guardando…';
+      datasetPill.classList.add('is-saving');
+      datasetPill.classList.remove('hidden');
+    } else if (isCloud && state.auth?.isAdmin && syncStatus === 'error' && state.draft?.hasChanges) {
+      datasetPill.textContent = 'Sin sincronizar';
+      datasetPill.classList.add('is-error');
+      datasetPill.classList.remove('hidden');
+    } else if (isCloud && state.auth?.isAdmin && syncStatus === 'saved') {
+      datasetPill.textContent = 'Guardado ✓';
+      datasetPill.classList.add('is-saved');
+      datasetPill.classList.remove('hidden');
+    } else if (state.auth?.isAdmin && state.draft?.hasChanges && !isCloud) {
       datasetPill.textContent = 'Borrador';
       datasetPill.classList.remove('hidden');
     } else if (state.auth?.isAdmin) {
@@ -360,7 +419,10 @@ function renderDataLoadError(routeName, err) {
 }
 
 async function navigateTo(routeName, pushHash = true) {
-  const key = ROUTES[routeName] ? routeName : 'dashboard';
+  let key = ROUTES[routeName] ? routeName : 'dashboard';
+  if (ROUTES[key]?.adminOnly && !state.auth?.isAdmin) {
+    key = 'dashboard';
+  }
   if (!dataLoaded) {
     await syncDataAndRender(key, pushHash, false);
     return;
@@ -431,7 +493,9 @@ async function navigateTo(routeName, pushHash = true) {
 
 async function syncDataAndRender(routeName = getRouteFromHash(), pushHash = false, forceReload = false) {
   try {
-    if (forceReload && state.auth?.isAdmin && state.auth?.token && !state.previewMode) {
+    if (isCloudBackendEnabled() && !state.previewMode) {
+      await refreshReferenceData(forceReload);
+    } else if (forceReload && state.auth?.isAdmin && state.auth?.token && !state.previewMode) {
       try {
         await syncRemoteDataFromGitHub(state.auth.token);
       } catch {
@@ -446,6 +510,10 @@ async function syncDataAndRender(routeName = getRouteFromHash(), pushHash = fals
     return true;
   } catch (err) {
     dataLoaded = false;
+    if (isCloudBackendEnabled() && (err?.status === 401 || err?.code === 'UNAUTHORIZED')) {
+      lockToAccessGate(err.message || 'Tu sesión venció o el código del grupo cambió. Ingresa el código actual.');
+      return false;
+    }
     updateDatasetMetaUi();
     renderDataLoadError(routeName, err);
     return false;
@@ -453,14 +521,70 @@ async function syncDataAndRender(routeName = getRouteFromHash(), pushHash = fals
 }
 
 function showAppShell() {
-  bootScreen.classList.add('hidden');
-  appShell.classList.remove('hidden');
+  bootScreen?.classList?.add('hidden');
+  accessGate?.classList?.add('hidden');
+  appShell?.classList?.remove('hidden');
+}
+
+function showAccessGate(errorMessage = '') {
+  runActiveViewCleanup();
+  closeModal();
+  bootScreen?.classList?.add('hidden');
+  appShell?.classList?.add('hidden');
+  accessGate?.classList?.remove('hidden');
+  if (accessGateError) {
+    if (errorMessage) {
+      accessGateError.textContent = errorMessage;
+      accessGateError.classList.remove('hidden');
+    } else {
+      accessGateError.textContent = '';
+      accessGateError.classList.add('hidden');
+    }
+  }
+  if (accessCodeInput) {
+    accessCodeInput.value = '';
+    setTimeout(() => accessCodeInput.focus(), 60);
+  }
+}
+
+function lockToAccessGate(reasonMessage = '') {
+  clearCloudSession({ keepCachedDataset: false });
+  clearStoredAuthSession();
+  clearLoadedDataset();
+  dataLoaded = false;
+  state.auth = {
+    role: null,
+    isAdmin: false,
+    token: null,
+    user: null,
+    repo: null,
+    headSha: null,
+    remember: false,
+    lastPublish: null,
+  };
+  state.cloudSync = { status: 'idle', lastSavedAt: null, error: null, revision: 0 };
+  state.localidades = [];
+  state.territorios = [];
+  state.congregaciones = [];
+  state.salidas = [];
+  state.reuniones = [];
+  state.meta = null;
+  clearNode(mainContent);
+  setSidebarOpen(false);
+  showAccessGate(reasonMessage);
 }
 
 function performLogout() {
+  const isCloud = isCloudBackendEnabled();
   const doLogout = async () => {
+    if (isCloud) {
+      lockToAccessGate('');
+      showToast('Sesión cerrada y acceso bloqueado en este dispositivo.', 'info');
+      return;
+    }
     clearStoredAuthSession();
     state.auth = {
+      role: null,
       isAdmin: false,
       token: null,
       user: null,
@@ -481,8 +605,10 @@ function performLogout() {
     loadAdminModals()
       .then(({ openConfirmModal }) => {
         openConfirmModal({
-          title: 'Cerrar sesión con cambios sin publicar',
-          message: 'Tienes cambios en tu borrador que aún no se publicaron en GitHub. Si cierras sesión ahora se descartará el borrador local.',
+          title: 'Cerrar sesión con cambios sin guardar',
+          message: isCloud
+            ? 'Tienes cambios pendientes que todavía no se sincronizaron con Cloudflare D1. Si cierras sesión ahora se descartarán.'
+            : 'Tienes cambios en tu borrador que aún no se publicaron en GitHub. Si cierras sesión ahora se descartará el borrador local.',
           confirmLabel: 'Descartar y cerrar sesión',
           danger: true,
           onConfirm: doLogout,
@@ -594,7 +720,19 @@ function setupConnectivityListeners() {
   }
 
   syncConnectivityUi(false);
-  window.addEventListener('online', () => syncConnectivityUi(true));
+  window.addEventListener('online', () => {
+    syncConnectivityUi(true);
+    if (isCloudBackendEnabled() && state.auth?.isAdmin && getDraftStatus().hasChanges && !state.previewMode) {
+      syncDraftToCloudNow()
+        .then((res) => {
+          if (res && !res.skipped) {
+            showToast('Cambios pendientes sincronizados en Cloudflare D1.', 'success');
+            updateDatasetMetaUi();
+          }
+        })
+        .catch(() => {});
+    }
+  });
   window.addEventListener('offline', () => syncConnectivityUi(true));
 }
 
@@ -807,6 +945,82 @@ function bindEvents() {
   btnGithubLogout?.addEventListener('click', performLogout);
   btnSidebarLogout?.addEventListener('click', performLogout);
 
+  btnSidebarLock?.addEventListener('click', () => {
+    lockToAccessGate('');
+    showToast('Acceso bloqueado en este dispositivo.', 'info');
+  });
+
+  btnToggleCodeVisibility?.addEventListener('click', () => {
+    if (!accessCodeInput) return;
+    const showing = accessCodeInput.type === 'text';
+    accessCodeInput.type = showing ? 'password' : 'text';
+    btnToggleCodeVisibility.textContent = showing ? 'Ver' : 'Ocultar';
+    accessCodeInput.focus();
+  });
+
+  accessGateForm?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (!accessCodeInput || !btnAccessUnlock) return;
+    const code = accessCodeInput.value.trim();
+    if (!code) {
+      if (accessGateError) {
+        accessGateError.textContent = 'Ingresa el código de acceso del grupo.';
+        accessGateError.classList.remove('hidden');
+      }
+      accessCodeInput.focus();
+      return;
+    }
+
+    accessGateError?.classList?.add('hidden');
+    btnAccessUnlock.disabled = true;
+    btnAccessUnlock.textContent = 'Verificando…';
+
+    try {
+      const session = await unlockWithGroupCode(code);
+      state.auth = {
+        role: 'member',
+        isAdmin: false,
+        token: session.token,
+        user: null,
+        repo: null,
+        headSha: null,
+        remember: true,
+        lastPublish: null,
+      };
+      accessCodeInput.value = '';
+      showAppShell();
+      const ok = await syncDataAndRender(getRouteFromHash(), false, true);
+      if (ok) {
+        showToast('Bienvenido a Señas Osorno.', 'success');
+      }
+    } catch (err) {
+      if (accessGateError) {
+        accessGateError.textContent = err?.message || 'Código incorrecto.';
+        accessGateError.classList.remove('hidden');
+      }
+      accessCodeInput.select?.();
+    } finally {
+      btnAccessUnlock.disabled = false;
+      btnAccessUnlock.textContent = 'Ingresar';
+    }
+  });
+
+  btnGateAdminLogin?.addEventListener('click', async () => {
+    try {
+      const { openGitHubLoginModal } = await loadAdminModals();
+      openGitHubLoginModal({
+        onSuccess: async () => {
+          showAppShell();
+          dataLoaded = true;
+          updateDatasetMetaUi();
+          await navigateTo(getRouteFromHash(), false);
+        },
+      });
+    } catch {
+      showToast('No se pudo abrir el acceso de administrador.', 'error');
+    }
+  });
+
   btnDraftUndo?.addEventListener('click', async () => {
     if (undoDraftChange()) {
       await refreshReferenceData(false);
@@ -847,6 +1061,24 @@ function bindEvents() {
   });
 
   btnDraftPublish?.addEventListener('click', async () => {
+    if (isCloudBackendEnabled()) {
+      btnDraftPublish.disabled = true;
+      btnDraftPublish.textContent = 'Guardando…';
+      try {
+        const res = await syncDraftToCloudNow();
+        if (res && !res.skipped) {
+          showToast('Cambios guardados en Cloudflare D1.', 'success');
+          updateDatasetMetaUi();
+          await navigateTo(state.currentRoute, false);
+        }
+      } catch (err) {
+        showToast(err?.message || 'No se pudo guardar en la nube.', 'error');
+      } finally {
+        btnDraftPublish.disabled = false;
+        btnDraftPublish.textContent = 'Guardar ahora';
+      }
+      return;
+    }
     try {
       const { openPublishReviewModal } = await loadAdminModals();
       openPublishReviewModal({
@@ -872,11 +1104,30 @@ function bindEvents() {
     dataLoaded = true;
     updateDatasetMetaUi();
     await navigateTo(state.currentRoute, false);
-    showToast('Volviste a los datos publicados en JSON.', 'info');
+    showToast('Volviste a los datos publicados.', 'info');
   });
 
-  subscribeDraftChanges(() => {
+  subscribeDraftChanges((status) => {
     updateDatasetMetaUi();
+    if (isCloudBackendEnabled() && state.auth?.isAdmin && status?.hasChanges && !state.previewMode) {
+      scheduleCloudAutoSync(450);
+    }
+  });
+
+  subscribeCloudSyncState((syncState) => {
+    if (savedBadgeResetTimer !== null) {
+      clearTimeout(savedBadgeResetTimer);
+      savedBadgeResetTimer = null;
+    }
+    updateDatasetMetaUi();
+    if (syncState.status === 'saved') {
+      savedBadgeResetTimer = setTimeout(() => {
+        if (state.cloudSync.status === 'saved') {
+          state.cloudSync.status = 'idle';
+          updateDatasetMetaUi();
+        }
+      }, 2600);
+    }
   });
 
   window.addEventListener('beforeunload', (ev) => {
@@ -940,6 +1191,58 @@ async function bootstrap() {
   setupInteractionProtection();
   setupConnectivityListeners();
   setupPwaFeatures();
+
+  if (isCloudBackendEnabled()) {
+    // Limpiar cualquier token heredado de GitHub en localStorage para mayor seguridad
+    clearStoredAuthSession();
+    const session = loadCloudSession();
+    if (!session?.token) {
+      showAccessGate('');
+      return;
+    }
+
+    state.auth = {
+      role: session.role,
+      isAdmin: session.role === 'admin',
+      token: session.token,
+      user: session.user || null,
+      repo: null,
+      headSha: null,
+      remember: session.remember,
+      lastPublish: null,
+    };
+    showAppShell();
+    const loaded = await syncDataAndRender(getRouteFromHash(), false, false);
+    if (!loaded) return;
+
+    if (state.auth.isAdmin) {
+      const restored = restoreSavedLocalDraftIfAny();
+      if (restored) {
+        await refreshReferenceData(false);
+        updateDatasetMetaUi();
+        await navigateTo(state.currentRoute, false);
+        scheduleCloudAutoSync(500);
+      }
+    }
+
+    // Validación silenciosa en segundo plano para respetar revocación remota del código
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      verifyCloudSession(session.token)
+        .then((info) => {
+          if (info?.authenticated && info.role === 'admin' && info.user) {
+            state.auth.user = info.user;
+            updateAuthAndDraftUi();
+          }
+        })
+        .catch((err) => {
+          if (err?.status === 401 || err?.code === 'UNAUTHORIZED') {
+            lockToAccessGate('El código del grupo fue actualizado. Ingresa el código vigente para continuar.');
+          }
+        });
+    }
+    return;
+  }
+
   showAppShell();
   await syncDataAndRender(getRouteFromHash(), false, false);
   await tryRestoreStoredSession();

@@ -2135,6 +2135,7 @@ body.is-admin-mode .mobile-nav-item {
 
   #app-shell,
   #boot-screen,
+  #access-gate,
   #toast-region,
   .modal-header,
   .modal-footer {
@@ -5068,4 +5069,130 @@ summary {
   background: #245a8d;
   border-color: #4e96cf;
   color: #ffffff;
+}
+
+/* ---------- Pantalla de acceso privado (Cloudflare D1) ---------- */
+
+.access-gate-card {
+  max-width: 392px;
+  padding: 32px 28px 28px;
+}
+
+.access-gate-logo {
+  width: 124px;
+  height: 124px;
+  margin-bottom: 12px;
+}
+
+.access-gate-desc {
+  margin: 12px 0 18px;
+  color: var(--text-secondary);
+  font-size: 0.92rem;
+  line-height: 1.45;
+}
+
+.access-gate-form {
+  display: grid;
+  gap: 12px;
+  text-align: left;
+}
+
+.access-code-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.access-code-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: center;
+  font-size: 1.12rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+}
+
+.access-unlock-btn {
+  width: 100%;
+  justify-content: center;
+  padding-top: 11px;
+  padding-bottom: 11px;
+  font-size: 0.98rem;
+}
+
+.access-gate-divider {
+  position: relative;
+  margin: 16px 0 12px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+
+.access-gate-divider::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.access-gate-divider span {
+  position: relative;
+  padding: 0 10px;
+  background: var(--bg-paper);
+}
+
+.access-gate-admin-btn {
+  width: 100%;
+  justify-content: center;
+}
+
+.access-gate-footnote {
+  margin: 14px 0 0;
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+
+.readonly-pill.is-saving {
+  background: var(--brand-sky);
+  color: var(--brand-navy);
+  border-color: var(--border-accent);
+}
+
+.readonly-pill.is-saved {
+  background: var(--brand-mint);
+  color: var(--brand-green-deep);
+  border-color: rgba(78, 141, 112, 0.35);
+}
+
+.readonly-pill.is-error {
+  background: #fdecec;
+  color: #9e2a2b;
+  border-color: rgba(158, 42, 43, 0.3);
+}
+
+[data-theme="dark"] .access-gate-card {
+  background: var(--bg-paper);
+  border-color: var(--border-subtle);
+}
+
+[data-theme="dark"] .access-gate-divider span {
+  background: var(--bg-paper);
+}
+
+[data-theme="dark"] .readonly-pill.is-saving {
+  background: rgba(53, 116, 168, 0.22);
+  color: #cfe4f7;
+}
+
+[data-theme="dark"] .readonly-pill.is-saved {
+  background: rgba(78, 141, 112, 0.24);
+  color: #b7e4ce;
+}
+
+[data-theme="dark"] .readonly-pill.is-error {
+  background: rgba(220, 38, 38, 0.2);
+  color: #fecaca;
 }

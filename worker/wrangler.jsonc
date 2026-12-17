@@ -1,0 +1,35 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "senas-osorno-api",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-17",
+  "workers_dev": false,
+  "routes": [
+    {
+      "pattern": "api.senasosorno.cl",
+      "custom_domain": true
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "senas-osorno-db",
+      "database_id": "bca14a36-1672-43c1-9b56-a0d1deef3961"
+    }
+  ],
+  "vars": {
+    "ALLOWED_ADMIN_LOGIN": "kuyendev"
+  },
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1,
+      "invocation_logs": true
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  }
+}

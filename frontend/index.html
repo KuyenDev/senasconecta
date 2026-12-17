@@ -34,6 +34,43 @@
     </div>
   </div>
 
+  <!-- Pantalla de acceso privado del grupo (Cloudflare D1) -->
+  <div id="access-gate" class="boot-screen access-gate hidden" role="main" aria-label="Acceso privado de Señas Osorno">
+    <div class="boot-card access-gate-card">
+      <img src="./assets/logo-oficial.png" alt="Logo oficial de Señas Osorno" width="128" height="128"
+        class="boot-logo access-gate-logo" draggable="false">
+      <h1 class="boot-title">Señas Osorno</h1>
+      <p class="boot-claim">Territorio · Comunicación · Predicación</p>
+      <p class="access-gate-desc">Ingresa el código del grupo para consultar fichas, programas y territorios.</p>
+
+      <div id="access-gate-error" class="alert alert-error hidden" role="alert"></div>
+
+      <form id="access-gate-form" class="access-gate-form" autocomplete="off">
+        <label class="sr-only" for="access-code-input">Código de acceso del grupo</label>
+        <div class="access-code-row">
+          <input id="access-code-input" type="password" inputmode="numeric" maxlength="32"
+            class="input access-code-input" placeholder="Código del grupo" autocomplete="one-time-code"
+            spellcheck="false" required>
+          <button id="btn-toggle-code-visibility" type="button" class="btn btn-outline btn-sm"
+            aria-label="Mostrar u ocultar código">Ver</button>
+        </div>
+        <button id="btn-access-unlock" type="submit" class="btn btn-primary access-unlock-btn">
+          Ingresar
+        </button>
+      </form>
+
+      <div class="access-gate-divider" aria-hidden="true"><span>o</span></div>
+
+      <button id="btn-gate-admin-login" type="button" class="btn btn-outline btn-sm access-gate-admin-btn">
+        Entrar como administrador (@KuyenDev)
+      </button>
+
+      <p class="access-gate-footnote">
+        El acceso se recuerda en tu dispositivo para uso rápido y consulta sin conexión.
+      </p>
+    </div>
+  </div>
+
   <!-- Aplicación principal (consulta pública en modo lectura; edición exclusiva @KuyenDev vía GitHub) -->
   <div id="app-shell" class="app-shell hidden">
     <div id="sidebar-backdrop" class="sidebar-backdrop hidden" aria-hidden="true"></div>
@@ -185,6 +222,9 @@
             <button id="btn-sidebar-logout" type="button" class="btn btn-outline btn-sm hidden" style="width: 100%;">
               Cerrar sesión
             </button>
+            <button id="btn-sidebar-lock" type="button" class="btn btn-outline btn-sm hidden" style="width: 100%;">
+              Bloquear acceso
+            </button>
             <button id="btn-install-app" type="button" class="btn btn-primary btn-sm hidden" style="width: 100%;">
               Instalar app
             </button>
@@ -277,7 +317,7 @@
         <div class="draft-banner-info">
           <span class="draft-pulse-dot" aria-hidden="true"></span>
           <strong id="draft-banner-text">0 cambios en borrador</strong>
-          <span class="draft-banner-hint hide-xs">Guardado localmente · Falta publicar en GitHub</span>
+          <span id="draft-banner-hint" class="draft-banner-hint hide-xs">Guardado localmente · Falta sincronizar</span>
         </div>
         <div class="draft-banner-actions">
           <button id="btn-draft-undo" type="button" class="btn btn-outline btn-xs" disabled

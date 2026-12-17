@@ -68,6 +68,7 @@ class FrontendStaticE2ETests(unittest.TestCase):
                 'sw.js',
                 'css/styles.css',
                 'js/app.js',
+                'js/cloudApi.js',
                 'js/githubSync.js',
                 'js/adminModals.js',
                 'js/fileImportClient.js',

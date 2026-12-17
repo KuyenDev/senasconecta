@@ -15,8 +15,14 @@ import {
   previewLocalJsonBackup,
   refreshReferenceData,
   restorePublishedJsonData,
+  syncRemoteDataFromCloud,
   syncRemoteDataFromGitHub,
 } from '../api.js';
+import {
+  changeGroupAccessCode,
+  fetchAdminAuditLog,
+  isCloudBackendEnabled,
+} from '../cloudApi.js';
 import { downloadExportFile, openPersonDetailModal, showToast } from '../components.js';
 import {
   importRecordsIntoDraft,
@@ -565,121 +571,296 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
       )
     );
 
-    // D. Historial GitHub y sincronización remota
-    const ghHistoryBody = el('div', { className: 'card-body', style: { display: 'grid', gap: '12px' } });
-    async function loadGitHubActivity() {
-      clearNode(ghHistoryBody);
-      ghHistoryBody.appendChild(el('p', { className: 'field-hint', text: 'Consultando últimos commits en GitHub…' }));
-      try {
-        const [commits, deployRun] = await Promise.all([
-          fetchRecentCommits(state.auth.token, 6),
-          fetchLatestDeployRun(state.auth.token),
-        ]);
-        clearNode(ghHistoryBody);
+    // D. Base segura en la nube (Cloudflare D1) o historial GitHub
+    const isCloud = isCloudBackendEnabled();
+    let syncCard;
 
-        if (deployRun) {
-          const statusLabel =
-            deployRun.status === 'completed'
-              ? deployRun.conclusion === 'success'
-                ? 'Despliegue en GitHub Pages: Correcto'
-                : `Despliegue: ${deployRun.conclusion}`
-              : `Despliegue en progreso (${deployRun.status})…`;
-          ghHistoryBody.appendChild(
-            el(
-              'div',
-              { className: 'alert alert-info', style: { marginBottom: 0, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-              el('span', { text: `${statusLabel} · ${formatDateTime(deployRun.updatedAt)}` }),
-              deployRun.htmlUrl
-                ? el('a', {
-                    href: deployRun.htmlUrl,
-                    target: '_blank',
-                    rel: 'noopener noreferrer',
-                    className: 'btn btn-outline btn-xs',
-                    text: 'Ver workflow',
-                  })
-                : null
-            )
-          );
-        }
+    if (isCloud) {
+      const codeInput = el('input', {
+        id: 'admin-new-group-code',
+        type: 'password',
+        className: 'input',
+        placeholder: 'Nuevo código (4 a 32 caracteres)',
+        autocomplete: 'new-password',
+        maxlength: '32',
+      });
+      const btnShowCode = el('button', {
+        type: 'button',
+        className: 'btn btn-outline btn-sm',
+        text: 'Ver',
+        onClick: () => {
+          const showing = codeInput.type === 'text';
+          codeInput.type = showing ? 'password' : 'text';
+          btnShowCode.textContent = showing ? 'Ver' : 'Ocultar';
+        },
+      });
+      const chkRevoke = el('input', {
+        id: 'admin-revoke-sessions',
+        type: 'checkbox',
+        checked: true,
+      });
+      const codeMsg = el('div', { className: 'alert hidden' });
+      const btnUpdateCode = el('button', {
+        type: 'button',
+        className: 'btn btn-primary btn-sm',
+        text: 'Actualizar código del grupo',
+        onClick: async () => {
+          codeMsg.className = 'alert hidden';
+          const nextCode = codeInput.value.trim();
+          if (nextCode.length < 4 || nextCode.length > 32) {
+            codeMsg.className = 'alert alert-error';
+            codeMsg.textContent = 'El código debe tener entre 4 y 32 caracteres.';
+            return;
+          }
+          btnUpdateCode.disabled = true;
+          btnUpdateCode.textContent = 'Actualizando…';
+          try {
+            const res = await changeGroupAccessCode({
+              token: state.auth.token,
+              newCode: nextCode,
+              revokeSessions: Boolean(chkRevoke.checked),
+            });
+            codeInput.value = '';
+            codeMsg.className = 'alert alert-info';
+            codeMsg.textContent = res.revoked
+              ? `Código actualizado correctamente (sesión v${res.sessionVersion}). Los demás teléfonos deberán ingresar el nuevo código.`
+              : 'Código actualizado correctamente.';
+            showToast('Código de acceso del grupo actualizado.', 'success');
+            loadAuditHistory();
+          } catch (err) {
+            codeMsg.className = 'alert alert-error';
+            codeMsg.textContent = err.message || 'No se pudo actualizar el código.';
+          } finally {
+            btnUpdateCode.disabled = false;
+            btnUpdateCode.textContent = 'Actualizar código del grupo';
+          }
+        },
+      });
 
-        if (commits.length) {
-          ghHistoryBody.appendChild(
+      const auditBox = el('div', { style: { display: 'grid', gap: '8px' } });
+      async function loadAuditHistory() {
+        clearNode(auditBox);
+        auditBox.appendChild(el('p', { className: 'field-hint', style: { margin: 0 }, text: 'Cargando bitácora…' }));
+        try {
+          const items = await fetchAdminAuditLog(state.auth.token);
+          clearNode(auditBox);
+          if (!items.length) {
+            auditBox.appendChild(el('p', { className: 'field-hint', style: { margin: 0 }, text: 'Sin eventos recientes.' }));
+            return;
+          }
+          auditBox.appendChild(
             el(
               'ul',
               { className: 'activity-list' },
-              commits.map((c) =>
+              items.slice(0, 10).map((item) =>
                 el(
                   'li',
                   { className: 'activity-item' },
                   el(
                     'div',
                     {},
-                    el('strong', { style: { fontSize: '0.88rem' }, text: c.message }),
-                    el('div', { className: 'activity-meta', text: `${c.shortSha} · @${c.author} · ${formatDateTime(c.date)}` })
+                    el('strong', { style: { fontSize: '0.86rem' }, text: item.details || item.action }),
+                    el('div', { className: 'activity-meta', text: `${item.actor} · ${formatDateTime(item.created_at)}` })
                   ),
-                  c.htmlUrl
-                    ? el('a', {
-                        href: c.htmlUrl,
-                        target: '_blank',
-                        rel: 'noopener noreferrer',
-                        className: 'btn btn-outline btn-xs',
-                        text: 'Commit',
-                      })
-                    : null
+                  createBadge(
+                    item.action === 'change_group_code'
+                      ? 'Seguridad'
+                      : item.action === 'admin_login'
+                        ? 'Acceso'
+                        : 'D1',
+                    item.action === 'change_group_code' ? 'badge-warning' : 'badge-success'
+                  )
                 )
               )
             )
           );
+        } catch (err) {
+          clearNode(auditBox);
+          auditBox.appendChild(el('p', { className: 'field-hint', style: { margin: 0 }, text: err.message }));
         }
-      } catch (err) {
-        clearNode(ghHistoryBody);
-        ghHistoryBody.appendChild(el('p', { className: 'field-hint', text: err.message }));
       }
-    }
 
-    const githubCard = el(
-      'section',
-      { className: 'card' },
-      el(
-        'div',
-        { className: 'card-header' },
+      syncCard = el(
+        'section',
+        { className: 'card' },
         el(
           'div',
-          {},
-          el('h2', { className: 'card-title', text: 'Repositorio GitHub (@KuyenDev)' }),
-          el('p', { className: 'card-subtitle', text: `${GITHUB_CONFIG.owner}/${GITHUB_CONFIG.repo} · rama ${GITHUB_CONFIG.branch}` })
+          { className: 'card-header' },
+          el(
+            'div',
+            {},
+            el('h2', { className: 'card-title', text: 'Seguridad y Cloudflare D1' }),
+            el('p', {
+              className: 'card-subtitle',
+              text: `api.senasosorno.cl · Guardado automático · Rev. ${meta.revision || state.cloudSync.revision || 1}`,
+            })
+          ),
+          el(
+            'div',
+            { className: 'row-actions' },
+            el('button', {
+              type: 'button',
+              className: 'btn btn-secondary btn-xs',
+              text: 'Sincronizar ahora',
+              onClick: async () => {
+                try {
+                  await syncRemoteDataFromCloud({ forceReload: true });
+                  showToast('Datos actualizados desde Cloudflare D1.', 'success');
+                  await rerender();
+                } catch (err) {
+                  showToast(err.message, 'error');
+                }
+              },
+            })
+          )
         ),
         el(
           'div',
-          { className: 'row-actions' },
-          el('button', {
-            type: 'button',
-            className: 'btn btn-secondary btn-xs',
-            text: 'Sincronizar desde GitHub',
-            onClick: async () => {
-              try {
-                await syncRemoteDataFromGitHub(state.auth.token);
-                showToast('Datos sincronizados directamente desde la rama main en GitHub.', 'success');
-                await rerender();
-              } catch (err) {
-                showToast(err.message, 'error');
-              }
-            },
-          }),
-          el('a', {
-            href: GITHUB_CONFIG.repoHtmlUrl,
-            target: '_blank',
-            rel: 'noopener noreferrer',
-            className: 'btn btn-outline btn-xs',
-            text: 'Abrir repo',
-          })
+          { className: 'card-body', style: { display: 'grid', gap: '14px' } },
+          el(
+            'div',
+            { className: 'form-section', style: { margin: 0 } },
+            el('h3', { className: 'form-section-title', text: 'Código de acceso del grupo' }),
+            el('p', {
+              className: 'field-hint',
+              style: { margin: '0 0 8px' },
+              text: 'Puedes rotar el código en cualquier momento. Se guarda cifrado con PBKDF2-SHA256 en Cloudflare D1.',
+            }),
+            codeMsg,
+            el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } }, codeInput, btnShowCode),
+            el(
+              'label',
+              { className: 'checkbox-row', for: 'admin-revoke-sessions', style: { marginTop: '8px' } },
+              chkRevoke,
+              el('span', { text: 'Cerrar sesiones abiertas en otros teléfonos (pedirá el nuevo código)' })
+            ),
+            el('div', { style: { marginTop: '10px' } }, btnUpdateCode)
+          ),
+          el(
+            'div',
+            { className: 'form-section', style: { margin: 0 } },
+            el('h3', { className: 'form-section-title', text: 'Actividad reciente en la nube' }),
+            auditBox
+          )
         )
-      ),
-      ghHistoryBody
-    );
-    loadGitHubActivity();
+      );
+      loadAuditHistory();
+    } else {
+      const ghHistoryBody = el('div', { className: 'card-body', style: { display: 'grid', gap: '12px' } });
+      async function loadGitHubActivity() {
+        clearNode(ghHistoryBody);
+        ghHistoryBody.appendChild(el('p', { className: 'field-hint', text: 'Consultando últimos commits en GitHub…' }));
+        try {
+          const [commits, deployRun] = await Promise.all([
+            fetchRecentCommits(state.auth.token, 6),
+            fetchLatestDeployRun(state.auth.token),
+          ]);
+          clearNode(ghHistoryBody);
 
-    container.appendChild(el('div', { className: 'grid-2', style: { marginTop: '20px' } }, categoriesCard, githubCard));
+          if (deployRun) {
+            const statusLabel =
+              deployRun.status === 'completed'
+                ? deployRun.conclusion === 'success'
+                  ? 'Despliegue en GitHub Pages: Correcto'
+                  : `Despliegue: ${deployRun.conclusion}`
+                : `Despliegue en progreso (${deployRun.status})…`;
+            ghHistoryBody.appendChild(
+              el(
+                'div',
+                { className: 'alert alert-info', style: { marginBottom: 0, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+                el('span', { text: `${statusLabel} · ${formatDateTime(deployRun.updatedAt)}` }),
+                deployRun.htmlUrl
+                  ? el('a', {
+                      href: deployRun.htmlUrl,
+                      target: '_blank',
+                      rel: 'noopener noreferrer',
+                      className: 'btn btn-outline btn-xs',
+                      text: 'Ver workflow',
+                    })
+                  : null
+              )
+            );
+          }
+
+          if (commits.length) {
+            ghHistoryBody.appendChild(
+              el(
+                'ul',
+                { className: 'activity-list' },
+                commits.map((c) =>
+                  el(
+                    'li',
+                    { className: 'activity-item' },
+                    el(
+                      'div',
+                      {},
+                      el('strong', { style: { fontSize: '0.88rem' }, text: c.message }),
+                      el('div', { className: 'activity-meta', text: `${c.shortSha} · @${c.author} · ${formatDateTime(c.date)}` })
+                    ),
+                    c.htmlUrl
+                      ? el('a', {
+                          href: c.htmlUrl,
+                          target: '_blank',
+                          rel: 'noopener noreferrer',
+                          className: 'btn btn-outline btn-xs',
+                          text: 'Commit',
+                        })
+                      : null
+                  )
+                )
+              )
+            );
+          }
+        } catch (err) {
+          clearNode(ghHistoryBody);
+          ghHistoryBody.appendChild(el('p', { className: 'field-hint', text: err.message }));
+        }
+      }
+
+      syncCard = el(
+        'section',
+        { className: 'card' },
+        el(
+          'div',
+          { className: 'card-header' },
+          el(
+            'div',
+            {},
+            el('h2', { className: 'card-title', text: 'Repositorio GitHub (@KuyenDev)' }),
+            el('p', { className: 'card-subtitle', text: `${GITHUB_CONFIG.owner}/${GITHUB_CONFIG.repo} · rama ${GITHUB_CONFIG.branch}` })
+          ),
+          el(
+            'div',
+            { className: 'row-actions' },
+            el('button', {
+              type: 'button',
+              className: 'btn btn-secondary btn-xs',
+              text: 'Sincronizar desde GitHub',
+              onClick: async () => {
+                try {
+                  await syncRemoteDataFromGitHub(state.auth.token);
+                  showToast('Datos sincronizados directamente desde la rama main en GitHub.', 'success');
+                  await rerender();
+                } catch (err) {
+                  showToast(err.message, 'error');
+                }
+              },
+            }),
+            el('a', {
+              href: GITHUB_CONFIG.repoHtmlUrl,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              className: 'btn btn-outline btn-xs',
+              text: 'Abrir repo',
+            })
+          )
+        ),
+        ghHistoryBody
+      );
+      loadGitHubActivity();
+    }
+
+    container.appendChild(el('div', { className: 'grid-2', style: { marginTop: '20px' } }, categoriesCard, syncCard));
   }
 
   // 3. Vista previa de archivo JSON local (modo lectura o prueba segura)
