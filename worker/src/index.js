@@ -446,7 +446,7 @@ async function bumpDatasetRevision(env) {
 }
 
 async function readFullDataset(env, session = null) {
-  const [kvRes, locRes, perRes, terRes, congRes, salRes, reuRes, usrRes] = await env.DB.batch([
+  const [kvRes, locRes, perRes, terRes, congRes, salRes, reuRes, anuRes, usrRes] = await env.DB.batch([
     env.DB.prepare("SELECT key, value_json FROM kv_store WHERE key IN ('categorias', 'meta')"),
     env.DB.prepare('SELECT data_json FROM localidades ORDER BY id ASC'),
     env.DB.prepare('SELECT data_json FROM personas ORDER BY id ASC'),
@@ -454,6 +454,7 @@ async function readFullDataset(env, session = null) {
     env.DB.prepare('SELECT data_json FROM congregaciones ORDER BY LOWER(nombre) ASC'),
     env.DB.prepare('SELECT data_json FROM salidas ORDER BY fecha ASC'),
     env.DB.prepare('SELECT data_json FROM reuniones ORDER BY fecha ASC'),
+    env.DB.prepare('SELECT data_json FROM anuncios ORDER BY fijado DESC, updated_at DESC'),
     env.DB.prepare(
       'SELECT id, nombre, apellido, role, genero, permisos_json, avatar_data FROM usuarios WHERE activo = 1 ORDER BY LOWER(nombre) ASC, LOWER(apellido) ASC'
     ),
@@ -487,6 +488,7 @@ async function readFullDataset(env, session = null) {
   const congregaciones = (congRes.results || []).map((r) => JSON.parse(r.data_json));
   const salidas = (salRes.results || []).map((r) => JSON.parse(r.data_json));
   const reuniones = (reuRes.results || []).map((r) => JSON.parse(r.data_json));
+  const anuncios = (anuRes.results || []).map((r) => JSON.parse(r.data_json));
   const usuarios = (usrRes.results || []).map((r) => serializeUser(r));
 
   const revision = Number(meta?.revision || 1);
@@ -500,6 +502,7 @@ async function readFullDataset(env, session = null) {
       congregaciones,
       salidas,
       reuniones,
+      anuncios,
       usuarios,
       meta: {
         ...(meta || { app: 'senasconecta', grupo: 'Grupo Señas Osorno' }),
@@ -514,6 +517,7 @@ async function readFullDataset(env, session = null) {
           territorios_congregaciones: congregaciones.reduce((s, c) => s + (Array.isArray(c.territorios) ? c.territorios.length : 0), 0),
           salidas: salidas.length,
           reuniones: reuniones.length,
+          anuncios: anuncios.length,
           usuarios: usuarios.length,
         },
       },
@@ -1580,7 +1584,7 @@ async function handleSaveDataset(request, env, session, origin) {
   const data = body.data && typeof body.data === 'object' ? body.data : body;
   const changed = Array.isArray(body.changedCollections) && body.changedCollections.length
     ? new Set(body.changedCollections)
-    : new Set(['categorias', 'localidades', 'personas', 'territorios', 'congregaciones', 'salidas', 'reuniones', 'meta']);
+    : new Set(['categorias', 'localidades', 'personas', 'territorios', 'congregaciones', 'salidas', 'reuniones', 'anuncios', 'meta']);
 
   const now = new Date().toISOString();
 
@@ -1664,6 +1668,15 @@ async function handleSaveDataset(request, env, session, origin) {
     );
     await runBatchedStatements(env.DB, stmts, 40);
     await syncTableByIds(env.DB, 'reuniones', 'id', data.reuniones.map((r) => String(r.id)));
+  }
+
+  if (changed.has('anuncios') && Array.isArray(data.anuncios)) {
+    const stmts = data.anuncios.map((a) =>
+      env.DB.prepare('INSERT OR REPLACE INTO anuncios (id, fijado, activo, data_json, updated_at) VALUES (?, ?, ?, ?, ?)')
+        .bind(String(a.id), a.fijado ? 1 : 0, a.activo === false ? 0 : 1, JSON.stringify(a), now)
+    );
+    await runBatchedStatements(env.DB, stmts, 40);
+    await syncTableByIds(env.DB, 'anuncios', 'id', data.anuncios.map((a) => String(a.id)));
   }
 
   const existingMetaRow = await env.DB.prepare("SELECT value_json FROM kv_store WHERE key = 'meta'").first();

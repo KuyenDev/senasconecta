@@ -4,20 +4,25 @@
  * indicadores discretos clicables y resumen equilibrado sin saturación.
  */
 
-import { apiFetch } from '../api.js';
+import { apiFetch, refreshReferenceData } from '../api.js';
 import { renderHorizontalBarChart } from '../charts.js';
 import {
+  closeModal,
   createStatusChip,
+  openModal,
   openPersonDetailModal,
   renderEmptyState,
   renderLoading,
+  showToast,
 } from '../components.js';
+import { createAnuncio, deleteAnuncio, updateAnuncio } from '../dataStore.js';
 import { getInitials, icon } from '../icons.js';
 import { renderPendingProposalsBanner } from '../proposalsPanel.js';
 import { state } from '../state.js';
 import { renderUserChip } from '../userDirectory.js';
 import {
   clearNode,
+  createBadge,
   el,
   formatDate,
   fullName,
@@ -43,17 +48,20 @@ export async function renderDashboardView(container, { navigateTo }) {
   let congs = [];
   let salidasRes = { programadas: [], proxima: null };
   let reunionesRes = { programadas: [], proxima: null };
+  let anunciosRes = { items: [], activos: [], archivados: [] };
   try {
-    const [dashRes, congRes, salRes, reuRes] = await Promise.all([
+    const [dashRes, congRes, salRes, reuRes, anuRes] = await Promise.all([
       apiFetch('/api/dashboard'),
       apiFetch('/api/congregaciones?resumen=1').catch(() => ({ items: [] })),
       apiFetch('/api/salidas').catch(() => ({ programadas: [], proxima: null })),
       apiFetch('/api/reuniones').catch(() => ({ programadas: [], proxima: null })),
+      apiFetch('/api/anuncios').catch(() => ({ items: [], activos: [], archivados: [] })),
     ]);
     data = dashRes;
     congs = congRes.items || [];
     salidasRes = salRes || { programadas: [], proxima: null };
     reunionesRes = reuRes || { programadas: [], proxima: null };
+    anunciosRes = anuRes || { items: [], activos: [], archivados: [] };
   } catch (err) {
     clearNode(container);
     container.appendChild(
@@ -66,6 +74,354 @@ export async function renderDashboardView(container, { navigateTo }) {
   const r = data.resumen || {};
   const totalTerrCong = congs.reduce((acc, c) => acc + (c.resumen?.total_territorios || c.territorios?.length || 0), 0);
   const rerender = () => renderDashboardView(container, { navigateTo });
+
+  // ==========================================================================
+  // Mural de anuncios (crear, editar, fijar, archivar y eliminar)
+  // ==========================================================================
+
+  const ANUNCIO_PRIO_META = {
+    informativo: { label: 'Aviso', badgeClass: 'badge-info' },
+    importante: { label: 'Importante', badgeClass: 'badge-warning' },
+    urgente: { label: 'Urgente', badgeClass: 'badge-danger' },
+  };
+
+  function openAnuncioFormModal(existing = null) {
+    const isEdit = Boolean(existing);
+    let selectedPrio = existing?.prioridad || 'informativo';
+    const errBox = el('div', { className: 'alert alert-error hidden', role: 'alert' });
+
+    const inTitulo = el('input', {
+      id: 'anu-titulo',
+      type: 'text',
+      className: 'input',
+      value: existing?.titulo || '',
+      placeholder: 'Ej. Cambio en la predicación, Asamblea, Recordatorio…',
+      maxlength: '140',
+      required: true,
+    });
+    const inMensaje = el('textarea', {
+      id: 'anu-mensaje',
+      className: 'textarea',
+      rows: 4,
+      value: existing?.mensaje || '',
+      placeholder: 'Escribe aquí la información importante que verán los hermanos en Inicio…',
+      maxlength: '2000',
+    });
+    const inExpira = el('input', {
+      id: 'anu-expira',
+      type: 'date',
+      className: 'input',
+      value: existing?.expira_en || '',
+    });
+    const chkFijado = el('input', {
+      id: 'anu-fijado',
+      type: 'checkbox',
+      checked: Boolean(existing?.fijado),
+    });
+    const inUrl = el('input', {
+      id: 'anu-url',
+      type: 'url',
+      className: 'input',
+      value: existing?.enlace_url || '',
+      placeholder: 'https://… (opcional: Zoom, Google Maps, etc.)',
+    });
+    const inUrlTexto = el('input', {
+      id: 'anu-url-texto',
+      type: 'text',
+      className: 'input',
+      value: existing?.enlace_texto || '',
+      placeholder: 'Ej. Abrir Zoom o Ver documento',
+      maxlength: '80',
+    });
+
+    const prioButtons = [];
+    const prioRow = el('div', { className: 'choice-chips', role: 'radiogroup', ariaLabel: 'Prioridad del anuncio' });
+    for (const [val, label] of [
+      ['informativo', 'Aviso'],
+      ['importante', 'Importante'],
+      ['urgente', 'Urgente'],
+    ]) {
+      const btn = el('button', {
+        type: 'button',
+        className: `choice-chip ${selectedPrio === val ? 'is-active' : ''}`.trim(),
+        role: 'radio',
+        ariaChecked: String(selectedPrio === val),
+        text: label,
+        onClick: () => {
+          selectedPrio = val;
+          for (const b of prioButtons) {
+            const act = b.val === selectedPrio;
+            b.node.classList.toggle('is-active', act);
+            b.node.setAttribute('aria-checked', String(act));
+          }
+        },
+      });
+      prioButtons.push({ val, node: btn });
+      prioRow.appendChild(btn);
+    }
+
+    const btnSave = el('button', {
+      type: 'button',
+      className: 'btn btn-primary btn-sm',
+      text: isEdit ? 'Guardar cambios' : 'Publicar en mural',
+      onClick: async () => {
+        errBox.classList.add('hidden');
+        try {
+          const payload = {
+            titulo: inTitulo.value.trim(),
+            mensaje: inMensaje.value.trim(),
+            prioridad: selectedPrio,
+            fijado: Boolean(chkFijado.checked),
+            activo: true,
+            expira_en: inExpira.value || '',
+            enlace_url: inUrl.value.trim(),
+            enlace_texto: inUrlTexto.value.trim(),
+            autor: state.auth?.user?.fullName || existing?.autor || 'Administrador',
+            autor_usuario_id: state.auth?.user?.id || existing?.autor_usuario_id || null,
+          };
+          if (!payload.titulo && !payload.mensaje) {
+            throw new Error('Escribe al menos un título o un mensaje para publicar.');
+          }
+          if (isEdit) {
+            updateAnuncio(existing.id, payload);
+            showToast('Anuncio actualizado en el mural.', 'success');
+          } else {
+            createAnuncio(payload);
+            showToast('Anuncio publicado en el mural.', 'success');
+          }
+          await refreshReferenceData(false);
+          closeModal();
+          await rerender();
+        } catch (err) {
+          errBox.textContent = err.message || 'No se pudo guardar el anuncio.';
+          errBox.classList.remove('hidden');
+        }
+      },
+    });
+
+    openModal({
+      title: isEdit ? 'Editar anuncio del mural' : 'Publicar en el mural',
+      size: 'md',
+      body: el(
+        'div',
+        { className: 'admin-form-stack' },
+        errBox,
+        el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'anu-titulo', text: 'Título *' }), inTitulo),
+        el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'anu-mensaje', text: 'Mensaje' }), inMensaje),
+        el('div', { className: 'field' }, el('span', { className: 'field-label', text: 'Importancia' }), prioRow),
+        el(
+          'div',
+          { className: 'form-grid-2' },
+          el(
+            'div',
+            { className: 'field' },
+            el('label', { className: 'field-label', for: 'anu-expira', text: 'Visible hasta (opcional)' }),
+            inExpira
+          ),
+          el(
+            'label',
+            { className: 'checkbox-row', for: 'anu-fijado', style: { alignSelf: 'end', paddingBottom: '8px' } },
+            chkFijado,
+            el('span', { text: 'Fijar arriba en el mural' })
+          )
+        ),
+        el(
+          'details',
+          { className: 'clean-disclosure', open: Boolean(existing?.enlace_url) },
+          el('summary', {}, el('span', { text: 'Enlace opcional (Zoom, documento o mapa)' }), icon('chevronDown', { size: 15 })),
+          el(
+            'div',
+            { className: 'form-grid-2' },
+            el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'anu-url', text: 'URL' }), inUrl),
+            el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'anu-url-texto', text: 'Texto del botón' }), inUrlTexto)
+          )
+        )
+      ),
+      footer: [
+        el('button', { type: 'button', className: 'btn btn-outline btn-sm', text: 'Cancelar', onClick: closeModal }),
+        btnSave,
+      ],
+    });
+  }
+
+  function renderAnuncioItem(a, { archived = false } = {}) {
+    const pMeta = ANUNCIO_PRIO_META[a.prioridad] || ANUNCIO_PRIO_META.informativo;
+    const postedDate = String(a.fecha_actualizacion || a.fecha_creacion || '').slice(0, 10);
+
+    return el(
+      'article',
+      { className: `mural-item tone-${a.prioridad || 'informativo'}` },
+      el(
+        'div',
+        { className: 'mural-item-top' },
+        el(
+          'div',
+          { className: 'mural-item-badges' },
+          createBadge(pMeta.label, pMeta.badgeClass),
+          a.fijado
+            ? el(
+                'span',
+                { className: 'comm-chip' },
+                icon('bookmark', { size: 12 }),
+                el('span', { text: 'Fijado' })
+              )
+            : null,
+          archived ? createBadge(a.activo === false ? 'Oculto' : 'Vencido', 'badge-neutral') : null
+        ),
+        isAdmin
+          ? el(
+              'div',
+              { className: 'row-actions' },
+              archived
+                ? el('button', {
+                    type: 'button',
+                    className: 'btn btn-secondary btn-xs',
+                    text: 'Reactivar',
+                    onClick: async () => {
+                      updateAnuncio(a.id, { activo: true, expira_en: '' });
+                      await refreshReferenceData(false);
+                      showToast('Anuncio reactivado en el mural.', 'success');
+                      await rerender();
+                    },
+                  })
+                : el(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'icon-action-btn',
+                      title: a.fijado ? 'Desfijar anuncio' : 'Fijar arriba',
+                      ariaLabel: a.fijado ? 'Desfijar anuncio' : 'Fijar arriba',
+                      onClick: async () => {
+                        updateAnuncio(a.id, { fijado: !a.fijado });
+                        await refreshReferenceData(false);
+                        await rerender();
+                      },
+                    },
+                    icon('bookmark', { size: 14 })
+                  ),
+              el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'icon-action-btn',
+                  title: 'Editar anuncio',
+                  ariaLabel: 'Editar anuncio',
+                  onClick: () => openAnuncioFormModal(a),
+                },
+                icon('edit', { size: 14 })
+              ),
+              el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'icon-action-btn',
+                  title: 'Eliminar anuncio',
+                  ariaLabel: 'Eliminar anuncio',
+                  onClick: async () => {
+                    const { openConfirmModal } = await loadAdminModals();
+                    openConfirmModal({
+                      title: 'Eliminar anuncio',
+                      message: `¿Quitar "${a.titulo}" del mural de Inicio?`,
+                      confirmLabel: 'Eliminar',
+                      danger: true,
+                      onConfirm: async () => {
+                        deleteAnuncio(a.id);
+                        await refreshReferenceData(false);
+                        showToast('Anuncio eliminado del mural.', 'info');
+                        await rerender();
+                      },
+                    });
+                  },
+                },
+                icon('trash', { size: 14 })
+              )
+            )
+          : null
+      ),
+      a.titulo ? el('h3', { className: 'mural-item-title', text: a.titulo }) : null,
+      a.mensaje ? el('p', { className: 'mural-item-body', text: a.mensaje }) : null,
+      el(
+        'div',
+        { className: 'mural-item-foot' },
+        el(
+          'div',
+          { className: 'mural-item-meta' },
+          a.autor || a.autor_usuario_id
+            ? renderUserChip({ usuarioId: a.autor_usuario_id, name: a.autor, size: 'xs', inline: true })
+            : null,
+          postedDate ? el('span', { text: formatDate(postedDate) }) : null,
+          a.expira_en ? el('span', { text: `· Hasta ${formatDate(a.expira_en)}` }) : null
+        ),
+        a.enlace_url
+          ? el(
+              'a',
+              {
+                href: a.enlace_url,
+                target: '_blank',
+                rel: 'noopener noreferrer',
+                className: 'btn btn-secondary btn-xs',
+              },
+              icon('arrowRight', { size: 13 }),
+              el('span', { text: a.enlace_texto || 'Abrir enlace' })
+            )
+          : null
+      )
+    );
+  }
+
+  const anunciosActivos = anunciosRes.activos || [];
+  const anunciosArchivados = anunciosRes.archivados || [];
+  const muralSection =
+    anunciosActivos.length || (isAdmin && anunciosArchivados.length)
+      ? el(
+          'section',
+          { className: 'mural-card', ariaLabel: 'Mural de anuncios' },
+          el(
+            'div',
+            { className: 'mural-head' },
+            el(
+              'h2',
+              { className: 'mural-head-title' },
+              icon('megaphone', { size: 17 }),
+              el('span', { text: 'Mural de anuncios' }),
+              anunciosActivos.length > 1
+                ? createBadge(String(anunciosActivos.length), 'badge-info')
+                : null
+            ),
+            isAdmin
+              ? el(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'btn btn-secondary btn-xs',
+                    onClick: () => openAnuncioFormModal(null),
+                  },
+                  icon('plus', { size: 13 }),
+                  el('span', { text: 'Nuevo anuncio' })
+                )
+              : null
+          ),
+          anunciosActivos.length
+            ? el('div', { className: 'mural-list' }, anunciosActivos.map((a) => renderAnuncioItem(a)))
+            : el('p', {
+                className: 'field-hint',
+                style: { margin: 0 },
+                text: 'No hay anuncios visibles actualmente para los hermanos.',
+              }),
+          isAdmin && anunciosArchivados.length
+            ? el(
+                'details',
+                { className: 'helper-details' },
+                el('summary', { text: `Anuncios vencidos u ocultos (${anunciosArchivados.length})` }),
+                el(
+                  'div',
+                  { className: 'mural-list', style: { marginTop: '8px' } },
+                  anunciosArchivados.map((a) => renderAnuncioItem(a, { archived: true }))
+                )
+              )
+            : null
+        )
+      : null;
 
   // 1. Cabecera ligera: buscador directo + acciones esenciales
   const quickSearchInput = el('input', {
@@ -117,6 +473,19 @@ export async function renderDashboardView(container, { navigateTo }) {
           icon('map', { size: 15 }),
           el('span', { text: 'Ver mapa' })
         ),
+    isAdmin
+      ? el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-secondary btn-sm',
+            title: 'Publicar un anuncio importante en el mural de Inicio',
+            onClick: () => openAnuncioFormModal(null),
+          },
+          icon('megaphone', { size: 15 }),
+          el('span', { className: 'hide-xs', text: 'Anuncio' })
+        )
+      : null,
     isAdmin
       ? el(
           'button',
@@ -633,6 +1002,7 @@ export async function renderDashboardView(container, { navigateTo }) {
       ),
       el('div', { className: 'home-hero' }, searchForm, heroActions),
       pendingProposalsBanner,
+      muralSection,
       nextOutingBanner,
       nextReunionBanner,
       modulesGrid,

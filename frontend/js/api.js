@@ -49,6 +49,7 @@ export function syncStateFromDataset(dataset) {
   state.congregaciones = dataset.congregaciones || [];
   state.salidas = dataset.salidas || [];
   state.reuniones = dataset.reuniones || [];
+  state.anuncios = dataset.anuncios || [];
   state.usuarios = dataset.usuarios || [];
   state.meta = dataset.meta || null;
   state.previewMode = isPreviewActive();
@@ -92,6 +93,9 @@ function summarizeChangedCollections(summary) {
   }
   if (summary.reuniones?.added?.length || summary.reuniones?.updated?.length || summary.reuniones?.deleted?.length) {
     parts.push('reuniones');
+  }
+  if (summary.anuncios?.added?.length || summary.anuncios?.updated?.length || summary.anuncios?.deleted?.length) {
+    parts.push('mural de anuncios');
   }
   if (summary.categoriasChanged) parts.push('categorías');
   if (summary.metaChanged) parts.push('configuración');

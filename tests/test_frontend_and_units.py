@@ -74,8 +74,10 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
         self.assertEqual(congregaciones, [], 'Los territorios de congregaciones deben residir en Cloudflare D1')
         salidas = json.loads((DATA_DIR / 'salidas.json').read_text(encoding='utf-8'))
         reuniones = json.loads((DATA_DIR / 'reuniones.json').read_text(encoding='utf-8'))
+        anuncios = json.loads((DATA_DIR / 'anuncios.json').read_text(encoding='utf-8'))
         self.assertEqual(salidas, [], 'Las salidas privadas deben residir en Cloudflare D1')
         self.assertEqual(reuniones, [], 'Las reuniones privadas deben residir en Cloudflare D1')
+        self.assertEqual(anuncios, [], 'Los anuncios del mural deben residir en Cloudflare D1')
 
         # Verificar que las tarjetas cartográficas estáticas siguen presentes en assets/tarjetas/
         self.assertGreaterEqual(len(list((FRONTEND_DIR / 'assets' / 'tarjetas' / 'mirasur').glob('*.png'))), 86)
