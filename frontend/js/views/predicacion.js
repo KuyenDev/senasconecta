@@ -124,11 +124,15 @@ function isPendingText(value) {
 
 function formatOutingPointLabel(salida) {
   const raw = String(salida.punto_encuentro || '').trim();
+  if (salida.tipo === 'zoom_cartas') return raw || 'Zoom';
   if (!raw || isPendingText(raw)) return 'Punto de salida por definir';
   return raw;
 }
 
 function formatOutingTargetLabel(salida) {
+  if (salida.tipo === 'zoom_cartas') {
+    return 'Cartas / llamadas por Zoom';
+  }
   if (salida.tipo === 'datos_sordos') {
     const count = (salida.personas_visitar || []).length;
     if (count > 0) {
@@ -151,6 +155,7 @@ function formatOutingTerritoryLabel(salida) {
 
 function buildMeetingMapsUrl(salida) {
   if (salida.punto_mapa_url) return salida.punto_mapa_url;
+  if (salida.tipo === 'zoom_cartas') return '';
   if (typeof salida.punto_lat === 'number' && typeof salida.punto_lng === 'number') {
     return `https://www.google.com/maps/search/?api=1&query=${salida.punto_lat},${salida.punto_lng}`;
   }
@@ -380,7 +385,8 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
 
   function openSalidaDetailModal(salida) {
     const isDatosSordos = salida.tipo === 'datos_sordos';
-    const terr = isDatosSordos ? null : salida.territorio;
+    const isZoomCartas = salida.tipo === 'zoom_cartas';
+    const terr = isDatosSordos || isZoomCartas ? null : salida.territorio;
     const personasVisitar = isDatosSordos ? (salida.personas_visitar || []) : [];
     const meetingUrl = buildMeetingMapsUrl(salida);
     const deafCount = terr?.personas_dentro?.length || 0;
@@ -489,19 +495,21 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
                 rel: 'noopener noreferrer',
                 className: 'btn btn-secondary btn-xs',
               },
-              icon('navigation', { size: 13 }),
-              el('span', { text: 'Cómo llegar' })
+              icon(isZoomCartas ? 'video' : 'navigation', { size: 13 }),
+              el('span', { text: isZoomCartas ? 'Abrir Zoom' : 'Cómo llegar' })
             )
           : null
       ),
       el(
         'div',
         { className: 'detail-kv-grid' },
-        el('div', {}, el('span', { className: 'detail-label', text: 'Modalidad' }), el('span', { className: 'detail-val', text: isDatosSordos ? 'Datos sordos (lista de visitas)' : 'Censo en auto (territorio)' })),
-        el('div', {}, el('span', { className: 'detail-label', text: 'Punto de salida' }), el('span', { className: 'detail-val', text: salida.punto_encuentro || 'Por definir' })),
-        !isDatosSordos
-          ? el('div', {}, el('span', { className: 'detail-label', text: 'Territorio asignado' }), el('span', { className: 'detail-val', text: formatOutingTerritoryLabel(salida) }))
-          : el('div', {}, el('span', { className: 'detail-label', text: 'Personas a visitar' }), el('span', { className: 'detail-val', text: personasVisitar.length ? `${personasVisitar.length} seleccionada(s)` : 'Por definir' })),
+        el('div', {}, el('span', { className: 'detail-label', text: 'Modalidad' }), el('span', { className: 'detail-val', text: isZoomCartas ? 'Cartas / llamadas por Zoom' : isDatosSordos ? 'Datos sordos (lista de visitas)' : 'Censo en auto (territorio)' })),
+        el('div', {}, el('span', { className: 'detail-label', text: isZoomCartas ? 'Conexión' : 'Punto de salida' }), el('span', { className: 'detail-val', text: salida.punto_encuentro || (isZoomCartas ? 'Zoom' : 'Por definir') })),
+        isZoomCartas
+          ? el('div', {}, el('span', { className: 'detail-label', text: 'Actividad' }), el('span', { className: 'detail-val', text: 'Cartas y llamadas por Zoom' }))
+          : !isDatosSordos
+            ? el('div', {}, el('span', { className: 'detail-label', text: 'Territorio asignado' }), el('span', { className: 'detail-val', text: formatOutingTerritoryLabel(salida) }))
+            : el('div', {}, el('span', { className: 'detail-label', text: 'Personas a visitar' }), el('span', { className: 'detail-val', text: personasVisitar.length ? `${personasVisitar.length} seleccionada(s)` : 'Por definir' })),
         terr?.sector ? el('div', {}, el('span', { className: 'detail-label', text: 'Sector' }), el('span', { className: 'detail-val', text: terr.sector })) : null,
         terr
           ? el('div', {}, el('span', { className: 'detail-label', text: 'Personas sordas en el sector' }), el('span', { className: 'detail-val', text: deafCount ? `${deafCount} registrada(s)` : 'Sin registros en este territorio' }))
@@ -1017,7 +1025,12 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
     }
 
     const isEdit = Boolean(existing);
-    const initialTipo = existing?.tipo === 'datos_sordos' ? 'datos_sordos' : 'territorio';
+    const initialTipo =
+      existing?.tipo === 'datos_sordos'
+        ? 'datos_sordos'
+        : existing?.tipo === 'zoom_cartas'
+          ? 'zoom_cartas'
+          : 'territorio';
     const selectedPersonaIds = new Set(
       (existing?.personas_ids || []).map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0)
     );
@@ -1284,18 +1297,29 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
 
     function syncTipoSections(nextTipo) {
       const isDatos = nextTipo === 'datos_sordos';
-      territorioSection.classList.toggle('hidden', isDatos);
+      const isZoom = nextTipo === 'zoom_cartas';
+      territorioSection.classList.toggle('hidden', isDatos || isZoom);
       datosSordosSection.classList.toggle('hidden', !isDatos);
       const curNote = inNotas.value.trim();
-      if (!curNote || curNote === 'Censo en auto' || curNote === 'Datos sordos') {
-        inNotas.value = isDatos ? 'Datos sordos' : 'Censo en auto';
+      if (!curNote || curNote === 'Censo en auto' || curNote === 'Datos sordos' || curNote === 'Cartas y llamadas por Zoom') {
+        inNotas.value = isZoom ? 'Cartas y llamadas por Zoom' : isDatos ? 'Datos sordos' : 'Censo en auto';
       }
+      const curPunto = inPunto.value.trim();
+      if (isZoom && (!curPunto || isPendingText(curPunto))) {
+        inPunto.value = 'Zoom';
+      } else if (!isZoom && curPunto === 'Zoom') {
+        inPunto.value = 'Por definir';
+      }
+      inPuntoUrl.placeholder = isZoom
+        ? 'Enlace opcional de la sala de Zoom'
+        : 'Link opcional de Google Maps del punto de encuentro';
     }
 
     const tipoChips = createChoiceChips(
       [
         { value: 'territorio', label: 'Censo en auto (territorio)', iconName: 'map' },
         { value: 'datos_sordos', label: 'Datos sordos (lista)', iconName: 'users' },
+        { value: 'zoom_cartas', label: 'Cartas / llamadas (Zoom)', iconName: 'video' },
       ],
       initialTipo,
       (val) => syncTipoSections(val)
@@ -1365,8 +1389,8 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
             tipo,
             punto_encuentro: inPunto.value.trim(),
             punto_mapa_url: inPuntoUrl.value.trim(),
-            congregacion_id: tipo === 'datos_sordos' ? '' : selCong.value,
-            territorio_id: tipo === 'datos_sordos' ? '' : selTerr.value,
+            congregacion_id: tipo === 'territorio' ? selCong.value : '',
+            territorio_id: tipo === 'territorio' ? selTerr.value : '',
             personas_ids: tipo === 'datos_sordos' ? Array.from(selectedPersonaIds) : [],
             estado: estadoChips.getValue(),
             encargado: chosenEncargado.nombre,
@@ -2216,7 +2240,8 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
 
   function renderOutingCard(salida, { featured = false } = {}) {
     const isDatosSordos = salida.tipo === 'datos_sordos';
-    const terr = isDatosSordos ? null : salida.territorio;
+    const isZoomCartas = salida.tipo === 'zoom_cartas';
+    const terr = isDatosSordos || isZoomCartas ? null : salida.territorio;
     const personasVisitar = isDatosSordos ? (salida.personas_visitar || []) : [];
     const deafCount = terr?.personas_dentro?.length || 0;
     const mzCount = (terr?.manzanas || []).length;
@@ -2228,7 +2253,16 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       : '';
 
     const pills = [];
-    if (shortNote) {
+    if (isZoomCartas) {
+      pills.push(
+        el(
+          'span',
+          { className: 'comm-chip is-lsch' },
+          icon('video', { size: 13 }),
+          el('span', { text: shortNote || 'Cartas / llamadas por Zoom' })
+        )
+      );
+    } else if (shortNote) {
       pills.push(
         el(
           'span',
@@ -2304,8 +2338,8 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
         'div',
         { className: 'outing-facts' },
         el('div', { className: 'outing-fact' }, icon('clock', { size: 15 }), el('strong', { text: salida.hora || '—' })),
-        el('div', { className: 'outing-fact' }, icon('pin', { size: 15 }), el('span', { text: formatOutingPointLabel(salida) })),
-        el('div', { className: 'outing-fact' }, icon(isDatosSordos ? 'users' : 'map', { size: 15 }), el('span', { text: formatOutingTargetLabel(salida) })),
+        el('div', { className: 'outing-fact' }, icon(isZoomCartas ? 'video' : 'pin', { size: 15 }), el('span', { text: formatOutingPointLabel(salida) })),
+        el('div', { className: 'outing-fact' }, icon(isZoomCartas ? 'phone' : isDatosSordos ? 'users' : 'map', { size: 15 }), el('span', { text: formatOutingTargetLabel(salida) })),
         salida.encargado || salida.encargado_usuario_id
           ? el(
               'div',
@@ -2369,11 +2403,12 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
                 href: meetingUrl,
                 target: '_blank',
                 rel: 'noopener noreferrer',
-                className: 'icon-action-btn',
-                title: 'Cómo llegar al punto de encuentro',
-                ariaLabel: `Abrir ${salida.punto_encuentro} en Maps`,
+                className: isZoomCartas ? `btn ${featured ? 'btn-primary' : 'btn-secondary'} btn-sm` : 'icon-action-btn',
+                title: isZoomCartas ? 'Abrir sala de Zoom' : 'Cómo llegar al punto de encuentro',
+                ariaLabel: isZoomCartas ? 'Abrir sala de Zoom' : `Abrir ${salida.punto_encuentro} en Maps`,
               },
-              icon('navigation', { size: 15 })
+              icon(isZoomCartas ? 'video' : 'navigation', { size: 15 }),
+              isZoomCartas ? el('span', { text: 'Zoom' }) : null
             )
           : null,
         !isAdmin && isCloudBackendEnabled() && terr && isCurrentUserCaptainOfSalida(salida)

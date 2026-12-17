@@ -197,22 +197,24 @@ export async function renderDashboardView(container, { navigateTo }) {
                 ? ' · Punto de salida por definir'
                 : ` · ${proxSalida.punto_encuentro}`,
             }),
-            proxSalida.tipo === 'datos_sordos'
-              ? el('span', {
-                  className: 'text-muted',
-                  text: (proxSalida.personas_visitar || []).length
-                    ? ` · Lista de sordos (${proxSalida.personas_visitar.length} a visitar)`
-                    : ' · Lista de sordos por definir',
-                })
-              : proxSalida.territorio
-                ? el('span', { className: 'text-muted', text: ` · ${proxSalida.territorio.nombre} (${proxSalida.congregacion_nombre})` })
-                : el('span', {
+            proxSalida.tipo === 'zoom_cartas'
+              ? el('span', { className: 'text-muted', text: ' · Cartas / llamadas por Zoom' })
+              : proxSalida.tipo === 'datos_sordos'
+                ? el('span', {
                     className: 'text-muted',
-                    text: proxSalida.congregacion_nombre
-                      ? ` · ${proxSalida.congregacion_nombre} (territorio por definir)`
-                      : ' · Territorio por definir',
-                  }),
-            proxSalida.notas
+                    text: (proxSalida.personas_visitar || []).length
+                      ? ` · Lista de sordos (${proxSalida.personas_visitar.length} a visitar)`
+                      : ' · Lista de sordos por definir',
+                  })
+                : proxSalida.territorio
+                  ? el('span', { className: 'text-muted', text: ` · ${proxSalida.territorio.nombre} (${proxSalida.congregacion_nombre})` })
+                  : el('span', {
+                      className: 'text-muted',
+                      text: proxSalida.congregacion_nombre
+                        ? ` · ${proxSalida.congregacion_nombre} (territorio por definir)`
+                        : ' · Territorio por definir',
+                    }),
+            proxSalida.notas && proxSalida.tipo !== 'zoom_cartas'
               ? el('span', {
                   className: 'text-muted',
                   text: ` · ${proxSalida.notas.length > 42 ? `${proxSalida.notas.slice(0, 41).trim()}…` : proxSalida.notas}`,
