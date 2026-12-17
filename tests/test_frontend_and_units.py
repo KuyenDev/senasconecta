@@ -131,6 +131,20 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
             for mz in terr.get('manzanas', []):
                 self.assertGreaterEqual(len(mz.get('coordenadas', [])), 3)
 
+        rahue = next((c for c in congregaciones if c.get('id') == 'rahue'), None)
+        self.assertIsNotNone(rahue, 'Falta Congregación Rahue en congregaciones_territorios.json')
+        self.assertEqual(len(rahue.get('territorios', [])), 62)
+        etiquetas_rh = {str(t.get('etiqueta', '')) for t in rahue['territorios']}
+        for lbl in ('3', '12', '27', '39', '40', '60', 'C1', 'C2', 'C3', 'C4'):
+            self.assertIn(lbl, etiquetas_rh)
+        total_mz_rh = sum(len(t.get('manzanas', [])) for t in rahue['territorios'])
+        self.assertEqual(total_mz_rh, 412)
+        for terr in rahue['territorios']:
+            mz_nums = [str(m.get('numero', '')) for m in terr.get('manzanas', [])]
+            self.assertEqual(len(mz_nums), len(set(mz_nums)), f'Manzanas duplicadas en {terr.get("id")}')
+            for mz in terr.get('manzanas', []):
+                self.assertGreaterEqual(len(mz.get('coordenadas', [])), 3)
+
         las_quemas = next((c for c in congregaciones if c.get('id') == 'las-quemas'), None)
         self.assertIsNotNone(las_quemas, 'Falta Congregación Las Quemas en congregaciones_territorios.json')
         self.assertEqual(len(las_quemas.get('territorios', [])), 34)
