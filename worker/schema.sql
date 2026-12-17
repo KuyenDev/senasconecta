@@ -80,3 +80,21 @@ CREATE TABLE IF NOT EXISTS audit_log (
   details TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS usuarios (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  nombre TEXT NOT NULL,
+  apellido TEXT NOT NULL,
+  login_key TEXT NOT NULL UNIQUE,
+  role TEXT NOT NULL DEFAULT 'member',
+  password_salt TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  password_enc TEXT NOT NULL DEFAULT '',
+  password_iv TEXT NOT NULL DEFAULT '',
+  avatar_data TEXT NOT NULL DEFAULT '',
+  token_version INTEGER NOT NULL DEFAULT 1,
+  activo INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_usuarios_login_key ON usuarios(login_key);

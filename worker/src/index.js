@@ -1,9 +1,10 @@
 /**
  * Cloudflare Worker API seguro para Señas Osorno (https://api.senasosorno.cl)
- * - Persistencia en Cloudflare D1 (SQLite en el borde, sin repositorios públicos con PII).
- * - Acceso de consulta protegido por código del grupo (PBKDF2-SHA256 + rate-limiting por IP).
- * - Acceso de administración exclusivo para @KuyenDev verificado contra GitHub API.
- * - Tokens de sesión firmados con HMAC-SHA256 (Web Crypto + timingSafeEqual).
+ * - Persistencia en Cloudflare D1 (SQLite en el borde, sin datos personales en GitHub).
+ * - Acceso de Invitado protegido por código del grupo (PBKDF2-SHA256 + rate-limiting por IP).
+ * - Cuentas personales con Nombre, Apellido y contraseña (PBKDF2-SHA256 + bóveda AES-256-GCM
+ *   para consulta segura desde Opciones, foto de perfil, cambio de contraseña y gestión de usuarios).
+ * - Sesiones firmadas con HMAC-SHA256 (Web Crypto + timingSafeEqual).
  */
 
 const ALLOWED_ORIGINS = new Set([
@@ -12,12 +13,14 @@ const ALLOWED_ORIGINS = new Set([
   'https://kuyendev.github.io',
 ]);
 
-const MEMBER_TTL_SEC = 90 * 24 * 60 * 60; // 90 días para teléfonos de los hermanos
-const ADMIN_TTL_SEC = 30 * 24 * 60 * 60;  // 30 días para sesión admin
+const GUEST_TTL_SEC = 90 * 24 * 60 * 60;          // 90 días para teléfonos en modo invitado
+const USER_REMEMBER_TTL_SEC = 30 * 24 * 60 * 60;  // 30 días para cuentas recordadas
+const USER_SESSION_TTL_SEC = 24 * 60 * 60;        // 24 horas para sesiones temporales
 const RATE_LIMIT_MAX_ATTEMPTS = 8;
-const RATE_LIMIT_WINDOW_SEC = 15 * 60;    // 15 minutos
+const RATE_LIMIT_WINDOW_SEC = 15 * 60;            // 15 minutos
 const PBKDF2_ITERATIONS = 100000;
-const MAX_BODY_BYTES = 4 * 1024 * 1024;   // 4 MB máx por request
+const MAX_BODY_BYTES = 4 * 1024 * 1024;           // 4 MB máx por request
+const MAX_AVATAR_DATA_CHARS = 220000;             // ~160 KB máx para avatar base64
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -89,6 +92,56 @@ function bytesToHex(bytes) {
     .join('');
 }
 
+function normalizeNamePart(value) {
+  return String(value ?? '').replace(/\s+/g, ' ').trim();
+}
+
+function buildLoginKey(nombre, apellido) {
+  const combined = `${normalizeNamePart(nombre)} ${normalizeNamePart(apellido)}`.trim();
+  return combined
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function computeInitials(nombre, apellido) {
+  const n = normalizeNamePart(nombre);
+  const a = normalizeNamePart(apellido);
+  const first = n ? n[0] : '';
+  const second = a ? a[0] : n.length > 1 ? n[1] : '';
+  return `${first}${second}`.toUpperCase() || 'SO';
+}
+
+function serializeUser(row) {
+  if (!row) return null;
+  const nombre = normalizeNamePart(row.nombre);
+  const apellido = normalizeNamePart(row.apellido);
+  return {
+    id: Number(row.id),
+    nombre,
+    apellido,
+    fullName: `${nombre} ${apellido}`.trim(),
+    initials: computeInitials(nombre, apellido),
+    role: row.role === 'admin' ? 'admin' : 'member',
+    avatar_data: String(row.avatar_data || ''),
+  };
+}
+
+function validateAvatarData(raw) {
+  if (raw === undefined || raw === null || raw === '') return '';
+  const str = String(raw).trim();
+  if (!str) return '';
+  if (str.length > MAX_AVATAR_DATA_CHARS) {
+    throw Object.assign(new Error('La imagen de perfil es demasiado grande (máximo ~150 KB).'), { status: 400 });
+  }
+  if (!/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(str)) {
+    throw Object.assign(new Error('Formato de imagen no válido. Usa JPG, PNG o WebP.'), { status: 400 });
+  }
+  return str;
+}
+
 async function constantTimeEqualStr(a, b) {
   const [ha, hb] = await Promise.all([
     crypto.subtle.digest('SHA-256', textEncoder.encode(String(a ?? ''))),
@@ -97,10 +150,10 @@ async function constantTimeEqualStr(a, b) {
   return crypto.subtle.timingSafeEqual(ha, hb);
 }
 
-async function hashGroupCode(code, saltBytes) {
+async function hashSecretPbkdf2(secretText, saltBytes) {
   const key = await crypto.subtle.importKey(
     'raw',
-    textEncoder.encode(String(code ?? '')),
+    textEncoder.encode(String(secretText ?? '')),
     'PBKDF2',
     false,
     ['deriveBits']
@@ -111,6 +164,40 @@ async function hashGroupCode(code, saltBytes) {
     256
   );
   return bytesToHex(new Uint8Array(bits));
+}
+
+async function importVaultAesKey(signingSecret) {
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    textEncoder.encode(`senas-osorno-pwd-vault:v1:${signingSecret}`)
+  );
+  return crypto.subtle.importKey('raw', digest, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+
+async function encryptVaultSecret(plaintext, signingSecret) {
+  const key = await importVaultAesKey(signingSecret);
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(iv);
+  const encrypted = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv },
+    key,
+    textEncoder.encode(String(plaintext ?? ''))
+  );
+  return {
+    encHex: bytesToHex(new Uint8Array(encrypted)),
+    ivHex: bytesToHex(iv),
+  };
+}
+
+async function decryptVaultSecret(encHex, ivHex, signingSecret) {
+  if (!encHex || !ivHex) return '';
+  const key = await importVaultAesKey(signingSecret);
+  const decrypted = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: hexToBytes(ivHex) },
+    key,
+    hexToBytes(encHex)
+  );
+  return textDecoder.decode(decrypted);
 }
 
 async function importHmacKey(secret) {
@@ -181,21 +268,50 @@ async function getAuthenticatedSession(request, env) {
   if (!m) return null;
   const payload = await verifySessionToken(m[1].trim(), env.SESSION_SIGNING_SECRET);
   if (!payload) return null;
-  if (payload.role === 'member') {
+
+  // Sesión de cuenta registrada en tabla `usuarios`
+  if (payload.uid) {
+    const row = await env.DB.prepare(
+      'SELECT id, nombre, apellido, login_key, role, avatar_data, token_version, activo FROM usuarios WHERE id = ?'
+    )
+      .bind(Number(payload.uid))
+      .first();
+    if (!row || !Number(row.activo)) return null;
+    if (Number(payload.tv || 0) !== Number(row.token_version || 1)) return null;
+    const user = serializeUser(row);
+    return {
+      uid: user.id,
+      role: user.role,
+      isGuest: false,
+      user,
+      exp: payload.exp,
+    };
+  }
+
+  // Sesión de Invitado mediante código del grupo (compatible con tokens previos role='member')
+  if (payload.role === 'guest' || payload.role === 'member') {
     const cfg = await getSecurityConfig(env);
     if (Number(payload.sv || 0) !== cfg.sessionVersion) {
       return null;
     }
+    return {
+      uid: null,
+      role: 'guest',
+      isGuest: true,
+      user: null,
+      exp: payload.exp,
+    };
   }
-  return payload;
+
+  return null;
 }
 
-async function getClientIpHash(request) {
+async function getClientIpHash(request, scope = 'auth') {
   const ip =
     request.headers.get('CF-Connecting-IP') ||
     request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
     'unknown';
-  const digest = await crypto.subtle.digest('SHA-256', textEncoder.encode(`senas-osorno-rl:${ip}`));
+  const digest = await crypto.subtle.digest('SHA-256', textEncoder.encode(`senas-osorno-rl:${scope}:${ip}`));
   return bytesToHex(new Uint8Array(digest));
 }
 
@@ -263,7 +379,7 @@ async function runBatchedStatements(db, statements, chunkSize = 40) {
 
 async function logAudit(env, actor, action, details = '') {
   await env.DB.prepare('INSERT INTO audit_log (actor, action, details, created_at) VALUES (?, ?, ?, ?)')
-    .bind(String(actor || 'system'), String(action || ''), String(details || '').slice(0, 500), new Date().toISOString())
+    .bind(String(actor || 'Sistema'), String(action || ''), String(details || '').slice(0, 500), new Date().toISOString())
     .run();
 }
 
@@ -321,8 +437,12 @@ async function readFullDataset(env) {
   };
 }
 
-async function handleUnlock(request, env, origin) {
-  const ipHash = await getClientIpHash(request);
+// ============================================================================
+// Autenticación: Invitado (código del grupo) y Cuentas (Nombre, Apellido, clave)
+// ============================================================================
+
+async function handleUnlockGuest(request, env, origin) {
+  const ipHash = await getClientIpHash(request, 'guest');
   const rl = await checkRateLimit(env, ipHash);
   if (rl.limited) {
     return jsonResponse(
@@ -336,19 +456,19 @@ async function handleUnlock(request, env, origin) {
   const body = await readJsonBody(request);
   const code = String(body.code ?? '').trim();
   if (!code || code.length > 64) {
-    return jsonResponse({ error: 'Ingresa el código de acceso del grupo.' }, 400, origin);
+    return jsonResponse({ error: 'Ingresa la clave de invitado del grupo.' }, 400, origin);
   }
 
   const cfg = await getSecurityConfig(env);
   if (!cfg.saltHex || !cfg.hashHex) {
-    return jsonResponse({ error: 'El código de acceso del grupo aún no ha sido inicializado.' }, 503, origin);
+    return jsonResponse({ error: 'La clave de invitado aún no ha sido inicializada.' }, 503, origin);
   }
 
-  const computedHash = await hashGroupCode(code, hexToBytes(cfg.saltHex));
+  const computedHash = await hashSecretPbkdf2(code, hexToBytes(cfg.saltHex));
   const valid = await constantTimeEqualStr(computedHash, cfg.hashHex);
   if (!valid) {
     await recordFailedAttempt(env, ipHash);
-    return jsonResponse({ error: 'Código de acceso incorrecto.' }, 401, origin);
+    return jsonResponse({ error: 'Clave de invitado incorrecta.' }, 401, origin);
   }
 
   if (!env.SESSION_SIGNING_SECRET) {
@@ -358,77 +478,328 @@ async function handleUnlock(request, env, origin) {
   const nowSec = Math.floor(Date.now() / 1000);
   const token = await signSessionToken(
     {
-      role: 'member',
+      role: 'guest',
       sv: cfg.sessionVersion,
       iat: nowSec,
-      exp: nowSec + MEMBER_TTL_SEC,
+      exp: nowSec + GUEST_TTL_SEC,
       jti: crypto.randomUUID(),
     },
     env.SESSION_SIGNING_SECRET
   );
 
-  return jsonResponse({ ok: true, role: 'member', token, expiresIn: MEMBER_TTL_SEC }, 200, origin);
+  return jsonResponse({ ok: true, role: 'guest', isGuest: true, user: null, token, expiresIn: GUEST_TTL_SEC }, 200, origin);
 }
 
-async function handleAdminGithubLogin(request, env, origin) {
-  const body = await readJsonBody(request);
-  const githubToken = String(body.githubToken ?? '').trim();
-  if (!githubToken || githubToken.length < 10) {
-    return jsonResponse({ error: 'Ingresa un token personal de GitHub válido.' }, 400, origin);
-  }
-
-  const ghRes = await fetch('https://api.github.com/user', {
-    headers: {
-      Accept: 'application/vnd.github+json',
-      Authorization: `Bearer ${githubToken}`,
-      'User-Agent': 'SenasOsorno-API/1.0',
-      'X-GitHub-Api-Version': '2022-11-28',
-    },
-  });
-
-  if (ghRes.status === 401 || ghRes.status === 403) {
-    return jsonResponse({ error: 'El token de GitHub fue rechazado o venció.' }, 401, origin);
-  }
-  if (!ghRes.ok) {
-    return jsonResponse({ error: `No se pudo validar tu cuenta en GitHub (HTTP ${ghRes.status}).` }, 502, origin);
-  }
-
-  const ghUser = await ghRes.json();
-  const allowedLogin = String(env.ALLOWED_ADMIN_LOGIN || 'kuyendev').trim().toLowerCase();
-  const actualLogin = String(ghUser.login || '').trim().toLowerCase();
-  const isAllowed = await constantTimeEqualStr(actualLogin, allowedLogin);
-
-  if (!isAllowed) {
+async function handleAccountSignIn(request, env, origin) {
+  const ipHash = await getClientIpHash(request, 'signin');
+  const rl = await checkRateLimit(env, ipHash);
+  if (rl.limited) {
     return jsonResponse(
-      { error: `La cuenta @${ghUser.login || 'desconocida'} no tiene permisos de administrador.` },
-      403,
-      origin
+      { error: `Demasiados intentos incorrectos. Intenta nuevamente en ${Math.ceil(rl.retryAfter / 60)} minuto(s).` },
+      429,
+      origin,
+      { 'Retry-After': String(rl.retryAfter) }
     );
+  }
+
+  const body = await readJsonBody(request);
+  const nombre = normalizeNamePart(body.nombre);
+  const apellido = normalizeNamePart(body.apellido);
+  const password = String(body.password ?? '');
+  const remember = body.remember !== false;
+
+  if (!nombre || !password) {
+    return jsonResponse({ error: 'Ingresa tu nombre, apellido y contraseña.' }, 400, origin);
+  }
+  if (password.length > 128) {
+    return jsonResponse({ error: 'Contraseña demasiado larga.' }, 400, origin);
+  }
+
+  const loginKey = buildLoginKey(nombre, apellido);
+  const row = await env.DB.prepare(
+    'SELECT id, nombre, apellido, login_key, role, password_salt, password_hash, password_enc, password_iv, avatar_data, token_version, activo FROM usuarios WHERE login_key = ? AND activo = 1'
+  )
+    .bind(loginKey)
+    .first();
+
+  if (!row) {
+    // Trabajo PBKDF2 dummy para evitar enumeración por tiempo de respuesta
+    await hashSecretPbkdf2(password, new Uint8Array(16));
+    await recordFailedAttempt(env, ipHash);
+    return jsonResponse({ error: 'Nombre, apellido o contraseña incorrectos.' }, 401, origin);
+  }
+
+  const computedHash = await hashSecretPbkdf2(password, hexToBytes(row.password_salt));
+  const valid = await constantTimeEqualStr(computedHash, row.password_hash);
+  if (!valid) {
+    await recordFailedAttempt(env, ipHash);
+    return jsonResponse({ error: 'Nombre, apellido o contraseña incorrectos.' }, 401, origin);
   }
 
   if (!env.SESSION_SIGNING_SECRET) {
     return jsonResponse({ error: 'Servidor de sesiones no configurado.' }, 503, origin);
   }
+
+  // Si la cuenta recién migrada aún no tiene la bóveda AES-256-GCM poblada, cifrarla ahora
+  if (!row.password_enc || !row.password_iv) {
+    const vault = await encryptVaultSecret(password, env.SESSION_SIGNING_SECRET);
+    await env.DB.prepare('UPDATE usuarios SET password_enc = ?, password_iv = ?, updated_at = ? WHERE id = ?')
+      .bind(vault.encHex, vault.ivHex, new Date().toISOString(), Number(row.id))
+      .run();
+  }
+
+  await clearRateLimit(env, ipHash);
+  const user = serializeUser(row);
+  const ttl = remember ? USER_REMEMBER_TTL_SEC : USER_SESSION_TTL_SEC;
   const nowSec = Math.floor(Date.now() / 1000);
-  const user = {
-    login: ghUser.login,
-    name: ghUser.name || ghUser.login,
-    avatar_url: ghUser.avatar_url || '',
-  };
   const token = await signSessionToken(
     {
-      role: 'admin',
-      user,
+      uid: user.id,
+      role: user.role,
+      tv: Number(row.token_version || 1),
       iat: nowSec,
-      exp: nowSec + ADMIN_TTL_SEC,
+      exp: nowSec + ttl,
       jti: crypto.randomUUID(),
     },
     env.SESSION_SIGNING_SECRET
   );
 
-  await logAudit(env, `@${user.login}`, 'admin_login', 'Inicio de sesión administrador');
-  return jsonResponse({ ok: true, role: 'admin', user, token, expiresIn: ADMIN_TTL_SEC }, 200, origin);
+  await logAudit(env, user.fullName, 'user_signin', `Inicio de sesión (${user.role === 'admin' ? 'Administrador' : 'Usuario'})`);
+  return jsonResponse({ ok: true, role: user.role, isGuest: false, user, token, expiresIn: ttl }, 200, origin);
 }
+
+// ============================================================================
+// Perfil y seguridad de la cuenta propia (foto, nombre, ver/cambiar contraseña)
+// ============================================================================
+
+async function handleUpdateOwnProfile(request, env, session, origin) {
+  const body = await readJsonBody(request);
+  const nombre = normalizeNamePart(body.nombre);
+  const apellido = normalizeNamePart(body.apellido);
+  if (!nombre || !apellido) {
+    return jsonResponse({ error: 'Nombre y apellido son obligatorios.' }, 400, origin);
+  }
+  if (nombre.length > 60 || apellido.length > 60) {
+    return jsonResponse({ error: 'Nombre y apellido deben tener máximo 60 caracteres.' }, 400, origin);
+  }
+
+  const nextLoginKey = buildLoginKey(nombre, apellido);
+  const conflict = await env.DB.prepare('SELECT id FROM usuarios WHERE login_key = ? AND id != ?')
+    .bind(nextLoginKey, Number(session.uid))
+    .first();
+  if (conflict) {
+    return jsonResponse({ error: 'Ya existe otra cuenta registrada con ese nombre y apellido.' }, 409, origin);
+  }
+
+  let avatarData = session.user.avatar_data || '';
+  if ('avatar_data' in body) {
+    avatarData = validateAvatarData(body.avatar_data);
+  }
+
+  const now = new Date().toISOString();
+  await env.DB.prepare(
+    'UPDATE usuarios SET nombre = ?, apellido = ?, login_key = ?, avatar_data = ?, updated_at = ? WHERE id = ?'
+  )
+    .bind(nombre, apellido, nextLoginKey, avatarData, now, Number(session.uid))
+    .run();
+
+  const updatedRow = await env.DB.prepare(
+    'SELECT id, nombre, apellido, login_key, role, avatar_data, token_version, activo FROM usuarios WHERE id = ?'
+  )
+    .bind(Number(session.uid))
+    .first();
+  const user = serializeUser(updatedRow);
+  await logAudit(env, user.fullName, 'update_profile', 'Actualizó perfil / foto de usuario');
+  return jsonResponse({ ok: true, user }, 200, origin);
+}
+
+async function handleRevealOwnPassword(env, session, origin) {
+  const row = await env.DB.prepare('SELECT password_enc, password_iv FROM usuarios WHERE id = ?')
+    .bind(Number(session.uid))
+    .first();
+  if (!row || !row.password_enc || !row.password_iv) {
+    return jsonResponse(
+      { error: 'Cierra sesión y vuelve a entrar una vez (o cambia tu contraseña) para activar la vista protegida.' },
+      404,
+      origin
+    );
+  }
+  const password = await decryptVaultSecret(row.password_enc, row.password_iv, env.SESSION_SIGNING_SECRET);
+  return jsonResponse({ ok: true, password }, 200, origin);
+}
+
+async function handleChangeOwnPassword(request, env, session, origin) {
+  const body = await readJsonBody(request);
+  const currentPassword = String(body.currentPassword ?? '');
+  const newPassword = String(body.newPassword ?? '');
+  const revokeOtherSessions = body.revokeOtherSessions !== false;
+
+  if (!currentPassword || !newPassword) {
+    return jsonResponse({ error: 'Completa tu contraseña actual y la nueva contraseña.' }, 400, origin);
+  }
+  if (newPassword.length < 6 || newPassword.length > 64) {
+    return jsonResponse({ error: 'La nueva contraseña debe tener entre 6 y 64 caracteres.' }, 400, origin);
+  }
+
+  const row = await env.DB.prepare(
+    'SELECT id, nombre, apellido, role, password_salt, password_hash, avatar_data, token_version FROM usuarios WHERE id = ? AND activo = 1'
+  )
+    .bind(Number(session.uid))
+    .first();
+  if (!row) {
+    return jsonResponse({ error: 'Cuenta no encontrada.' }, 404, origin);
+  }
+
+  const checkHash = await hashSecretPbkdf2(currentPassword, hexToBytes(row.password_salt));
+  const validCurrent = await constantTimeEqualStr(checkHash, row.password_hash);
+  if (!validCurrent) {
+    return jsonResponse({ error: 'La contraseña actual es incorrecta.' }, 401, origin);
+  }
+
+  const saltBytes = new Uint8Array(16);
+  crypto.getRandomValues(saltBytes);
+  const saltHex = bytesToHex(saltBytes);
+  const hashHex = await hashSecretPbkdf2(newPassword, saltBytes);
+  const vault = await encryptVaultSecret(newPassword, env.SESSION_SIGNING_SECRET);
+  const nextTv = revokeOtherSessions ? Number(row.token_version || 1) + 1 : Number(row.token_version || 1);
+  const now = new Date().toISOString();
+
+  await env.DB.prepare(
+    'UPDATE usuarios SET password_salt = ?, password_hash = ?, password_enc = ?, password_iv = ?, token_version = ?, updated_at = ? WHERE id = ?'
+  )
+    .bind(saltHex, hashHex, vault.encHex, vault.ivHex, nextTv, now, Number(row.id))
+    .run();
+
+  const user = serializeUser(row);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const newToken = await signSessionToken(
+    {
+      uid: user.id,
+      role: user.role,
+      tv: nextTv,
+      iat: nowSec,
+      exp: nowSec + USER_REMEMBER_TTL_SEC,
+      jti: crypto.randomUUID(),
+    },
+    env.SESSION_SIGNING_SECRET
+  );
+
+  await logAudit(
+    env,
+    user.fullName,
+    'change_password',
+    revokeOtherSessions ? 'Contraseña cambiada · otras sesiones cerradas' : 'Contraseña cambiada'
+  );
+  return jsonResponse(
+    {
+      ok: true,
+      token: newToken,
+      expiresIn: USER_REMEMBER_TTL_SEC,
+      user,
+      revoked: revokeOtherSessions,
+    },
+    200,
+    origin
+  );
+}
+
+// ============================================================================
+// Administración de cuentas de usuario (solo role === 'admin')
+// ============================================================================
+
+async function handleListUsers(env, origin) {
+  const { results } = await env.DB.prepare(
+    'SELECT id, nombre, apellido, role, CASE WHEN LENGTH(avatar_data) > 0 THEN 1 ELSE 0 END AS has_avatar, activo, created_at, updated_at FROM usuarios ORDER BY id ASC'
+  ).all();
+  const items = (results || []).map((r) => ({
+    id: Number(r.id),
+    nombre: r.nombre,
+    apellido: r.apellido,
+    fullName: `${r.nombre} ${r.apellido}`.trim(),
+    initials: computeInitials(r.nombre, r.apellido),
+    role: r.role === 'admin' ? 'admin' : 'member',
+    hasAvatar: Boolean(r.has_avatar),
+    activo: Boolean(r.activo),
+    created_at: r.created_at,
+    updated_at: r.updated_at,
+  }));
+  return jsonResponse({ items }, 200, origin);
+}
+
+async function handleCreateUser(request, env, session, origin) {
+  const body = await readJsonBody(request);
+  const nombre = normalizeNamePart(body.nombre);
+  const apellido = normalizeNamePart(body.apellido);
+  const password = String(body.password ?? '');
+  const role = body.role === 'admin' ? 'admin' : 'member';
+
+  if (!nombre || !apellido) {
+    return jsonResponse({ error: 'Ingresa nombre y apellido.' }, 400, origin);
+  }
+  if (password.length < 6 || password.length > 64) {
+    return jsonResponse({ error: 'La contraseña debe tener entre 6 y 64 caracteres.' }, 400, origin);
+  }
+
+  const loginKey = buildLoginKey(nombre, apellido);
+  const existing = await env.DB.prepare('SELECT id FROM usuarios WHERE login_key = ?').bind(loginKey).first();
+  if (existing) {
+    return jsonResponse({ error: 'Ya existe un usuario con ese nombre y apellido.' }, 409, origin);
+  }
+
+  const saltBytes = new Uint8Array(16);
+  crypto.getRandomValues(saltBytes);
+  const saltHex = bytesToHex(saltBytes);
+  const hashHex = await hashSecretPbkdf2(password, saltBytes);
+  const vault = await encryptVaultSecret(password, env.SESSION_SIGNING_SECRET);
+  const now = new Date().toISOString();
+
+  await env.DB.prepare(
+    `INSERT INTO usuarios (nombre, apellido, login_key, role, password_salt, password_hash, password_enc, password_iv, avatar_data, token_version, activo, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', 1, 1, ?, ?)`
+  )
+    .bind(nombre, apellido, loginKey, role, saltHex, hashHex, vault.encHex, vault.ivHex, now, now)
+    .run();
+
+  const created = await env.DB.prepare(
+    'SELECT id, nombre, apellido, role, avatar_data FROM usuarios WHERE login_key = ?'
+  )
+    .bind(loginKey)
+    .first();
+
+  await logAudit(
+    env,
+    session.user?.fullName || 'Administrador',
+    'create_user',
+    `Creó cuenta: ${nombre} ${apellido} (${role === 'admin' ? 'Administrador' : 'Consulta'})`
+  );
+  return jsonResponse({ ok: true, user: serializeUser(created) }, 201, origin);
+}
+
+async function handleDeleteUser(userId, env, session, origin) {
+  const targetId = Number(userId);
+  if (!Number.isInteger(targetId) || targetId <= 0) {
+    return jsonResponse({ error: 'ID de usuario inválido.' }, 400, origin);
+  }
+  if (targetId === Number(session.uid)) {
+    return jsonResponse({ error: 'No puedes eliminar tu propia cuenta activa.' }, 400, origin);
+  }
+  const target = await env.DB.prepare('SELECT id, nombre, apellido FROM usuarios WHERE id = ?').bind(targetId).first();
+  if (!target) {
+    return jsonResponse({ error: 'Usuario no encontrado.' }, 404, origin);
+  }
+  await env.DB.prepare('DELETE FROM usuarios WHERE id = ?').bind(targetId).run();
+  await logAudit(
+    env,
+    session.user?.fullName || 'Administrador',
+    'delete_user',
+    `Eliminó cuenta: ${target.nombre} ${target.apellido}`
+  );
+  return jsonResponse({ ok: true, deletedId: targetId }, 200, origin);
+}
+
+// ============================================================================
+// Persistencia del dataset en D1
+// ============================================================================
 
 async function syncTableByIds(db, tableName, idColumn, ids) {
   const keepSet = new Set(ids.filter((v) => v !== null && v !== undefined).map((v) => String(v)));
@@ -534,7 +905,6 @@ async function handleSaveDataset(request, env, session, origin) {
     await syncTableByIds(env.DB, 'reuniones', 'id', data.reuniones.map((r) => String(r.id)));
   }
 
-  // Leer meta actual para incrementar revision de forma atómica y consistente
   const existingMetaRow = await env.DB.prepare("SELECT value_json FROM kv_store WHERE key = 'meta'").first();
   const prevMeta = existingMetaRow ? JSON.parse(existingMetaRow.value_json) : { app: 'senasconecta', grupo: 'Grupo Señas Osorno', revision: 0 };
   const nextRevision = Number(prevMeta.revision || 0) + 1;
@@ -557,7 +927,7 @@ async function handleSaveDataset(request, env, session, origin) {
     .run();
 
   const summaryMsg = String(body.message || `Actualizó: ${Array.from(changed).join(', ')}`).slice(0, 300);
-  await logAudit(env, `@${session.user?.login || 'admin'}`, 'save_dataset', `rev=${nextRevision} · ${summaryMsg}`);
+  await logAudit(env, session.user?.fullName || 'Administrador', 'save_dataset', `rev=${nextRevision} · ${summaryMsg}`);
 
   return jsonResponse({ ok: true, revision: nextRevision, meta: nextMeta }, 200, origin);
 }
@@ -568,13 +938,13 @@ async function handleChangeGroupCode(request, env, session, origin) {
   const revokeSessions = body.revokeSessions !== false;
 
   if (newCode.length < 4 || newCode.length > 32) {
-    return jsonResponse({ error: 'El código del grupo debe tener entre 4 y 32 caracteres.' }, 400, origin);
+    return jsonResponse({ error: 'La clave de invitado debe tener entre 4 y 32 caracteres.' }, 400, origin);
   }
 
   const saltBytes = new Uint8Array(16);
   crypto.getRandomValues(saltBytes);
   const saltHex = bytesToHex(saltBytes);
-  const hashHex = await hashGroupCode(newCode, saltBytes);
+  const hashHex = await hashSecretPbkdf2(newCode, saltBytes);
   const now = new Date().toISOString();
 
   const cfg = await getSecurityConfig(env);
@@ -589,9 +959,9 @@ async function handleChangeGroupCode(request, env, session, origin) {
 
   await logAudit(
     env,
-    `@${session.user?.login || 'admin'}`,
+    session.user?.fullName || 'Administrador',
     'change_group_code',
-    revokeSessions ? `Código actualizado · sesiones anteriores cerradas (v${nextVersion})` : 'Código actualizado'
+    revokeSessions ? `Clave de invitado actualizada · sesiones invitadas cerradas (v${nextVersion})` : 'Clave de invitado actualizada'
   );
 
   return jsonResponse({ ok: true, sessionVersion: nextVersion, revoked: revokeSessions }, 200, origin);
@@ -617,6 +987,7 @@ export default {
             ok: true,
             service: 'senas-osorno-api',
             storage: 'cloudflare-d1',
+            authMode: 'accounts+guest-code',
             revision: Number(meta?.revision || 0),
           },
           200,
@@ -625,11 +996,11 @@ export default {
       }
 
       if (request.method === 'POST' && path === '/api/auth/unlock') {
-        return await handleUnlock(request, env, origin);
+        return await handleUnlockGuest(request, env, origin);
       }
 
-      if (request.method === 'POST' && path === '/api/auth/admin-github') {
-        return await handleAdminGithubLogin(request, env, origin);
+      if (request.method === 'POST' && path === '/api/auth/signin') {
+        return await handleAccountSignIn(request, env, origin);
       }
 
       if (request.method === 'GET' && path === '/api/auth/me') {
@@ -641,6 +1012,7 @@ export default {
           {
             authenticated: true,
             role: session.role,
+            isGuest: Boolean(session.isGuest),
             user: session.user || null,
             exp: session.exp,
           },
@@ -649,10 +1021,34 @@ export default {
         );
       }
 
+      if (request.method === 'PUT' && path === '/api/account/profile') {
+        const session = await getAuthenticatedSession(request, env);
+        if (!session || !session.uid) {
+          return jsonResponse({ error: 'Inicia sesión con tu cuenta para editar tu perfil.' }, 401, origin);
+        }
+        return await handleUpdateOwnProfile(request, env, session, origin);
+      }
+
+      if (request.method === 'GET' && path === '/api/account/secret') {
+        const session = await getAuthenticatedSession(request, env);
+        if (!session || !session.uid) {
+          return jsonResponse({ error: 'Inicia sesión con tu cuenta para ver tu contraseña.' }, 401, origin);
+        }
+        return await handleRevealOwnPassword(env, session, origin);
+      }
+
+      if (request.method === 'POST' && path === '/api/account/password') {
+        const session = await getAuthenticatedSession(request, env);
+        if (!session || !session.uid) {
+          return jsonResponse({ error: 'Inicia sesión con tu cuenta para cambiar tu contraseña.' }, 401, origin);
+        }
+        return await handleChangeOwnPassword(request, env, session, origin);
+      }
+
       if (request.method === 'GET' && path === '/api/dataset') {
         const session = await getAuthenticatedSession(request, env);
         if (!session) {
-          return jsonResponse({ error: 'Acceso restringido. Ingresa el código del grupo.' }, 401, origin);
+          return jsonResponse({ error: 'Acceso restringido. Ingresa como invitado o inicia sesión.' }, 401, origin);
         }
         const metaRow = await env.DB.prepare("SELECT value_json FROM kv_store WHERE key = 'meta'").first();
         const curRev = metaRow ? Number(JSON.parse(metaRow.value_json)?.revision || 1) : 0;
@@ -668,7 +1064,7 @@ export default {
         const session = await getAuthenticatedSession(request, env);
         if (!session) return jsonResponse({ error: 'No autenticado.' }, 401, origin);
         if (session.role !== 'admin') {
-          return jsonResponse({ error: 'Solo el administrador (@KuyenDev) puede modificar los datos.' }, 403, origin);
+          return jsonResponse({ error: 'Solo los administradores pueden modificar los datos.' }, 403, origin);
         }
         return await handleSaveDataset(request, env, session, origin);
       }
@@ -677,16 +1073,44 @@ export default {
         const session = await getAuthenticatedSession(request, env);
         if (!session) return jsonResponse({ error: 'No autenticado.' }, 401, origin);
         if (session.role !== 'admin') {
-          return jsonResponse({ error: 'Solo el administrador puede cambiar el código del grupo.' }, 403, origin);
+          return jsonResponse({ error: 'Solo los administradores pueden cambiar la clave de invitado.' }, 403, origin);
         }
         return await handleChangeGroupCode(request, env, session, origin);
+      }
+
+      if (request.method === 'GET' && path === '/api/admin/users') {
+        const session = await getAuthenticatedSession(request, env);
+        if (!session) return jsonResponse({ error: 'No autenticado.' }, 401, origin);
+        if (session.role !== 'admin') {
+          return jsonResponse({ error: 'Acceso exclusivo de administradores.' }, 403, origin);
+        }
+        return await handleListUsers(env, origin);
+      }
+
+      if (request.method === 'POST' && path === '/api/admin/users') {
+        const session = await getAuthenticatedSession(request, env);
+        if (!session) return jsonResponse({ error: 'No autenticado.' }, 401, origin);
+        if (session.role !== 'admin') {
+          return jsonResponse({ error: 'Acceso exclusivo de administradores.' }, 403, origin);
+        }
+        return await handleCreateUser(request, env, session, origin);
+      }
+
+      const delUserMatch = /^\/api\/admin\/users\/(\d+)$/.exec(path);
+      if (request.method === 'DELETE' && delUserMatch) {
+        const session = await getAuthenticatedSession(request, env);
+        if (!session) return jsonResponse({ error: 'No autenticado.' }, 401, origin);
+        if (session.role !== 'admin') {
+          return jsonResponse({ error: 'Acceso exclusivo de administradores.' }, 403, origin);
+        }
+        return await handleDeleteUser(delUserMatch[1], env, session, origin);
       }
 
       if (request.method === 'GET' && path === '/api/admin/audit') {
         const session = await getAuthenticatedSession(request, env);
         if (!session) return jsonResponse({ error: 'No autenticado.' }, 401, origin);
         if (session.role !== 'admin') {
-          return jsonResponse({ error: 'Acceso exclusivo del administrador.' }, 403, origin);
+          return jsonResponse({ error: 'Acceso exclusivo de administradores.' }, 403, origin);
         }
         const { results } = await env.DB.prepare(
           'SELECT id, actor, action, details, created_at FROM audit_log ORDER BY id DESC LIMIT 30'

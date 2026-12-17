@@ -216,7 +216,7 @@ export async function renderRegistroTerritoriosView(container, { navigateTo } = 
         { className: 'card' },
         renderEmptyState(
           'Sección exclusiva del administrador',
-          'Inicia sesión con tu cuenta de GitHub (@KuyenDev) para acceder al registro privado de territorios, visitas y manzanas pendientes.',
+          'Inicia sesión con tu cuenta de administrador para acceder al registro privado de territorios, visitas y manzanas pendientes.',
           navigateTo
             ? el('button', {
                 type: 'button',

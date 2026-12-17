@@ -1,11 +1,12 @@
 /**
  * Cliente HTTP seguro para el backend Cloudflare Workers + D1 de Señas Osorno
  * (https://api.senasosorno.cl):
- * - Desbloqueo con código del grupo (sesión firmada 90 días).
- * - Inicio de sesión de administrador (@KuyenDev) verificado contra GitHub API.
- * - Lectura de dataset con ETag (304 Not Modified) y caché local segura offline.
- * - Guardado incremental en Cloudflare D1 (solo colecciones / congregaciones modificadas).
- * - Rotación de código del grupo y consulta de bitácora de auditoría.
+ * - Acceso como Invitado mediante clave del grupo (sesión firmada 90 días).
+ * - Inicio de sesión de cuentas personales (Nombre, Apellido y contraseña).
+ * - Perfil de usuario (foto de perfil, nombre, ver y cambiar contraseña).
+ * - Administración de clave de invitado, cuentas y bitácora de auditoría.
+ * - Lectura de dataset con ETag (304 Not Modified) y caché local offline.
+ * - Guardado incremental automático en Cloudflare D1.
  */
 
 export const CLOUD_API_BASE = 'https://api.senasosorno.cl';
@@ -54,9 +55,11 @@ export function loadCloudSession() {
         src.store.removeItem(src.key);
         continue;
       }
+      const isGuest = parsed.isGuest === true || (!parsed.user && parsed.role !== 'admin');
       return {
         token: parsed.token,
-        role: parsed.role === 'admin' ? 'admin' : 'member',
+        role: parsed.role === 'admin' ? 'admin' : isGuest ? 'guest' : 'member',
+        isGuest,
         user: parsed.user || null,
         exp: Number(parsed.exp || 0),
         remember: src.remember,
@@ -68,13 +71,22 @@ export function loadCloudSession() {
   return null;
 }
 
-export function saveCloudSession({ token, role, user = null, expiresIn = 0, exp = 0, remember = true }) {
+export function saveCloudSession({
+  token,
+  role,
+  isGuest = false,
+  user = null,
+  expiresIn = 0,
+  exp = 0,
+  remember = true,
+}) {
   const local = getStorage('local');
   const session = getStorage('session');
   const finalExp = exp || (expiresIn ? Math.floor(Date.now() / 1000) + Number(expiresIn) : 0);
   const record = JSON.stringify({
     token,
-    role: role === 'admin' ? 'admin' : 'member',
+    role: role === 'admin' ? 'admin' : isGuest ? 'guest' : 'member',
+    isGuest: Boolean(isGuest),
     user: user || null,
     exp: finalExp,
     savedAt: new Date().toISOString(),
@@ -90,6 +102,20 @@ export function saveCloudSession({ token, role, user = null, expiresIn = 0, exp 
   } catch {
     // Ignorar cuota de almacenamiento
   }
+}
+
+export function updateStoredCloudSession({ token, expiresIn, user } = {}) {
+  const current = loadCloudSession();
+  if (!current) return;
+  saveCloudSession({
+    token: token || current.token,
+    role: user?.role || current.role,
+    isGuest: current.isGuest,
+    user: user !== undefined ? user : current.user,
+    expiresIn: expiresIn || 0,
+    exp: expiresIn ? 0 : current.exp,
+    remember: current.remember,
+  });
 }
 
 export function clearCloudSession({ keepCachedDataset = false } = {}) {
@@ -137,11 +163,14 @@ export function saveCachedCloudDataset(dataset, etag = '') {
       })
     );
   } catch {
-    // Ignorar cuota de almacenamiento en teléfonos con espacio muy limitado
+    // Ignorar cuota de almacenamiento
   }
 }
 
-async function cloudFetch(path, { method = 'GET', token = null, body = null, headers = {}, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
+async function cloudFetch(
+  path,
+  { method = 'GET', token = null, body = null, headers = {}, timeoutMs = REQUEST_TIMEOUT_MS } = {}
+) {
   const controller = typeof AbortController === 'function' ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
 
@@ -205,7 +234,7 @@ async function cloudFetch(path, { method = 'GET', token = null, body = null, hea
 export async function unlockWithGroupCode(code) {
   const clean = String(code ?? '').trim();
   if (!clean) {
-    throw new Error('Ingresa el código de acceso del grupo.');
+    throw new Error('Ingresa la clave de invitado del grupo.');
   }
   const { data } = await cloudFetch('/api/auth/unlock', {
     method: 'POST',
@@ -213,40 +242,52 @@ export async function unlockWithGroupCode(code) {
   });
   saveCloudSession({
     token: data.token,
-    role: 'member',
+    role: 'guest',
+    isGuest: true,
     user: null,
     expiresIn: data.expiresIn,
     remember: true,
   });
   return {
     token: data.token,
-    role: 'member',
+    role: 'guest',
+    isGuest: true,
     user: null,
     expiresIn: data.expiresIn,
   };
 }
 
-export async function loginAdminWithGitHubCloud(githubToken, remember = true) {
-  const clean = String(githubToken ?? '').trim();
-  if (!clean) {
-    throw new Error('Pega tu token personal de GitHub para continuar.');
+export async function signInWithAccount({ nombre, apellido, password, remember = true } = {}) {
+  const cleanNombre = String(nombre ?? '').trim();
+  const cleanApellido = String(apellido ?? '').trim();
+  const cleanPassword = String(password ?? '');
+  if (!cleanNombre || !cleanPassword) {
+    throw new Error('Ingresa tu nombre, apellido y contraseña.');
   }
-  const { data } = await cloudFetch('/api/auth/admin-github', {
+  const { data } = await cloudFetch('/api/auth/signin', {
     method: 'POST',
-    body: { githubToken: clean },
+    body: {
+      nombre: cleanNombre,
+      apellido: cleanApellido,
+      password: cleanPassword,
+      remember: Boolean(remember),
+    },
   });
   saveCloudSession({
     token: data.token,
-    role: 'admin',
+    role: data.role,
+    isGuest: false,
     user: data.user,
     expiresIn: data.expiresIn,
-    remember,
+    remember: Boolean(remember),
   });
   return {
     token: data.token,
-    role: 'admin',
+    role: data.role,
+    isGuest: false,
     user: data.user,
     expiresIn: data.expiresIn,
+    remember: Boolean(remember),
   };
 }
 
@@ -259,10 +300,95 @@ export async function verifyCloudSession(token) {
   return data;
 }
 
+export async function updateOwnProfile({ token, nombre, apellido, avatar_data } = {}) {
+  const sessionToken = token || loadCloudSession()?.token;
+  const payload = { nombre, apellido };
+  if (avatar_data !== undefined) {
+    payload.avatar_data = avatar_data;
+  }
+  const { data } = await cloudFetch('/api/account/profile', {
+    method: 'PUT',
+    token: sessionToken,
+    body: payload,
+  });
+  if (data?.user) {
+    updateStoredCloudSession({ user: data.user });
+  }
+  return data.user;
+}
+
+export async function revealOwnPassword(token) {
+  const sessionToken = token || loadCloudSession()?.token;
+  const { data } = await cloudFetch('/api/account/secret', {
+    method: 'GET',
+    token: sessionToken,
+  });
+  return String(data?.password ?? '');
+}
+
+export async function changeOwnPassword({
+  token,
+  currentPassword,
+  newPassword,
+  revokeOtherSessions = true,
+} = {}) {
+  const sessionToken = token || loadCloudSession()?.token;
+  const { data } = await cloudFetch('/api/account/password', {
+    method: 'POST',
+    token: sessionToken,
+    body: {
+      currentPassword: String(currentPassword ?? ''),
+      newPassword: String(newPassword ?? ''),
+      revokeOtherSessions: Boolean(revokeOtherSessions),
+    },
+  });
+  if (data?.token) {
+    updateStoredCloudSession({
+      token: data.token,
+      expiresIn: data.expiresIn,
+      user: data.user,
+    });
+  }
+  return data;
+}
+
+export async function listAdminUsers(token) {
+  const sessionToken = token || loadCloudSession()?.token;
+  const { data } = await cloudFetch('/api/admin/users', {
+    method: 'GET',
+    token: sessionToken,
+  });
+  return Array.isArray(data?.items) ? data.items : [];
+}
+
+export async function createAdminUser({ token, nombre, apellido, password, role = 'member' } = {}) {
+  const sessionToken = token || loadCloudSession()?.token;
+  const { data } = await cloudFetch('/api/admin/users', {
+    method: 'POST',
+    token: sessionToken,
+    body: {
+      nombre: String(nombre ?? '').trim(),
+      apellido: String(apellido ?? '').trim(),
+      password: String(password ?? ''),
+      role: role === 'admin' ? 'admin' : 'member',
+    },
+  });
+  return data.user;
+}
+
+export async function deleteAdminUser({ token, userId } = {}) {
+  const sessionToken = token || loadCloudSession()?.token;
+  const { data } = await cloudFetch(`/api/admin/users/${Number(userId)}`, {
+    method: 'DELETE',
+    token: sessionToken,
+  });
+  return data;
+}
+
 export async function fetchCloudDataset({ token, forceReload = false } = {}) {
   const sessionToken = token || loadCloudSession()?.token;
   if (!sessionToken) {
-    const err = new Error('Ingresa el código del grupo para acceder a los datos.');
+    const err = new Error('Ingresa como invitado o inicia sesión para ver los datos.');
     err.status = 401;
     err.code = 'UNAUTHORIZED';
     throw err;
@@ -311,7 +437,7 @@ export async function saveCloudDataset({
 } = {}) {
   const sessionToken = token || loadCloudSession()?.token;
   if (!sessionToken) {
-    const err = new Error('Tu sesión expiró. Vuelve a iniciar sesión como @KuyenDev.');
+    const err = new Error('Tu sesión expiró. Vuelve a iniciar sesión.');
     err.status = 401;
     err.code = 'UNAUTHORIZED';
     throw err;

@@ -2031,7 +2031,7 @@ export async function renderCongregacionesView(container) {
           'Aún no hay congregaciones cargadas',
           isAdmin
             ? 'Presiona "+ Agregar congregación" para subir un KML de Google My Maps o crear una congregación.'
-            : 'Inicia sesión como administrador (@KuyenDev) para cargar territorios de congregaciones.',
+            : 'Inicia sesión como administrador para cargar territorios de congregaciones.',
           isAdmin
             ? el('button', {
                 type: 'button',

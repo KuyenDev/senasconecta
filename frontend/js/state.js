@@ -13,16 +13,14 @@ export const state = {
   predicacionPreset: null,
   previewMode: false,
   previewLabel: null,
-  // Sesión de acceso (código del grupo o administrador @KuyenDev en Cloudflare D1)
+  // Sesión de acceso (invitado con clave o cuenta personal en Cloudflare D1)
   auth: {
     role: null,
+    isGuest: false,
     isAdmin: false,
     token: null,
     user: null,
-    repo: null,
-    headSha: null,
     remember: false,
-    lastPublish: null,
   },
   // Estado de sincronización automática con Cloudflare D1
   cloudSync: {

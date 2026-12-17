@@ -12,16 +12,17 @@ import {
   refreshReferenceData,
   syncDraftToCloudNow,
   syncRemoteDataFromCloud,
-  syncRemoteDataFromGitHub,
 } from './api.js';
 import {
+  changeOwnPassword,
   isCloudBackendEnabled,
-  loginAdminWithGitHubCloud,
+  revealOwnPassword,
+  signInWithAccount,
+  updateOwnProfile,
 } from './cloudApi.js';
 import { closeModal, openModal, showToast } from './components.js';
 import {
   addPersonaVisit,
-  buildGitHubPublishFiles,
   bulkUpdatePersonas,
   createLocalidad,
   createPersona,
@@ -30,7 +31,6 @@ import {
   deletePersona,
   deleteTerritorio,
   getPendingChangesSummary,
-  markWorkingSnapshotPublished,
   renameSectorInLocalidad,
   restoreSavedLocalDraftIfAny,
   suggestTerritoryForPoint,
@@ -38,12 +38,6 @@ import {
   updatePersona,
   updateTerritorio,
 } from './dataStore.js';
-import {
-  GITHUB_CONFIG,
-  publishFilesToGitHub,
-  saveAuthSession,
-  verifyGitHubAdminToken,
-} from './githubSync.js';
 import { icon } from './icons.js';
 import { loadLeafletAssets } from './leafletLoader.js';
 import { state } from './state.js';
@@ -160,208 +154,162 @@ export function openConfirmModal({
 }
 
 // ============================================================================
-// 1. Login exclusivo con GitHub (@KuyenDev)
+// 1. Inicio de sesión con cuenta personal (Nombre, Apellido y contraseña)
 // ============================================================================
 
-export function openGitHubLoginModal({ onSuccess } = {}) {
+export function openAccountLoginModal({ onSuccess } = {}) {
   const errorBox = el('div', { className: 'alert alert-error hidden', role: 'alert' });
-  const tokenInput = el('input', {
-    id: 'gh-pat-input',
-    type: 'password',
+  const inNombre = el('input', {
+    id: 'login-nombre-input',
+    type: 'text',
+    maxlength: '60',
     className: 'input',
-    placeholder: 'github_pat_... o ghp_...',
-    autocomplete: 'off',
-    spellcheck: 'false',
+    placeholder: 'Ej. Franco',
+    autocomplete: 'given-name',
+    required: true,
+  });
+  const inApellido = el('input', {
+    id: 'login-apellido-input',
+    type: 'text',
+    maxlength: '60',
+    className: 'input',
+    placeholder: 'Ej. Luna',
+    autocomplete: 'family-name',
+    required: true,
+  });
+  const inPassword = el('input', {
+    id: 'login-password-input',
+    type: 'password',
+    maxlength: '64',
+    className: 'input',
+    placeholder: 'Tu contraseña',
+    autocomplete: 'current-password',
+    required: true,
   });
 
   const btnToggleShow = el('button', {
     type: 'button',
     className: 'btn btn-outline btn-sm',
-    text: 'Mostrar',
+    text: 'Ver',
     onClick: () => {
-      const showing = tokenInput.type === 'text';
-      tokenInput.type = showing ? 'password' : 'text';
-      btnToggleShow.textContent = showing ? 'Mostrar' : 'Ocultar';
+      const showing = inPassword.type === 'text';
+      inPassword.type = showing ? 'password' : 'text';
+      btnToggleShow.textContent = showing ? 'Ver' : 'Ocultar';
     },
   });
 
-  const isCloud = isCloudBackendEnabled();
   const chkRemember = el('input', {
-    id: 'gh-remember-device',
+    id: 'login-remember-device',
     type: 'checkbox',
-    checked: isCloud,
+    checked: true,
   });
 
   const btnSubmit = el('button', {
     type: 'button',
     className: 'btn btn-primary',
-    text: 'Verificar y entrar como @KuyenDev',
+    text: 'Iniciar sesión',
   });
 
   async function doLogin() {
     errorBox.classList.add('hidden');
-    const rawToken = tokenInput.value.trim();
-    if (!rawToken) {
-      errorBox.textContent = 'Pega tu token personal de GitHub para continuar.';
+    const nombre = inNombre.value.trim();
+    const apellido = inApellido.value.trim();
+    const password = inPassword.value;
+    if (!nombre || !apellido || !password) {
+      errorBox.textContent = 'Completa tu nombre, apellido y contraseña.';
       errorBox.classList.remove('hidden');
-      tokenInput.focus();
+      (!nombre ? inNombre : !apellido ? inApellido : inPassword).focus();
       return;
     }
 
     btnSubmit.disabled = true;
-    btnSubmit.textContent = 'Verificando con GitHub…';
+    btnSubmit.textContent = 'Verificando…';
 
     try {
       const remember = Boolean(chkRemember.checked);
+      const session = await signInWithAccount({ nombre, apellido, password, remember });
+      state.auth = {
+        role: session.role,
+        isGuest: false,
+        isAdmin: session.role === 'admin',
+        token: session.token,
+        user: session.user,
+        remember,
+      };
 
-      if (isCloud) {
-        const cloudSession = await loginAdminWithGitHubCloud(rawToken, remember);
-        state.auth = {
-          role: 'admin',
-          isAdmin: true,
-          token: cloudSession.token,
-          user: cloudSession.user,
-          repo: `${GITHUB_CONFIG.owner}/${GITHUB_CONFIG.repo}`,
-          headSha: null,
-          remember,
-          lastPublish: state.auth.lastPublish || null,
-        };
+      if (isCloudBackendEnabled()) {
         try {
           await syncRemoteDataFromCloud({ forceReload: true });
         } catch {
           await refreshReferenceData(false);
         }
-        const restoredDraft = restoreSavedLocalDraftIfAny();
-        await refreshReferenceData(false);
-        if (restoredDraft) {
-          syncDraftToCloudNow().catch(() => {});
+        if (state.auth.isAdmin) {
+          const restoredDraft = restoreSavedLocalDraftIfAny();
+          await refreshReferenceData(false);
+          if (restoredDraft) {
+            syncDraftToCloudNow().catch(() => {});
+          }
         }
-        closeModal();
-        showToast(
-          restoredDraft
-            ? `Bienvenido @${cloudSession.user.login}. Sincronizando cambios pendientes en Cloudflare D1…`
-            : `Sesión iniciada como @${cloudSession.user.login}. Tus cambios se guardan automáticamente en la nube.`,
-          'success'
-        );
-        if (onSuccess) await onSuccess(cloudSession);
-        return;
       }
-
-      const session = await verifyGitHubAdminToken(rawToken);
-      state.auth = {
-        role: 'admin',
-        isAdmin: true,
-        token: session.token,
-        user: session.user,
-        repo: session.repo,
-        headSha: session.headSha,
-        remember,
-        lastPublish: state.auth.lastPublish || null,
-      };
-      saveAuthSession({ token: session.token, user: session.user, remember });
-
-      // Sincronizar con el contenido exacto más reciente de GitHub (evita caché de Pages)
-      try {
-        await syncRemoteDataFromGitHub(session.token);
-      } catch {
-        await refreshReferenceData(false);
-      }
-      const restoredDraft = restoreSavedLocalDraftIfAny();
-      await refreshReferenceData(false);
 
       closeModal();
       showToast(
-        restoredDraft
-          ? `Bienvenido @${session.user.login}. Se recuperó tu borrador local sin publicar.`
-          : `Sesión iniciada como @${session.user.login}. Modo edición activado.`,
+        session.role === 'admin'
+          ? `Bienvenido ${session.user.fullName}. Tus cambios se guardan automáticamente en la nube.`
+          : `Bienvenido ${session.user.fullName}.`,
         'success'
       );
       if (onSuccess) await onSuccess(session);
     } catch (err) {
-      errorBox.textContent = err.message || 'No se pudo validar tu cuenta GitHub.';
+      errorBox.textContent = err.message || 'Nombre, apellido o contraseña incorrectos.';
       errorBox.classList.remove('hidden');
     } finally {
       btnSubmit.disabled = false;
-      btnSubmit.textContent = 'Verificar y entrar como @KuyenDev';
+      btnSubmit.textContent = 'Iniciar sesión';
     }
   }
 
   btnSubmit.addEventListener('click', doLogin);
-  tokenInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      doLogin();
-    }
-  });
+  for (const field of [inNombre, inApellido, inPassword]) {
+    field.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        doLogin();
+      }
+    });
+  }
 
   const body = el(
     'div',
     { style: { display: 'grid', gap: '14px' } },
-    el(
-      'div',
-      { className: 'alert alert-info', style: { marginBottom: 0 } },
-      isCloud
-        ? `Acceso exclusivo para @${GITHUB_CONFIG.owner}. Tu token se valida una sola vez contra GitHub (no se guarda en el navegador) y cada cambio se guarda automáticamente al instante en Cloudflare D1.`
-        : `Acceso exclusivo para el encargado del grupo (@${GITHUB_CONFIG.owner}). Tus cambios se guardan directamente en el repositorio ${GITHUB_CONFIG.owner}/${GITHUB_CONFIG.repo} sin servidores intermedios.`
-    ),
+    el('p', {
+      className: 'text-muted',
+      style: { margin: 0, fontSize: '0.9rem' },
+      text: 'Ingresa con tu cuenta de Señas Osorno para editar datos, gestionar territorios y personalizar tu perfil.',
+    }),
     errorBox,
     el(
       'div',
+      { className: 'access-name-grid' },
+      el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'login-nombre-input', text: 'Nombre' }), inNombre),
+      el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'login-apellido-input', text: 'Apellido' }), inApellido)
+    ),
+    el(
+      'div',
       { className: 'field' },
-      el('label', { className: 'field-label', for: 'gh-pat-input', text: 'Token personal de GitHub (Fine-Grained PAT)' }),
-      el('div', { style: { display: 'flex', gap: '8px' } }, tokenInput, btnToggleShow)
+      el('label', { className: 'field-label', for: 'login-password-input', text: 'Contraseña' }),
+      el('div', { style: { display: 'flex', gap: '8px' } }, inPassword, btnToggleShow)
     ),
     el(
       'label',
-      { className: 'checkbox-row', for: 'gh-remember-device' },
+      { className: 'checkbox-row', for: 'login-remember-device' },
       chkRemember,
-      el('span', {
-        text: 'Recordar sesión en este dispositivo (úsalo solo en tu teléfono o computador personal)',
-      })
-    ),
-    el(
-      'details',
-      { className: 'helper-details' },
-      el('summary', { text: '¿Cómo crear tu token en 30 segundos? (solo la primera vez)' }),
-      el(
-        'ol',
-        { className: 'helper-steps' },
-        el(
-          'li',
-          {},
-          'Abre ',
-          el('a', {
-            href: GITHUB_CONFIG.createTokenUrl,
-            target: '_blank',
-            rel: 'noopener noreferrer',
-            text: 'GitHub → Fine-grained personal access tokens',
-          }),
-          ' con tu cuenta @KuyenDev.'
-        ),
-        el(
-          'li',
-          {},
-          isCloud
-            ? 'No necesitas permisos de escritura en repositorios: basta con generar un token con tu cuenta @KuyenDev (si ya tienes uno creado para Señas Osorno, también sirve).'
-            : 'En "Repository access" selecciona "Only select repositories" → ',
-          isCloud ? null : el('strong', { text: 'senasconecta' }),
-          isCloud ? null : '.'
-        ),
-        isCloud
-          ? null
-          : el(
-              'li',
-              {},
-              'En "Repository permissions" activa ',
-              el('strong', { text: 'Contents: Read and write' }),
-              ' (y opcionalmente Actions: Read-only), presiona Generate token y pégalo arriba.'
-            )
-      )
+      el('span', { text: 'Recordar sesión en este dispositivo' })
     )
   );
 
   openModal({
-    title: 'Iniciar sesión con GitHub',
+    title: 'Iniciar sesión',
     size: 'sm',
     body,
     footer: [
@@ -369,10 +317,411 @@ export function openGitHubLoginModal({ onSuccess } = {}) {
       btnSubmit,
     ],
   });
+  setTimeout(() => inNombre.focus(), 40);
 }
 
 // ============================================================================
-// 2. Revisión y Publicación Atómica en GitHub
+// 1b. Mi cuenta y opciones (foto de perfil, nombre, ver y cambiar contraseña)
+// ============================================================================
+
+function compressAvatarImageFile(file) {
+  return new Promise((resolve, reject) => {
+    if (!file || !/^image\/(jpeg|jpg|png|webp|gif)$/i.test(file.type || '')) {
+      reject(new Error('Selecciona una imagen válida (JPG, PNG o WebP).'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('No se pudo leer la imagen seleccionada.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('No se pudo procesar la imagen seleccionada.'));
+      img.onload = () => {
+        const size = 256;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Tu navegador no permite procesar imágenes.'));
+          return;
+        }
+        const minSide = Math.min(img.width, img.height);
+        const sx = Math.max(0, (img.width - minSide) / 2);
+        const sy = Math.max(0, (img.height - minSide) / 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, size, size);
+        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+        let dataUrl = canvas.toDataURL('image/jpeg', 0.84);
+        if (dataUrl.length > 180000) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.68);
+        }
+        resolve(dataUrl);
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export function openAccountSettingsModal({ onUpdated, onOpenSecurity } = {}) {
+  const user = state.auth?.user;
+  if (!user) {
+    openAccountLoginModal({ onSuccess: onUpdated });
+    return;
+  }
+
+  let draftAvatar = String(user.avatar_data || '');
+  const profileAlert = el('div', { className: 'alert hidden', role: 'alert' });
+  const pwdAlert = el('div', { className: 'alert hidden', role: 'alert' });
+
+  const avatarImg = el('img', {
+    className: `account-avatar-preview ${draftAvatar ? '' : 'hidden'}`.trim(),
+    src: draftAvatar || './assets/icon-192.png',
+    alt: 'Foto de perfil',
+    width: '84',
+    height: '84',
+    draggable: 'false',
+  });
+  const avatarInitials = el('span', {
+    className: `avatar-initials avatar-initials-lg ${draftAvatar ? 'hidden' : ''}`.trim(),
+    text: user.initials || 'SO',
+  });
+
+  const fileInput = el('input', {
+    type: 'file',
+    accept: 'image/jpeg,image/png,image/webp',
+    className: 'hidden',
+  });
+
+  const btnRemovePhoto = el('button', {
+    type: 'button',
+    className: `btn btn-outline btn-xs ${draftAvatar ? '' : 'hidden'}`.trim(),
+    text: 'Quitar foto',
+    onClick: () => {
+      draftAvatar = '';
+      avatarImg.classList.add('hidden');
+      avatarInitials.classList.remove('hidden');
+      btnRemovePhoto.classList.add('hidden');
+    },
+  });
+
+  const btnPickPhoto = el('button', {
+    type: 'button',
+    className: 'btn btn-secondary btn-xs',
+    text: draftAvatar ? 'Cambiar foto' : 'Subir foto de perfil',
+    onClick: () => fileInput.click(),
+  });
+
+  fileInput.addEventListener('change', async () => {
+    const f = fileInput.files?.[0];
+    fileInput.value = '';
+    if (!f) return;
+    profileAlert.className = 'alert hidden';
+    try {
+      const compressed = await compressAvatarImageFile(f);
+      draftAvatar = compressed;
+      avatarImg.src = compressed;
+      avatarImg.classList.remove('hidden');
+      avatarInitials.classList.add('hidden');
+      btnRemovePhoto.classList.remove('hidden');
+      btnPickPhoto.textContent = 'Cambiar foto';
+    } catch (err) {
+      profileAlert.className = 'alert alert-error';
+      profileAlert.textContent = err.message || 'No se pudo cargar la foto.';
+    }
+  });
+
+  const inNombre = el('input', {
+    id: 'acc-nombre-input',
+    type: 'text',
+    maxlength: '60',
+    className: 'input',
+    value: user.nombre || '',
+    placeholder: 'Nombre',
+  });
+  const inApellido = el('input', {
+    id: 'acc-apellido-input',
+    type: 'text',
+    maxlength: '60',
+    className: 'input',
+    value: user.apellido || '',
+    placeholder: 'Apellido',
+  });
+
+  const btnSaveProfile = el('button', {
+    type: 'button',
+    className: 'btn btn-primary btn-sm',
+    text: 'Guardar perfil',
+    onClick: async () => {
+      profileAlert.className = 'alert hidden';
+      const nombre = inNombre.value.trim();
+      const apellido = inApellido.value.trim();
+      if (!nombre || !apellido) {
+        profileAlert.className = 'alert alert-error';
+        profileAlert.textContent = 'Nombre y apellido son obligatorios.';
+        return;
+      }
+      btnSaveProfile.disabled = true;
+      btnSaveProfile.textContent = 'Guardando…';
+      try {
+        const updatedUser = await updateOwnProfile({
+          token: state.auth.token,
+          nombre,
+          apellido,
+          avatar_data: draftAvatar,
+        });
+        state.auth.user = updatedUser;
+        avatarInitials.textContent = updatedUser.initials || 'SO';
+        profileAlert.className = 'alert alert-info';
+        profileAlert.textContent = 'Perfil y foto actualizados correctamente.';
+        showToast('Perfil actualizado.', 'success');
+        if (onUpdated) await onUpdated(updatedUser);
+      } catch (err) {
+        profileAlert.className = 'alert alert-error';
+        profileAlert.textContent = err.message || 'No se pudo guardar el perfil.';
+      } finally {
+        btnSaveProfile.disabled = false;
+        btnSaveProfile.textContent = 'Guardar perfil';
+      }
+    },
+  });
+
+  // Sección: Ver contraseña actual
+  let revealedPasswordValue = '';
+  let isSecretVisible = false;
+  const inSecretView = el('input', {
+    id: 'acc-secret-view',
+    type: 'password',
+    className: 'input account-secret-input',
+    value: '••••••••',
+    readonly: true,
+    autocomplete: 'off',
+  });
+
+  const btnRevealSecret = el('button', {
+    type: 'button',
+    className: 'btn btn-secondary btn-sm',
+    text: 'Ver contraseña',
+    onClick: async () => {
+      pwdAlert.className = 'alert hidden';
+      if (isSecretVisible) {
+        isSecretVisible = false;
+        inSecretView.type = 'password';
+        inSecretView.value = '••••••••';
+        btnRevealSecret.textContent = 'Ver contraseña';
+        return;
+      }
+      if (!revealedPasswordValue) {
+        btnRevealSecret.disabled = true;
+        btnRevealSecret.textContent = 'Consultando…';
+        try {
+          revealedPasswordValue = await revealOwnPassword(state.auth.token);
+        } catch (err) {
+          pwdAlert.className = 'alert alert-error';
+          pwdAlert.textContent = err.message || 'No se pudo consultar la contraseña.';
+          btnRevealSecret.disabled = false;
+          btnRevealSecret.textContent = 'Ver contraseña';
+          return;
+        } finally {
+          btnRevealSecret.disabled = false;
+        }
+      }
+      isSecretVisible = true;
+      inSecretView.type = 'text';
+      inSecretView.value = revealedPasswordValue;
+      btnRevealSecret.textContent = 'Ocultar';
+    },
+  });
+
+  // Sección: Cambiar contraseña
+  function createPasswordField(id, placeholder, autocomplete) {
+    const inp = el('input', {
+      id,
+      type: 'password',
+      maxlength: '64',
+      className: 'input',
+      placeholder,
+      autocomplete,
+    });
+    const toggle = el('button', {
+      type: 'button',
+      className: 'btn btn-outline btn-xs',
+      text: 'Ver',
+      onClick: () => {
+        const show = inp.type === 'text';
+        inp.type = show ? 'password' : 'text';
+        toggle.textContent = show ? 'Ver' : 'Ocultar';
+      },
+    });
+    return {
+      input: inp,
+      row: el('div', { style: { display: 'flex', gap: '8px' } }, inp, toggle),
+    };
+  }
+
+  const curPwd = createPasswordField('acc-pwd-current', 'Contraseña actual', 'current-password');
+  const newPwd = createPasswordField('acc-pwd-new', 'Nueva contraseña (mín. 6 caracteres)', 'new-password');
+  const repPwd = createPasswordField('acc-pwd-confirm', 'Repite la nueva contraseña', 'new-password');
+  const chkRevokeOthers = el('input', {
+    id: 'acc-pwd-revoke',
+    type: 'checkbox',
+    checked: true,
+  });
+
+  const btnChangePassword = el('button', {
+    type: 'button',
+    className: 'btn btn-primary btn-sm',
+    text: 'Cambiar contraseña',
+    onClick: async () => {
+      pwdAlert.className = 'alert hidden';
+      const currentPassword = curPwd.input.value;
+      const nextPassword = newPwd.input.value;
+      const confirmPassword = repPwd.input.value;
+      if (!currentPassword || !nextPassword) {
+        pwdAlert.className = 'alert alert-error';
+        pwdAlert.textContent = 'Completa tu contraseña actual y la nueva contraseña.';
+        return;
+      }
+      if (nextPassword.length < 6) {
+        pwdAlert.className = 'alert alert-error';
+        pwdAlert.textContent = 'La nueva contraseña debe tener al menos 6 caracteres.';
+        return;
+      }
+      if (nextPassword !== confirmPassword) {
+        pwdAlert.className = 'alert alert-error';
+        pwdAlert.textContent = 'La nueva contraseña y su confirmación no coinciden.';
+        return;
+      }
+
+      btnChangePassword.disabled = true;
+      btnChangePassword.textContent = 'Actualizando…';
+      try {
+        const res = await changeOwnPassword({
+          token: state.auth.token,
+          currentPassword,
+          newPassword: nextPassword,
+          revokeOtherSessions: Boolean(chkRevokeOthers.checked),
+        });
+        if (res?.token) {
+          state.auth.token = res.token;
+        }
+        revealedPasswordValue = nextPassword;
+        if (isSecretVisible) {
+          inSecretView.value = nextPassword;
+        }
+        curPwd.input.value = '';
+        newPwd.input.value = '';
+        repPwd.input.value = '';
+        pwdAlert.className = 'alert alert-info';
+        pwdAlert.textContent = res?.revoked
+          ? 'Contraseña actualizada correctamente. Se cerraron sesiones en otros dispositivos.'
+          : 'Contraseña actualizada correctamente.';
+        showToast('Contraseña cambiada.', 'success');
+      } catch (err) {
+        pwdAlert.className = 'alert alert-error';
+        pwdAlert.textContent = err.message || 'No se pudo cambiar la contraseña.';
+      } finally {
+        btnChangePassword.disabled = false;
+        btnChangePassword.textContent = 'Cambiar contraseña';
+      }
+    },
+  });
+
+  const body = el(
+    'div',
+    { style: { display: 'grid', gap: '16px' } },
+    el(
+      'div',
+      { className: 'form-section', style: { margin: 0 } },
+      el('h3', { className: 'form-section-title', text: 'Foto de perfil y datos' }),
+      profileAlert,
+      el(
+        'div',
+        { className: 'account-profile-header' },
+        avatarImg,
+        avatarInitials,
+        el(
+          'div',
+          { className: 'account-avatar-actions' },
+          el('strong', { text: user.fullName || 'Mi cuenta' }),
+          el('span', {
+            className: 'field-hint',
+            style: { margin: 0 },
+            text: user.role === 'admin' ? 'Administrador · Guardado automático en la nube' : 'Cuenta personal · Modo consulta',
+          }),
+          el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '4px' } }, btnPickPhoto, btnRemovePhoto),
+          fileInput
+        )
+      ),
+      el(
+        'div',
+        { className: 'access-name-grid', style: { marginTop: '12px' } },
+        el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'acc-nombre-input', text: 'Nombre' }), inNombre),
+        el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'acc-apellido-input', text: 'Apellido' }), inApellido)
+      ),
+      el('div', { style: { marginTop: '10px', display: 'flex', justifyContent: 'flex-end' } }, btnSaveProfile)
+    ),
+    el(
+      'div',
+      { className: 'form-section', style: { margin: 0 } },
+      el('h3', { className: 'form-section-title', text: 'Contraseña y seguridad' }),
+      pwdAlert,
+      el(
+        'div',
+        { className: 'field' },
+        el('label', { className: 'field-label', for: 'acc-secret-view', text: 'Tu contraseña guardada' }),
+        el('div', { className: 'account-secret-row' }, inSecretView, btnRevealSecret)
+      ),
+      el(
+        'details',
+        { className: 'helper-details', style: { marginTop: '10px' } },
+        el('summary', { text: 'Cambiar contraseña' }),
+        el(
+          'div',
+          { style: { display: 'grid', gap: '10px', marginTop: '10px' } },
+          el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'acc-pwd-current', text: 'Contraseña actual' }), curPwd.row),
+          el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'acc-pwd-new', text: 'Nueva contraseña' }), newPwd.row),
+          el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'acc-pwd-confirm', text: 'Confirmar nueva contraseña' }), repPwd.row),
+          el(
+            'label',
+            { className: 'checkbox-row', for: 'acc-pwd-revoke' },
+            chkRevokeOthers,
+            el('span', { text: 'Cerrar sesión en otros teléfonos o computadores' })
+          ),
+          el('div', { style: { display: 'flex', justifyContent: 'flex-end' } }, btnChangePassword)
+        )
+      )
+    ),
+    state.auth?.isAdmin && typeof onOpenSecurity === 'function'
+      ? el(
+          'div',
+          { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' } },
+          el('span', { className: 'field-hint', style: { margin: 0 }, text: '¿Cambiar clave de invitado o administrar otras cuentas?' }),
+          el('button', {
+            type: 'button',
+            className: 'btn btn-outline btn-xs',
+            text: 'Ir a Seguridad y usuarios →',
+            onClick: () => {
+              closeModal();
+              onOpenSecurity();
+            },
+          })
+        )
+      : null
+  );
+
+  openModal({
+    title: 'Mi cuenta y opciones',
+    size: 'md',
+    body,
+    footer: [
+      el('button', { type: 'button', className: 'btn btn-primary', text: 'Listo', onClick: closeModal }),
+    ],
+  });
+}
+
+// ============================================================================
+// 2. Revisión y Sincronización manual (en caso de cola sin conexión)
 // ============================================================================
 
 function buildDefaultCommitMessage(summary) {
@@ -450,79 +799,38 @@ export function openPublishReviewModal({ onPublished } = {}) {
     );
   }
 
-  const isCloud = isCloudBackendEnabled();
   const btnPublish = el('button', {
     type: 'button',
     className: 'btn btn-primary',
-    text: isCloud
-      ? `Guardar ${summary.totalCount} cambio(s) en la nube`
-      : `Publicar ${summary.totalCount} cambio(s) en GitHub`,
+    text: `Guardar ${summary.totalCount} cambio(s) en la nube`,
   });
 
-  async function executePublish(force = false) {
+  async function executePublish() {
     errorBox.classList.add('hidden');
     conflictActions.classList.add('hidden');
     clearNode(conflictActions);
 
     btnPublish.disabled = true;
-    btnPublish.textContent = isCloud ? 'Guardando en Cloudflare D1…' : 'Publicando commit atómico…';
+    btnPublish.textContent = 'Guardando en Cloudflare D1…';
 
     try {
-      if (isCloud) {
-        const result = await syncDraftToCloudNow({ message: msgInput.value.trim() });
-        closeModal();
-        showToast(
-          `Cambios guardados en Cloudflare D1 (rev. ${result?.revision || state.cloudSync.revision || ''}).`,
-          'success'
-        );
-        if (onPublished) await onPublished(result);
-        return;
-      }
-
-      const { metaOut, files } = buildGitHubPublishFiles();
-      const result = await publishFilesToGitHub({
-        token: state.auth.token,
-        files,
-        message: msgInput.value.trim(),
-        expectedHeadSha: state.auth.headSha,
-        force,
-      });
-
-      markWorkingSnapshotPublished(metaOut);
-      state.auth.headSha = result.commitSha;
-      state.auth.lastPublish = result;
-      await refreshReferenceData(false);
-
+      const result = await syncDraftToCloudNow({ message: msgInput.value.trim() });
       closeModal();
       showToast(
-        `Publicado en GitHub (${result.shortSha}). GitHub Pages actualizará el sitio en ~1 minuto.`,
+        `Cambios guardados en Cloudflare D1 (rev. ${result?.revision || state.cloudSync.revision || ''}).`,
         'success'
       );
       if (onPublished) await onPublished(result);
     } catch (err) {
-      errorBox.textContent = err.message || (isCloud ? 'No se pudieron guardar los cambios en la nube.' : 'No se pudieron publicar los cambios en GitHub.');
+      errorBox.textContent = err.message || 'No se pudieron guardar los cambios en la nube.';
       errorBox.classList.remove('hidden');
-
-      if (!isCloud && err.code === 'REMOTE_CONFLICT') {
-        conflictActions.classList.remove('hidden');
-        conflictActions.appendChild(
-          el('button', {
-            type: 'button',
-            className: 'btn btn-danger btn-sm',
-            text: 'Publicar igualmente (sobrescribir cambios remotos)',
-            onClick: () => executePublish(true),
-          })
-        );
-      }
     } finally {
       btnPublish.disabled = false;
-      btnPublish.textContent = isCloud
-        ? `Guardar ${summary.totalCount} cambio(s) en la nube`
-        : `Publicar ${summary.totalCount} cambio(s) en GitHub`;
+      btnPublish.textContent = `Guardar ${summary.totalCount} cambio(s) en la nube`;
     }
   }
 
-  btnPublish.addEventListener('click', () => executePublish(false));
+  btnPublish.addEventListener('click', () => executePublish());
 
   const body = el(
     'div',
@@ -530,9 +838,7 @@ export function openPublishReviewModal({ onPublished } = {}) {
     el(
       'div',
       { className: 'alert alert-info', style: { marginBottom: 0 } },
-      isCloud
-        ? 'Estos cambios pendientes se guardarán inmediatamente en la base de datos segura Cloudflare D1 (api.senasosorno.cl).'
-        : `Todos tus cambios se subirán juntos en 1 solo commit atómico a ${GITHUB_CONFIG.owner}/${GITHUB_CONFIG.repo} (${GITHUB_CONFIG.branch}), activando una única publicación en GitHub Pages.`
+      'Estos cambios pendientes se guardarán inmediatamente en la base de datos segura Cloudflare D1 (api.senasosorno.cl).'
     ),
     errorBox,
     conflictActions,
@@ -561,13 +867,13 @@ export function openPublishReviewModal({ onPublished } = {}) {
     el(
       'div',
       { className: 'field' },
-      el('label', { className: 'field-label', for: 'gh-commit-msg', text: isCloud ? 'Nota para la bitácora (opcional)' : 'Mensaje del commit en GitHub' }),
+      el('label', { className: 'field-label', for: 'gh-commit-msg', text: 'Nota para la bitácora (opcional)' }),
       msgInput
     )
   );
 
   openModal({
-    title: isCloud ? 'Sincronizar cambios pendientes en la nube' : 'Revisar y publicar cambios en GitHub',
+    title: 'Sincronizar cambios pendientes en la nube',
     body,
     footer: [
       el('button', { type: 'button', className: 'btn btn-outline', text: 'Seguir editando', onClick: closeModal }),

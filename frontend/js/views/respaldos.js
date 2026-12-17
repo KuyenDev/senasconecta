@@ -2,26 +2,28 @@
  * Vista de Exportación, Centro de Datos y Herramientas Administrativas:
  * - Descargas: Excel simplificado, Excel completo, CSV, JSON, KML y hoja imprimible.
  * - Vista previa de respaldo JSON.
- * - En Modo Administrador (@KuyenDev):
+ * - En Modo Administrador:
  *   1. Importar archivos (.csv, .tsv, .json, .kml, .txt) directo en el navegador
  *   2. Detector y fusionador de posibles duplicados
  *   3. Gestor de categorías y configuración del grupo
- *   4. Historial de commits y sincronización con GitHub
+ *   4. Seguridad Cloudflare D1: clave de invitado, cuentas de usuario y bitácora
  */
 
-import { openConfirmModal, openPrintTerritorySheet } from '../adminModals.js';
+import { openAccountSettingsModal, openConfirmModal, openPrintTerritorySheet } from '../adminModals.js';
 import {
   apiFetch,
   previewLocalJsonBackup,
   refreshReferenceData,
   restorePublishedJsonData,
   syncRemoteDataFromCloud,
-  syncRemoteDataFromGitHub,
 } from '../api.js';
 import {
   changeGroupAccessCode,
+  createAdminUser,
+  deleteAdminUser,
   fetchAdminAuditLog,
   isCloudBackendEnabled,
+  listAdminUsers,
 } from '../cloudApi.js';
 import { downloadExportFile, openPersonDetailModal, showToast } from '../components.js';
 import {
@@ -30,11 +32,6 @@ import {
   saveCategoryGroup,
   updateGroupMetadata,
 } from '../dataStore.js';
-import {
-  fetchLatestDeployRun,
-  fetchRecentCommits,
-  GITHUB_CONFIG,
-} from '../githubSync.js';
 import { icon } from '../icons.js';
 import { state } from '../state.js';
 import {
@@ -571,7 +568,7 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
       )
     );
 
-    // D. Base segura en la nube (Cloudflare D1) o historial GitHub
+    // D. Seguridad, cuentas y base Cloudflare D1
     const isCloud = isCloudBackendEnabled();
     let syncCard;
 
@@ -580,7 +577,7 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
         id: 'admin-new-group-code',
         type: 'password',
         className: 'input',
-        placeholder: 'Nuevo código (4 a 32 caracteres)',
+        placeholder: 'Nueva clave de invitado (4 a 32 caracteres)',
         autocomplete: 'new-password',
         maxlength: '32',
       });
@@ -603,13 +600,13 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
       const btnUpdateCode = el('button', {
         type: 'button',
         className: 'btn btn-primary btn-sm',
-        text: 'Actualizar código del grupo',
+        text: 'Actualizar clave de invitado',
         onClick: async () => {
           codeMsg.className = 'alert hidden';
           const nextCode = codeInput.value.trim();
           if (nextCode.length < 4 || nextCode.length > 32) {
             codeMsg.className = 'alert alert-error';
-            codeMsg.textContent = 'El código debe tener entre 4 y 32 caracteres.';
+            codeMsg.textContent = 'La clave de invitado debe tener entre 4 y 32 caracteres.';
             return;
           }
           btnUpdateCode.disabled = true;
@@ -623,19 +620,162 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
             codeInput.value = '';
             codeMsg.className = 'alert alert-info';
             codeMsg.textContent = res.revoked
-              ? `Código actualizado correctamente (sesión v${res.sessionVersion}). Los demás teléfonos deberán ingresar el nuevo código.`
-              : 'Código actualizado correctamente.';
-            showToast('Código de acceso del grupo actualizado.', 'success');
+              ? `Clave de invitado actualizada (v${res.sessionVersion}). Los teléfonos en modo invitado deberán ingresar la nueva clave.`
+              : 'Clave de invitado actualizada correctamente.';
+            showToast('Clave de invitado actualizada.', 'success');
             loadAuditHistory();
           } catch (err) {
             codeMsg.className = 'alert alert-error';
-            codeMsg.textContent = err.message || 'No se pudo actualizar el código.';
+            codeMsg.textContent = err.message || 'No se pudo actualizar la clave.';
           } finally {
             btnUpdateCode.disabled = false;
-            btnUpdateCode.textContent = 'Actualizar código del grupo';
+            btnUpdateCode.textContent = 'Actualizar clave de invitado';
           }
         },
       });
+
+      // Gestión de cuentas registradas
+      const usersBox = el('div', { style: { display: 'grid', gap: '8px' } });
+      const userFormMsg = el('div', { className: 'alert hidden' });
+      const inNewNombre = el('input', { type: 'text', className: 'input', maxlength: '60', placeholder: 'Nombre' });
+      const inNewApellido = el('input', { type: 'text', className: 'input', maxlength: '60', placeholder: 'Apellido' });
+      const inNewPwd = el('input', {
+        type: 'password',
+        className: 'input',
+        maxlength: '64',
+        placeholder: 'Contraseña (mín. 6 caracteres)',
+        autocomplete: 'new-password',
+      });
+      const btnToggleNewPwd = el('button', {
+        type: 'button',
+        className: 'btn btn-outline btn-xs',
+        text: 'Ver',
+        onClick: () => {
+          const showing = inNewPwd.type === 'text';
+          inNewPwd.type = showing ? 'password' : 'text';
+          btnToggleNewPwd.textContent = showing ? 'Ver' : 'Ocultar';
+        },
+      });
+      const selNewRole = el(
+        'select',
+        { className: 'select' },
+        el('option', { value: 'member', text: 'Cuenta personal (solo consulta)' }),
+        el('option', { value: 'admin', text: 'Administrador (puede editar todo)' })
+      );
+      const btnCreateUser = el('button', {
+        type: 'button',
+        className: 'btn btn-secondary btn-sm',
+        text: 'Crear cuenta',
+        onClick: async () => {
+          userFormMsg.className = 'alert hidden';
+          const nombre = inNewNombre.value.trim();
+          const apellido = inNewApellido.value.trim();
+          const password = inNewPwd.value;
+          if (!nombre || !apellido || password.length < 6) {
+            userFormMsg.className = 'alert alert-error';
+            userFormMsg.textContent = 'Ingresa nombre, apellido y una contraseña de al menos 6 caracteres.';
+            return;
+          }
+          btnCreateUser.disabled = true;
+          btnCreateUser.textContent = 'Creando…';
+          try {
+            await createAdminUser({
+              token: state.auth.token,
+              nombre,
+              apellido,
+              password,
+              role: selNewRole.value,
+            });
+            inNewNombre.value = '';
+            inNewApellido.value = '';
+            inNewPwd.value = '';
+            userFormMsg.className = 'alert alert-info';
+            userFormMsg.textContent = `Cuenta creada para ${nombre} ${apellido}.`;
+            showToast(`Cuenta de ${nombre} ${apellido} creada.`, 'success');
+            loadUsersList();
+            loadAuditHistory();
+          } catch (err) {
+            userFormMsg.className = 'alert alert-error';
+            userFormMsg.textContent = err.message || 'No se pudo crear la cuenta.';
+          } finally {
+            btnCreateUser.disabled = false;
+            btnCreateUser.textContent = 'Crear cuenta';
+          }
+        },
+      });
+
+      async function loadUsersList() {
+        clearNode(usersBox);
+        usersBox.appendChild(el('p', { className: 'field-hint', style: { margin: 0 }, text: 'Cargando cuentas…' }));
+        try {
+          const users = await listAdminUsers(state.auth.token);
+          clearNode(usersBox);
+          if (!users.length) {
+            usersBox.appendChild(el('p', { className: 'field-hint', style: { margin: 0 }, text: 'No hay cuentas registradas.' }));
+            return;
+          }
+          usersBox.appendChild(
+            el(
+              'ul',
+              { className: 'activity-list' },
+              users.map((u) => {
+                const isMe = Number(u.id) === Number(state.auth.user?.id);
+                return el(
+                  'li',
+                  { className: 'activity-item' },
+                  el(
+                    'div',
+                    { style: { display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 } },
+                    el('span', { className: 'avatar-initials avatar-initials-xs', text: u.initials || 'SO' }),
+                    el(
+                      'div',
+                      { style: { minWidth: 0 } },
+                      el('strong', { style: { fontSize: '0.88rem' }, text: `${u.fullName}${isMe ? ' (Tú)' : ''}` }),
+                      el('div', {
+                        className: 'activity-meta',
+                        text: u.role === 'admin' ? 'Administrador' : 'Consulta',
+                      })
+                    )
+                  ),
+                  el(
+                    'div',
+                    { className: 'row-actions' },
+                    createBadge(u.role === 'admin' ? 'Admin' : 'Usuario', u.role === 'admin' ? 'badge-success' : 'badge-neutral'),
+                    !isMe
+                      ? el('button', {
+                          type: 'button',
+                          className: 'btn btn-outline btn-xs',
+                          text: 'Eliminar',
+                          onClick: () => {
+                            openConfirmModal({
+                              title: 'Eliminar cuenta de usuario',
+                              message: `¿Seguro que deseas eliminar la cuenta de ${u.fullName}?`,
+                              confirmLabel: 'Eliminar cuenta',
+                              danger: true,
+                              onConfirm: async () => {
+                                try {
+                                  await deleteAdminUser({ token: state.auth.token, userId: u.id });
+                                  showToast(`Cuenta de ${u.fullName} eliminada.`, 'info');
+                                  loadUsersList();
+                                  loadAuditHistory();
+                                } catch (err) {
+                                  showToast(err.message, 'error');
+                                }
+                              },
+                            });
+                          },
+                        })
+                      : null
+                  )
+                );
+              })
+            )
+          );
+        } catch (err) {
+          clearNode(usersBox);
+          usersBox.appendChild(el('p', { className: 'field-hint', style: { margin: 0 }, text: err.message }));
+        }
+      }
 
       const auditBox = el('div', { style: { display: 'grid', gap: '8px' } });
       async function loadAuditHistory() {
@@ -663,12 +803,12 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
                     el('div', { className: 'activity-meta', text: `${item.actor} · ${formatDateTime(item.created_at)}` })
                   ),
                   createBadge(
-                    item.action === 'change_group_code'
+                    item.action === 'change_group_code' || item.action === 'change_password'
                       ? 'Seguridad'
-                      : item.action === 'admin_login'
-                        ? 'Acceso'
+                      : item.action === 'user_signin' || item.action === 'create_user' || item.action === 'delete_user'
+                        ? 'Cuenta'
                         : 'D1',
-                    item.action === 'change_group_code' ? 'badge-warning' : 'badge-success'
+                    item.action === 'change_group_code' || item.action === 'change_password' ? 'badge-warning' : 'badge-success'
                   )
                 )
               )
@@ -689,7 +829,7 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
           el(
             'div',
             {},
-            el('h2', { className: 'card-title', text: 'Seguridad y Cloudflare D1' }),
+            el('h2', { className: 'card-title', text: 'Seguridad, cuentas y Cloudflare D1' }),
             el('p', {
               className: 'card-subtitle',
               text: `api.senasosorno.cl · Guardado automático · Rev. ${meta.revision || state.cloudSync.revision || 1}`,
@@ -698,6 +838,19 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
           el(
             'div',
             { className: 'row-actions' },
+            el('button', {
+              type: 'button',
+              className: 'btn btn-outline btn-xs',
+              text: 'Mi cuenta y foto',
+              onClick: () => {
+                openAccountSettingsModal({
+                  onUpdated: () => {
+                    if (refreshMetaUi) refreshMetaUi();
+                    loadUsersList();
+                  },
+                });
+              },
+            }),
             el('button', {
               type: 'button',
               className: 'btn btn-secondary btn-xs',
@@ -716,15 +869,15 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
         ),
         el(
           'div',
-          { className: 'card-body', style: { display: 'grid', gap: '14px' } },
+          { className: 'card-body', style: { display: 'grid', gap: '16px' } },
           el(
             'div',
             { className: 'form-section', style: { margin: 0 } },
-            el('h3', { className: 'form-section-title', text: 'Código de acceso del grupo' }),
+            el('h3', { className: 'form-section-title', text: 'Clave de acceso para invitados' }),
             el('p', {
               className: 'field-hint',
               style: { margin: '0 0 8px' },
-              text: 'Puedes rotar el código en cualquier momento. Se guarda cifrado con PBKDF2-SHA256 en Cloudflare D1.',
+              text: 'Permite a los hermanos consultar fichas, programas y territorios sin crear cuenta.',
             }),
             codeMsg,
             el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } }, codeInput, btnShowCode),
@@ -732,9 +885,29 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
               'label',
               { className: 'checkbox-row', for: 'admin-revoke-sessions', style: { marginTop: '8px' } },
               chkRevoke,
-              el('span', { text: 'Cerrar sesiones abiertas en otros teléfonos (pedirá el nuevo código)' })
+              el('span', { text: 'Cerrar sesiones de invitados en otros teléfonos (pedirá la nueva clave)' })
             ),
             el('div', { style: { marginTop: '10px' } }, btnUpdateCode)
+          ),
+          el(
+            'div',
+            { className: 'form-section', style: { margin: 0 } },
+            el('h3', { className: 'form-section-title', text: 'Cuentas registradas' }),
+            usersBox,
+            el(
+              'details',
+              { className: 'helper-details', style: { marginTop: '10px' } },
+              el('summary', { text: '+ Crear nueva cuenta de usuario' }),
+              el(
+                'div',
+                { style: { display: 'grid', gap: '8px', marginTop: '10px' } },
+                userFormMsg,
+                el('div', { className: 'access-name-grid' }, inNewNombre, inNewApellido),
+                el('div', { style: { display: 'flex', gap: '8px' } }, inNewPwd, btnToggleNewPwd),
+                selNewRole,
+                el('div', { style: { display: 'flex', justifyContent: 'flex-end' } }, btnCreateUser)
+              )
+            )
           ),
           el(
             'div',
@@ -744,120 +917,27 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
           )
         )
       );
+      loadUsersList();
       loadAuditHistory();
     } else {
-      const ghHistoryBody = el('div', { className: 'card-body', style: { display: 'grid', gap: '12px' } });
-      async function loadGitHubActivity() {
-        clearNode(ghHistoryBody);
-        ghHistoryBody.appendChild(el('p', { className: 'field-hint', text: 'Consultando últimos commits en GitHub…' }));
-        try {
-          const [commits, deployRun] = await Promise.all([
-            fetchRecentCommits(state.auth.token, 6),
-            fetchLatestDeployRun(state.auth.token),
-          ]);
-          clearNode(ghHistoryBody);
-
-          if (deployRun) {
-            const statusLabel =
-              deployRun.status === 'completed'
-                ? deployRun.conclusion === 'success'
-                  ? 'Despliegue en GitHub Pages: Correcto'
-                  : `Despliegue: ${deployRun.conclusion}`
-                : `Despliegue en progreso (${deployRun.status})…`;
-            ghHistoryBody.appendChild(
-              el(
-                'div',
-                { className: 'alert alert-info', style: { marginBottom: 0, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-                el('span', { text: `${statusLabel} · ${formatDateTime(deployRun.updatedAt)}` }),
-                deployRun.htmlUrl
-                  ? el('a', {
-                      href: deployRun.htmlUrl,
-                      target: '_blank',
-                      rel: 'noopener noreferrer',
-                      className: 'btn btn-outline btn-xs',
-                      text: 'Ver workflow',
-                    })
-                  : null
-              )
-            );
-          }
-
-          if (commits.length) {
-            ghHistoryBody.appendChild(
-              el(
-                'ul',
-                { className: 'activity-list' },
-                commits.map((c) =>
-                  el(
-                    'li',
-                    { className: 'activity-item' },
-                    el(
-                      'div',
-                      {},
-                      el('strong', { style: { fontSize: '0.88rem' }, text: c.message }),
-                      el('div', { className: 'activity-meta', text: `${c.shortSha} · @${c.author} · ${formatDateTime(c.date)}` })
-                    ),
-                    c.htmlUrl
-                      ? el('a', {
-                          href: c.htmlUrl,
-                          target: '_blank',
-                          rel: 'noopener noreferrer',
-                          className: 'btn btn-outline btn-xs',
-                          text: 'Commit',
-                        })
-                      : null
-                  )
-                )
-              )
-            );
-          }
-        } catch (err) {
-          clearNode(ghHistoryBody);
-          ghHistoryBody.appendChild(el('p', { className: 'field-hint', text: err.message }));
-        }
-      }
-
       syncCard = el(
         'section',
         { className: 'card' },
         el(
           'div',
           { className: 'card-header' },
-          el(
-            'div',
-            {},
-            el('h2', { className: 'card-title', text: 'Repositorio GitHub (@KuyenDev)' }),
-            el('p', { className: 'card-subtitle', text: `${GITHUB_CONFIG.owner}/${GITHUB_CONFIG.repo} · rama ${GITHUB_CONFIG.branch}` })
-          ),
-          el(
-            'div',
-            { className: 'row-actions' },
-            el('button', {
-              type: 'button',
-              className: 'btn btn-secondary btn-xs',
-              text: 'Sincronizar desde GitHub',
-              onClick: async () => {
-                try {
-                  await syncRemoteDataFromGitHub(state.auth.token);
-                  showToast('Datos sincronizados directamente desde la rama main en GitHub.', 'success');
-                  await rerender();
-                } catch (err) {
-                  showToast(err.message, 'error');
-                }
-              },
-            }),
-            el('a', {
-              href: GITHUB_CONFIG.repoHtmlUrl,
-              target: '_blank',
-              rel: 'noopener noreferrer',
-              className: 'btn btn-outline btn-xs',
-              text: 'Abrir repo',
-            })
-          )
+          el('h2', { className: 'card-title', text: 'Base local de desarrollo' })
         ),
-        ghHistoryBody
+        el(
+          'div',
+          { className: 'card-body' },
+          el('p', {
+            className: 'field-hint',
+            style: { margin: 0 },
+            text: 'Estás usando datos locales en modo desarrollo. En senasosorno.cl se conecta automáticamente a Cloudflare D1.',
+          })
+        )
       );
-      loadGitHubActivity();
     }
 
     container.appendChild(el('div', { className: 'grid-2', style: { marginTop: '20px' } }, categoriesCard, syncCard));

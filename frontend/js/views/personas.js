@@ -596,7 +596,7 @@ export async function renderPersonasView(container) {
             const { openConfirmModal } = await loadAdminModals();
             openConfirmModal({
               title: 'Eliminar fichas seleccionadas',
-              message: `¿Seguro que deseas eliminar ${idsArr.length} ficha(s) de tu borrador? Podrás deshacerlo antes de publicar en GitHub.`,
+              message: `¿Seguro que deseas eliminar ${idsArr.length} ficha(s)? Podrás deshacerlo con Ctrl+Z.`,
               confirmLabel: `Eliminar ${idsArr.length} ficha(s)`,
               danger: true,
               onConfirm: async () => {

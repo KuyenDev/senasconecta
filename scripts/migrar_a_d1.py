@@ -141,20 +141,24 @@ def main() -> int:
         f"salidas={len(dataset['salidas'])}, reuniones={len(dataset['reuniones'])}"
     )
 
-    gh_token = subprocess.check_output(["gh", "auth", "token"], text=True).strip()
-    if not gh_token:
-        raise RuntimeError("No se encontró token de GitHub en `gh auth token`.")
+    nombre = os.environ.get("SENAS_USER_NOMBRE", "").strip()
+    apellido = os.environ.get("SENAS_USER_APELLIDO", "").strip()
+    password = os.environ.get("SENAS_USER_PASSWORD", "")
+    if not nombre or not apellido or not password:
+        raise RuntimeError(
+            "Define SENAS_USER_NOMBRE, SENAS_USER_APELLIDO y SENAS_USER_PASSWORD en el entorno para autenticar."
+        )
 
     # 1. Login admin
     st, admin_auth, _ = curl_json(
         "POST",
-        "/api/auth/admin-github",
-        payload={"githubToken": gh_token},
+        "/api/auth/signin",
+        payload={"nombre": nombre, "apellido": apellido, "password": password, "remember": False},
         resolve_args=resolve_args,
     )
     assert st == 200 and admin_auth.get("role") == "admin", f"Login admin falló: {st} {admin_auth}"
     admin_token = admin_auth["token"]
-    print(f"[auth] Admin autenticado: @{admin_auth['user']['login']}")
+    print(f"[auth] Admin autenticado: {admin_auth['user']['fullName']}")
 
     # 2. Subir dataset completo a D1
     st, save_res, _ = curl_json(

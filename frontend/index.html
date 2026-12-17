@@ -34,44 +34,79 @@
     </div>
   </div>
 
-  <!-- Pantalla de acceso privado del grupo (Cloudflare D1) -->
+  <!-- Pantalla de acceso privado del grupo (Invitado o Mi cuenta) -->
   <div id="access-gate" class="boot-screen access-gate hidden" role="main" aria-label="Acceso privado de Señas Osorno">
     <div class="boot-card access-gate-card">
-      <img src="./assets/logo-oficial.png" alt="Logo oficial de Señas Osorno" width="128" height="128"
+      <img src="./assets/logo-oficial.png" alt="Logo oficial de Señas Osorno" width="118" height="118"
         class="boot-logo access-gate-logo" draggable="false">
       <h1 class="boot-title">Señas Osorno</h1>
       <p class="boot-claim">Territorio · Comunicación · Predicación</p>
-      <p class="access-gate-desc">Ingresa el código del grupo para consultar fichas, programas y territorios.</p>
+
+      <div class="access-gate-tabs" role="tablist" aria-label="Tipo de acceso">
+        <button id="gate-tab-guest" type="button" role="tab" aria-selected="true"
+          class="access-gate-tab is-active">Invitado</button>
+        <button id="gate-tab-account" type="button" role="tab" aria-selected="false"
+          class="access-gate-tab">Mi cuenta</button>
+      </div>
 
       <div id="access-gate-error" class="alert alert-error hidden" role="alert"></div>
 
+      <!-- Modo Invitado (clave compartida) -->
       <form id="access-gate-form" class="access-gate-form" autocomplete="off">
-        <label class="sr-only" for="access-code-input">Código de acceso del grupo</label>
+        <p class="access-gate-desc">Ingresa la clave de invitado para consultar fichas, programas y territorios.</p>
+        <label class="sr-only" for="access-code-input">Clave de invitado</label>
         <div class="access-code-row">
           <input id="access-code-input" type="password" inputmode="numeric" maxlength="32"
-            class="input access-code-input" placeholder="Código del grupo" autocomplete="one-time-code"
+            class="input access-code-input" placeholder="Clave de invitado" autocomplete="one-time-code"
             spellcheck="false" required>
           <button id="btn-toggle-code-visibility" type="button" class="btn btn-outline btn-sm"
-            aria-label="Mostrar u ocultar código">Ver</button>
+            aria-label="Mostrar u ocultar clave">Ver</button>
         </div>
         <button id="btn-access-unlock" type="submit" class="btn btn-primary access-unlock-btn">
-          Ingresar
+          Entrar como invitado
         </button>
       </form>
 
-      <div class="access-gate-divider" aria-hidden="true"><span>o</span></div>
-
-      <button id="btn-gate-admin-login" type="button" class="btn btn-outline btn-sm access-gate-admin-btn">
-        Entrar como administrador (@KuyenDev)
-      </button>
+      <!-- Modo Cuenta (Nombre, Apellido y contraseña) -->
+      <form id="account-gate-form" class="access-gate-form hidden" autocomplete="on">
+        <p class="access-gate-desc">Inicia sesión con tu nombre, apellido y contraseña personal.</p>
+        <div class="access-name-grid">
+          <div class="field">
+            <label class="field-label" for="gate-nombre-input">Nombre</label>
+            <input id="gate-nombre-input" type="text" maxlength="60" class="input" placeholder="Ej. Franco"
+              autocomplete="given-name" required>
+          </div>
+          <div class="field">
+            <label class="field-label" for="gate-apellido-input">Apellido</label>
+            <input id="gate-apellido-input" type="text" maxlength="60" class="input" placeholder="Ej. Luna"
+              autocomplete="family-name" required>
+          </div>
+        </div>
+        <div class="field">
+          <label class="field-label" for="gate-password-input">Contraseña</label>
+          <div class="access-code-row">
+            <input id="gate-password-input" type="password" maxlength="64" class="input"
+              placeholder="Tu contraseña" autocomplete="current-password" required>
+            <button id="btn-toggle-gate-pwd" type="button" class="btn btn-outline btn-sm"
+              aria-label="Mostrar u ocultar contraseña">Ver</button>
+          </div>
+        </div>
+        <label class="checkbox-row access-remember-row" for="gate-remember-chk">
+          <input id="gate-remember-chk" type="checkbox" checked>
+          <span>Recordar sesión en este dispositivo</span>
+        </label>
+        <button id="btn-account-signin" type="submit" class="btn btn-primary access-unlock-btn">
+          Iniciar sesión
+        </button>
+      </form>
 
       <p class="access-gate-footnote">
-        El acceso se recuerda en tu dispositivo para uso rápido y consulta sin conexión.
+        Tu acceso queda guardado de forma segura para uso rápido y consulta sin conexión.
       </p>
     </div>
   </div>
 
-  <!-- Aplicación principal (consulta pública en modo lectura; edición exclusiva @KuyenDev vía GitHub) -->
+  <!-- Aplicación principal (acceso privado protegido en Cloudflare D1) -->
   <div id="app-shell" class="app-shell hidden">
     <div id="sidebar-backdrop" class="sidebar-backdrop hidden" aria-hidden="true"></div>
 
@@ -202,13 +237,14 @@
 
       <div class="sidebar-footer">
         <div id="static-sidebar-panel" class="guest-sidebar-panel">
-          <div id="sidebar-panel-title" class="guest-badge-title">Modo consulta</div>
+          <div id="sidebar-panel-title" class="guest-badge-title">Invitado</div>
           <div id="sidebar-admin-identity" class="sidebar-admin-identity hidden">
-            <img id="sidebar-admin-avatar" class="admin-avatar" src="./assets/icon-192.png" alt="" width="28"
-              height="28" draggable="false">
-            <div>
-              <strong id="sidebar-admin-handle">@KuyenDev</strong>
-              <span class="sidebar-admin-role">Editor · GitHub</span>
+            <img id="sidebar-admin-avatar" class="admin-avatar hidden" src="./assets/icon-192.png" alt="" width="34"
+              height="34" draggable="false">
+            <span id="sidebar-avatar-initials" class="avatar-initials" aria-hidden="true">SO</span>
+            <div style="min-width: 0;">
+              <strong id="sidebar-admin-handle">Mi cuenta</strong>
+              <span id="sidebar-admin-role" class="sidebar-admin-role">Administrador</span>
             </div>
           </div>
           <p id="sidebar-panel-hint" class="guest-hint is-compact">
@@ -216,6 +252,9 @@
           </p>
           <p class="session-expiry-hint" id="data-updated-hint">Cargando…</p>
           <div class="sidebar-footer-actions">
+            <button id="btn-sidebar-account" type="button" class="btn btn-secondary btn-sm hidden" style="width: 100%;">
+              Mi cuenta y opciones
+            </button>
             <button id="btn-sidebar-login" type="button" class="btn btn-secondary btn-sm" style="width: 100%;">
               Iniciar sesión
             </button>
@@ -253,22 +292,24 @@
         <div class="topbar-actions">
           <span id="offline-pill" class="offline-pill hidden" role="status">Sin conexión</span>
           <span id="dataset-pill" class="readonly-pill hide-xs hidden">Consulta</span>
-          <span id="admin-user-pill" class="admin-user-pill hidden"
-            title="Sesión de administrador verificada con GitHub">
-            <img id="topbar-admin-avatar" class="admin-avatar-xs" src="./assets/icon-192.png" alt="" width="20"
-              height="20" draggable="false">
-            <span id="topbar-admin-handle">@KuyenDev</span>
-          </span>
-          <button id="btn-github-login" type="button" class="btn btn-secondary btn-sm"
-            title="Iniciar sesión con GitHub (@KuyenDev) para editar">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true">
-              <path
-                d="M12 2C6.48 2 2 6.58 2 12.26c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.49 0-.24-.01-.88-.01-1.72-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.9 1.57 2.36 1.12 2.94.86.09-.67.35-1.12.63-1.38-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05A9.38 9.38 0 0 1 12 6.84c.85 0 1.71.12 2.51.35 1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.26 10.26 0 0 0 22 12.26C22 6.58 17.52 2 12 2Z" />
-            </svg>
-            <span class="hide-xs">Administrar</span>
+          <button id="admin-user-pill" type="button" class="admin-user-pill hidden"
+            title="Abrir Mi cuenta y opciones">
+            <img id="topbar-admin-avatar" class="admin-avatar-xs hidden" src="./assets/icon-192.png" alt="" width="22"
+              height="22" draggable="false">
+            <span id="topbar-avatar-initials" class="avatar-initials avatar-initials-xs" aria-hidden="true">SO</span>
+            <span id="topbar-admin-handle" class="hide-xs">Mi cuenta</span>
           </button>
-          <button id="btn-github-logout" type="button" class="btn btn-outline btn-sm hidden"
-            title="Cerrar sesión de administrador">
+          <button id="btn-account-login" type="button" class="btn btn-secondary btn-sm"
+            title="Iniciar sesión con tu cuenta">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"
+              stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+              <circle cx="12" cy="7" r="4" />
+            </svg>
+            <span class="hide-xs">Iniciar sesión</span>
+          </button>
+          <button id="btn-account-logout" type="button" class="btn btn-outline btn-sm hidden"
+            title="Cerrar sesión">
             Salir
           </button>
           <button id="btn-update-app" type="button" class="btn btn-secondary btn-sm hidden"
@@ -325,7 +366,7 @@
           <button id="btn-draft-redo" type="button" class="btn btn-outline btn-xs" disabled
             title="Rehacer cambio (Ctrl+Y)">Rehacer</button>
           <button id="btn-draft-discard" type="button" class="btn btn-outline btn-xs">Descartar</button>
-          <button id="btn-draft-publish" type="button" class="btn btn-primary btn-sm">Publicar en GitHub</button>
+          <button id="btn-draft-publish" type="button" class="btn btn-primary btn-sm">Guardar ahora</button>
         </div>
       </div>
 

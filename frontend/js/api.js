@@ -15,7 +15,6 @@ import {
   queryDataEndpoint,
   replacePublishedSnapshotFromRemote,
 } from './dataStore.js';
-import { fetchRawJsonFromGitHub } from './githubSync.js';
 import { state } from './state.js';
 
 let autoSyncTimer = null;
@@ -171,35 +170,6 @@ export function scheduleCloudAutoSync(delayMs = 450) {
       // El estado de error ya se refleja en state.cloudSync y en el banner de reintento
     });
   }, delayMs);
-}
-
-export async function syncRemoteDataFromGitHub(token) {
-  if (isCloudBackendEnabled()) {
-    return await syncRemoteDataFromCloud({ forceReload: true });
-  }
-  const [categorias, localidades, personas, territorios, congregaciones, salidas, reuniones, meta] = await Promise.all([
-    fetchRawJsonFromGitHub('frontend/data/categorias.json', token),
-    fetchRawJsonFromGitHub('frontend/data/localidades.json', token),
-    fetchRawJsonFromGitHub('frontend/data/personas.json', token),
-    fetchRawJsonFromGitHub('frontend/data/territorios.json', token).catch(() => null),
-    fetchRawJsonFromGitHub('frontend/data/congregaciones_territorios.json', token).catch(() => null),
-    fetchRawJsonFromGitHub('frontend/data/salidas.json', token).catch(() => null),
-    fetchRawJsonFromGitHub('frontend/data/reuniones.json', token).catch(() => null),
-    fetchRawJsonFromGitHub('frontend/data/meta.json', token).catch(() => null),
-  ]);
-  const snapshot = replacePublishedSnapshotFromRemote({
-    categorias: categorias || state.categorias,
-    localidades: Array.isArray(localidades) ? localidades : state.localidades,
-    personas: Array.isArray(personas) ? personas : [],
-    territorios: Array.isArray(territorios) ? territorios : state.territorios,
-    congregaciones: Array.isArray(congregaciones) ? congregaciones : state.congregaciones,
-    salidas: Array.isArray(salidas) ? salidas : state.salidas,
-    reuniones: Array.isArray(reuniones) ? reuniones : state.reuniones,
-    meta,
-  });
-  const active = await getActiveDataset(false);
-  syncStateFromDataset(active);
-  return snapshot;
 }
 
 export async function previewLocalJsonBackup(rawBackup, fileName) {

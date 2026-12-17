@@ -1302,7 +1302,7 @@ export function createPersona(input) {
       etiquetas: parseTagsInput(input.etiquetas),
       historial_visitas: normalizeVisits(input.historial_visitas),
       fecha_dato: today,
-      archivo_fuente: 'Edición web (@KuyenDev)',
+      archivo_fuente: 'Edición web',
       fecha_creacion: now,
       fecha_actualizacion: now,
     };
@@ -1391,7 +1391,7 @@ export function updatePersona(personId, patch) {
     if (patch.historial_visitas !== undefined) target.historial_visitas = normalizeVisits(patch.historial_visitas);
 
     target.fecha_dato = todayIsoDate();
-    target.archivo_fuente = 'Edición web (@KuyenDev)';
+    target.archivo_fuente = 'Edición web';
     target.fecha_actualizacion = nowIso();
     return deepClone(target);
   }, ['personas']);
@@ -1426,7 +1426,7 @@ export function duplicatePersona(personId) {
     copy.fecha_creacion = now;
     copy.fecha_actualizacion = now;
     copy.fecha_dato = todayIsoDate();
-    copy.archivo_fuente = 'Edición web (@KuyenDev)';
+    copy.archivo_fuente = 'Edición web';
     snap.personas.push(copy);
     return deepClone(copy);
   }, ['personas']);
@@ -1458,7 +1458,7 @@ export function addPersonaVisit(personId, visitData) {
       target.proxima_accion = String(visitData.proxima_accion).trim();
     }
     target.fecha_dato = todayIsoDate();
-    target.archivo_fuente = 'Edición web (@KuyenDev)';
+    target.archivo_fuente = 'Edición web';
     target.fecha_actualizacion = nowIso();
     return deepClone(target);
   }, ['personas']);
@@ -1513,7 +1513,7 @@ export function bulkUpdatePersonas(ids, patch) {
         p.etiquetas = parseTagsInput([...asArray(p.etiquetas), patch.addTag]);
       }
       p.fecha_dato = today;
-      p.archivo_fuente = 'Edición web (@KuyenDev)';
+      p.archivo_fuente = 'Edición web';
       p.fecha_actualizacion = now;
       updated += 1;
     }
@@ -1594,7 +1594,7 @@ export function mergePersonas(keepId, removeId) {
     keep.etiquetas = parseTagsInput([...asArray(keep.etiquetas), ...asArray(rem.etiquetas)]);
     keep.historial_visitas = normalizeVisits([...asArray(keep.historial_visitas), ...asArray(rem.historial_visitas)]);
     keep.fecha_dato = todayIsoDate();
-    keep.archivo_fuente = 'Edición web (@KuyenDev)';
+    keep.archivo_fuente = 'Edición web';
     keep.fecha_actualizacion = nowIso();
 
     snap.meta.eliminados = asArray(snap.meta.eliminados);
@@ -1626,7 +1626,7 @@ export function createLocalidad(input) {
       longitud: asCoord(input.longitud),
       activa: input.activa === 0 || input.activa === false ? 0 : 1,
       fecha_dato: todayIsoDate(),
-      archivo_fuente: 'Edición web (@KuyenDev)',
+      archivo_fuente: 'Edición web',
       fecha_creacion: now,
       fecha_actualizacion: now,
     };
@@ -1656,7 +1656,7 @@ export function updateLocalidad(locId, patch) {
     if (patch.longitud !== undefined) loc.longitud = asCoord(patch.longitud);
     if (patch.activa !== undefined) loc.activa = patch.activa ? 1 : 0;
     loc.fecha_dato = todayIsoDate();
-    loc.archivo_fuente = 'Edición web (@KuyenDev)';
+    loc.archivo_fuente = 'Edición web';
     loc.fecha_actualizacion = nowIso();
 
     if (renamed) {
@@ -1715,7 +1715,7 @@ export function renameSectorInLocalidad(localidadId, oldSector, newSector) {
       if (normalizeText(p.sector) === cleanOld) {
         p.sector = cleanNew;
         p.fecha_dato = today;
-        p.archivo_fuente = 'Edición web (@KuyenDev)';
+        p.archivo_fuente = 'Edición web';
         p.fecha_actualizacion = now;
         count += 1;
       }
@@ -1757,7 +1757,7 @@ export function createTerritorio(input) {
       activo: input.activo === 0 || input.activo === false ? 0 : 1,
       coordenadas: coords.map((pt) => [asCoord(pt[0]), asCoord(pt[1])]),
       fecha_dato: todayIsoDate(),
-      archivo_fuente: 'Edición web (@KuyenDev)',
+      archivo_fuente: 'Edición web',
       fecha_creacion: now,
       fecha_actualizacion: now,
     };
@@ -1796,7 +1796,7 @@ export function updateTerritorio(terrId, patch) {
       zone.coordenadas = patch.coordenadas.map((pt) => [asCoord(pt[0]), asCoord(pt[1])]);
     }
     zone.fecha_dato = todayIsoDate();
-    zone.archivo_fuente = 'Edición web (@KuyenDev)';
+    zone.archivo_fuente = 'Edición web';
     zone.fecha_actualizacion = nowIso();
     return deepClone(zone);
   });
