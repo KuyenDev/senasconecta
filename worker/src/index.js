@@ -13,9 +13,9 @@ const ALLOWED_ORIGINS = new Set([
   'https://kuyendev.github.io',
 ]);
 
-const GUEST_TTL_SEC = 90 * 24 * 60 * 60;          // 90 días para teléfonos en modo invitado
-const USER_REMEMBER_TTL_SEC = 30 * 24 * 60 * 60;  // 30 días para cuentas recordadas
-const USER_SESSION_TTL_SEC = 24 * 60 * 60;        // 24 horas para sesiones temporales
+const GUEST_TTL_SEC = 4 * 60 * 60;                 // 4 horas (acceso temporal de invitado)
+const USER_REMEMBER_TTL_SEC = 365 * 24 * 60 * 60;  // 1 año (sesión definitiva en el dispositivo)
+const USER_SESSION_TTL_SEC = 24 * 60 * 60;         // 24 horas para sesiones temporales
 const RATE_LIMIT_MAX_ATTEMPTS = 8;
 const RATE_LIMIT_WINDOW_SEC = 15 * 60;            // 15 minutos
 const PBKDF2_ITERATIONS = 100000;

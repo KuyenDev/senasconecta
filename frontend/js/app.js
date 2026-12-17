@@ -530,8 +530,8 @@ async function syncDataAndRender(routeName = getRouteFromHash(), pushHash = fals
   }
 }
 
-function setAccessGateTab(mode = 'guest') {
-  const isAccount = mode === 'account';
+function setAccessGateTab(mode = 'account') {
+  const isAccount = mode !== 'guest';
   gateTabGuest?.classList?.toggle('is-active', !isAccount);
   gateTabGuest?.setAttribute?.('aria-selected', String(!isAccount));
   gateTabAccount?.classList?.toggle('is-active', isAccount);
@@ -554,7 +554,7 @@ function showAppShell() {
   appShell?.classList?.remove('hidden');
 }
 
-function showAccessGate(errorMessage = '', tab = 'guest') {
+function showAccessGate(errorMessage = '', tab = 'account') {
   runActiveViewCleanup();
   closeModal();
   bootScreen?.classList?.add('hidden');
@@ -574,7 +574,7 @@ function showAccessGate(errorMessage = '', tab = 'guest') {
   if (gatePasswordInput) gatePasswordInput.value = '';
 }
 
-function lockToAccessGate(reasonMessage = '', tab = 'guest') {
+function lockToAccessGate(reasonMessage = '', tab = 'account') {
   clearCloudSession({ keepCachedDataset: false });
   clearLoadedDataset();
   dataLoaded = false;
@@ -955,8 +955,8 @@ function bindEvents() {
   btnSidebarAccount?.addEventListener('click', openAccountOptionsFlow);
 
   btnSidebarLock?.addEventListener('click', () => {
-    lockToAccessGate('', 'guest');
-    showToast('Acceso bloqueado en este dispositivo.', 'info');
+    lockToAccessGate('', 'account');
+    showToast('Saliste del modo invitado.', 'info');
   });
 
   gateTabGuest?.addEventListener('click', () => setAccessGateTab('guest'));
@@ -1003,7 +1003,7 @@ function bindEvents() {
         isAdmin: false,
         token: session.token,
         user: null,
-        remember: true,
+        remember: false,
       };
       accessCodeInput.value = '';
       showAppShell();
@@ -1259,8 +1259,8 @@ async function bootstrap() {
     }
 
     const session = loadCloudSession();
-    if (!session?.token) {
-      showAccessGate('', 'guest');
+    if (!session?.token || session.isGuest) {
+      showAccessGate('', 'account');
       return;
     }
 

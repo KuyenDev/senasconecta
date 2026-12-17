@@ -43,33 +43,17 @@
       <p class="boot-claim">Territorio · Comunicación · Predicación</p>
 
       <div class="access-gate-tabs" role="tablist" aria-label="Tipo de acceso">
-        <button id="gate-tab-guest" type="button" role="tab" aria-selected="true"
-          class="access-gate-tab is-active">Invitado</button>
-        <button id="gate-tab-account" type="button" role="tab" aria-selected="false"
-          class="access-gate-tab">Mi cuenta</button>
+        <button id="gate-tab-account" type="button" role="tab" aria-selected="true"
+          class="access-gate-tab is-active">Iniciar sesión</button>
+        <button id="gate-tab-guest" type="button" role="tab" aria-selected="false"
+          class="access-gate-tab">Invitado</button>
       </div>
 
       <div id="access-gate-error" class="alert alert-error hidden" role="alert"></div>
 
-      <!-- Modo Invitado (clave compartida) -->
-      <form id="access-gate-form" class="access-gate-form" autocomplete="off">
-        <p class="access-gate-desc">Ingresa la clave de invitado para consultar fichas, programas y territorios.</p>
-        <label class="sr-only" for="access-code-input">Clave de invitado</label>
-        <div class="access-code-row">
-          <input id="access-code-input" type="password" inputmode="numeric" maxlength="32"
-            class="input access-code-input" placeholder="Clave de invitado" autocomplete="one-time-code"
-            spellcheck="false" required>
-          <button id="btn-toggle-code-visibility" type="button" class="btn btn-outline btn-sm"
-            aria-label="Mostrar u ocultar clave">Ver</button>
-        </div>
-        <button id="btn-access-unlock" type="submit" class="btn btn-primary access-unlock-btn">
-          Entrar como invitado
-        </button>
-      </form>
-
-      <!-- Modo Cuenta (Nombre, Apellido y contraseña) -->
-      <form id="account-gate-form" class="access-gate-form hidden" autocomplete="on">
-        <p class="access-gate-desc">Inicia sesión con tu nombre, apellido y contraseña personal.</p>
+      <!-- Modo Cuenta (definitivo en el dispositivo) -->
+      <form id="account-gate-form" class="access-gate-form" autocomplete="on">
+        <p class="access-gate-desc">Inicia sesión con tu nombre, apellido y contraseña.</p>
         <div class="access-name-grid">
           <div class="field">
             <label class="field-label" for="gate-nombre-input">Nombre</label>
@@ -93,15 +77,31 @@
         </div>
         <label class="checkbox-row access-remember-row" for="gate-remember-chk">
           <input id="gate-remember-chk" type="checkbox" checked>
-          <span>Recordar sesión en este dispositivo</span>
+          <span>Mantener sesión iniciada en este dispositivo</span>
         </label>
         <button id="btn-account-signin" type="submit" class="btn btn-primary access-unlock-btn">
           Iniciar sesión
         </button>
       </form>
 
+      <!-- Modo Invitado (temporal: se vuelve a pedir al entrar otra vez) -->
+      <form id="access-gate-form" class="access-gate-form hidden" autocomplete="off">
+        <p class="access-gate-desc">Acceso temporal con la clave de invitado. Se volverá a pedir al ingresar de nuevo.</p>
+        <label class="sr-only" for="access-code-input">Clave de invitado</label>
+        <div class="access-code-row">
+          <input id="access-code-input" type="password" inputmode="numeric" maxlength="32"
+            class="input access-code-input" placeholder="Clave de invitado" autocomplete="one-time-code"
+            spellcheck="false" required>
+          <button id="btn-toggle-code-visibility" type="button" class="btn btn-outline btn-sm"
+            aria-label="Mostrar u ocultar clave">Ver</button>
+        </div>
+        <button id="btn-access-unlock" type="submit" class="btn btn-primary access-unlock-btn">
+          Entrar como invitado
+        </button>
+      </form>
+
       <p class="access-gate-footnote">
-        Tu acceso queda guardado de forma segura para uso rápido y consulta sin conexión.
+        Solo el inicio de sesión con usuario queda guardado en el dispositivo. El acceso de invitado es solo por esta visita.
       </p>
     </div>
   </div>

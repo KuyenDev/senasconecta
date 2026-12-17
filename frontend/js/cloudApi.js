@@ -16,6 +16,9 @@ const SESSION_TEMP_KEY = 'senas_osorno_cloud_session_temp_v1';
 const DATASET_CACHE_KEY = 'senas_osorno_cloud_dataset_v1';
 const REQUEST_TIMEOUT_MS = 18000;
 
+// Sesión de invitado estrictamente en memoria (se pierde al recargar o volver a entrar)
+let ephemeralGuestSession = null;
+
 export function isCloudBackendEnabled() {
   if (typeof window === 'undefined' || !window.location) return false;
   const { protocol, hostname, search } = window.location;
@@ -39,11 +42,11 @@ function getStorage(kind = 'local') {
 }
 
 export function loadCloudSession() {
+  const nowSec = Math.floor(Date.now() / 1000);
   const sources = [
     { store: getStorage('session'), key: SESSION_TEMP_KEY, remember: false },
     { store: getStorage('local'), key: SESSION_LOCAL_KEY, remember: true },
   ];
-  const nowSec = Math.floor(Date.now() / 1000);
   for (const src of sources) {
     if (!src.store) continue;
     try {
@@ -51,15 +54,21 @@ export function loadCloudSession() {
       if (!raw) continue;
       const parsed = JSON.parse(raw);
       if (!parsed || typeof parsed.token !== 'string' || !parsed.token) continue;
+      const isGuest = parsed.isGuest === true || (!parsed.user && parsed.role !== 'admin');
+      // Las sesiones de invitado nunca deben quedar recordadas entre visitas
+      if (isGuest) {
+        src.store.removeItem(src.key);
+        getStorage('local')?.removeItem(DATASET_CACHE_KEY);
+        continue;
+      }
       if (parsed.exp && Number(parsed.exp) <= nowSec) {
         src.store.removeItem(src.key);
         continue;
       }
-      const isGuest = parsed.isGuest === true || (!parsed.user && parsed.role !== 'admin');
       return {
         token: parsed.token,
-        role: parsed.role === 'admin' ? 'admin' : isGuest ? 'guest' : 'member',
-        isGuest,
+        role: parsed.role === 'admin' ? 'admin' : 'member',
+        isGuest: false,
         user: parsed.user || null,
         exp: Number(parsed.exp || 0),
         remember: src.remember,
@@ -67,6 +76,13 @@ export function loadCloudSession() {
     } catch {
       // Ignorar sesión corrupta
     }
+  }
+  if (ephemeralGuestSession) {
+    if (ephemeralGuestSession.exp && Number(ephemeralGuestSession.exp) <= nowSec) {
+      ephemeralGuestSession = null;
+      return null;
+    }
+    return ephemeralGuestSession;
   }
   return null;
 }
@@ -83,10 +99,32 @@ export function saveCloudSession({
   const local = getStorage('local');
   const session = getStorage('session');
   const finalExp = exp || (expiresIn ? Math.floor(Date.now() / 1000) + Number(expiresIn) : 0);
+
+  if (isGuest) {
+    // Invitado vive solo en memoria durante esta visita y borra cualquier caché local
+    ephemeralGuestSession = {
+      token,
+      role: 'guest',
+      isGuest: true,
+      user: null,
+      exp: finalExp,
+      remember: false,
+    };
+    try {
+      local?.removeItem(SESSION_LOCAL_KEY);
+      session?.removeItem(SESSION_TEMP_KEY);
+      local?.removeItem(DATASET_CACHE_KEY);
+    } catch {
+      // Ignorar
+    }
+    return;
+  }
+
+  ephemeralGuestSession = null;
   const record = JSON.stringify({
     token,
-    role: role === 'admin' ? 'admin' : isGuest ? 'guest' : 'member',
-    isGuest: Boolean(isGuest),
+    role: role === 'admin' ? 'admin' : 'member',
+    isGuest: false,
     user: user || null,
     exp: finalExp,
     savedAt: new Date().toISOString(),
@@ -106,11 +144,11 @@ export function saveCloudSession({
 
 export function updateStoredCloudSession({ token, expiresIn, user } = {}) {
   const current = loadCloudSession();
-  if (!current) return;
+  if (!current || current.isGuest) return;
   saveCloudSession({
     token: token || current.token,
     role: user?.role || current.role,
-    isGuest: current.isGuest,
+    isGuest: false,
     user: user !== undefined ? user : current.user,
     expiresIn: expiresIn || 0,
     exp: expiresIn ? 0 : current.exp,
@@ -119,6 +157,7 @@ export function updateStoredCloudSession({ token, expiresIn, user } = {}) {
 }
 
 export function clearCloudSession({ keepCachedDataset = false } = {}) {
+  ephemeralGuestSession = null;
   try {
     getStorage('local')?.removeItem(SESSION_LOCAL_KEY);
     getStorage('session')?.removeItem(SESSION_TEMP_KEY);
@@ -246,7 +285,7 @@ export async function unlockWithGroupCode(code) {
     isGuest: true,
     user: null,
     expiresIn: data.expiresIn,
-    remember: true,
+    remember: false,
   });
   return {
     token: data.token,
@@ -386,15 +425,17 @@ export async function deleteAdminUser({ token, userId } = {}) {
 }
 
 export async function fetchCloudDataset({ token, forceReload = false } = {}) {
-  const sessionToken = token || loadCloudSession()?.token;
+  const session = loadCloudSession();
+  const sessionToken = token || session?.token;
+  const isGuestSession = Boolean(session?.isGuest);
   if (!sessionToken) {
-    const err = new Error('Ingresa como invitado o inicia sesión para ver los datos.');
+    const err = new Error('Inicia sesión o ingresa la clave de invitado para ver los datos.');
     err.status = 401;
     err.code = 'UNAUTHORIZED';
     throw err;
   }
 
-  const cached = loadCachedCloudDataset();
+  const cached = isGuestSession ? null : loadCachedCloudDataset();
   const headers = {};
   if (!forceReload && cached?.etag) {
     headers['If-None-Match'] = cached.etag;
@@ -410,7 +451,9 @@ export async function fetchCloudDataset({ token, forceReload = false } = {}) {
       return { dataset: cached.dataset, etag: res.etag || cached.etag, fromCache: true };
     }
     if (res.data) {
-      saveCachedCloudDataset(res.data, res.etag);
+      if (!isGuestSession) {
+        saveCachedCloudDataset(res.data, res.etag);
+      }
       return { dataset: res.data, etag: res.etag, fromCache: false };
     }
   } catch (err) {
