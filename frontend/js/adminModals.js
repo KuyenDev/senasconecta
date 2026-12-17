@@ -22,6 +22,7 @@ import {
   updateOwnProfile,
 } from './cloudApi.js';
 import { closeModal, openModal, showToast } from './components.js';
+import { getCurrentPositionResilient } from './geolocation.js';
 import {
   addPersonaVisit,
   bulkUpdatePersonas,
@@ -1085,33 +1086,26 @@ export function openPersonFormModal({
     type: 'button',
     className: 'btn btn-secondary btn-xs',
     text: 'Usar mi GPS actual',
-    onClick: () => {
-      if (typeof navigator === 'undefined' || !navigator.geolocation) {
-        showToast('Tu navegador no admite geolocalización GPS.', 'error');
-        return;
-      }
+    onClick: async () => {
       btnUseGps.disabled = true;
       btnUseGps.textContent = 'Obteniendo GPS…';
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          btnUseGps.disabled = false;
-          btnUseGps.textContent = 'Usar mi GPS actual';
-          applyCoordsToInputs(pos.coords.latitude, pos.coords.longitude, true);
-          if (pickerMap && window.L) {
-            const pt = [pos.coords.latitude, pos.coords.longitude];
-            if (pickerMarker) pickerMarker.setLatLng(pt);
-            else pickerMarker = window.L.marker(pt, { draggable: true }).addTo(pickerMap);
-            pickerMap.setView(pt, 16);
-          }
-          showToast('Ubicación GPS capturada.', 'success');
-        },
-        () => {
-          btnUseGps.disabled = false;
-          btnUseGps.textContent = 'Usar mi GPS actual';
-          showToast('No se pudo obtener tu ubicación GPS (verifica permisos).', 'error');
-        },
-        { enableHighAccuracy: true, timeout: 10000 }
-      );
+      try {
+        const point = await getCurrentPositionResilient();
+        btnUseGps.disabled = false;
+        btnUseGps.textContent = 'Usar mi GPS actual';
+        applyCoordsToInputs(point.lat, point.lng, true);
+        if (pickerMap && window.L) {
+          const pt = [point.lat, point.lng];
+          if (pickerMarker) pickerMarker.setLatLng(pt);
+          else pickerMarker = window.L.marker(pt, { draggable: true }).addTo(pickerMap);
+          pickerMap.setView(pt, 16);
+        }
+        showToast('Ubicación GPS capturada.', 'success');
+      } catch (err) {
+        btnUseGps.disabled = false;
+        btnUseGps.textContent = 'Usar mi GPS actual';
+        showToast(err?.userMessage || 'No se pudo obtener tu ubicación GPS (verifica permisos).', 'error');
+      }
     },
   });
 

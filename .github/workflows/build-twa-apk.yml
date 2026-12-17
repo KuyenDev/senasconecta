@@ -12,7 +12,7 @@ on:
       version_name:
         description: "Versión visible de la app (ej. 1.0.0)"
         required: false
-        default: "1.1.0"
+        default: "1.2.0"
         type: string
       publish_release:
         description: "Publicar/actualizar enlace directo en GitHub Releases (android-latest)"
@@ -66,7 +66,7 @@ jobs:
           TWA_KEY_ALIAS: ${{ secrets.TWA_KEY_ALIAS }}
           TWA_KEY_PASSWORD: ${{ secrets.TWA_KEY_PASSWORD }}
           TWA_VERSION_CODE: ${{ github.run_number }}
-          TWA_VERSION_NAME: ${{ inputs.version_name || '1.1.0' }}
+          TWA_VERSION_NAME: ${{ inputs.version_name || '1.2.0' }}
         run: |
           gradle -p android-twa assembleRelease --no-daemon --stacktrace
           APK_IN="android-twa/app/build/outputs/apk/release/app-release.apk"
@@ -97,7 +97,7 @@ jobs:
         if: ${{ github.event_name == 'push' || inputs.publish_release != 'false' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION_NAME: ${{ inputs.version_name || '1.1.0' }}
+          VERSION_NAME: ${{ inputs.version_name || '1.2.0' }}
         run: |
           TAG="android-latest"
           NOTES="APK Android (Trusted Web Activity) de **Señas Osorno** (v${VERSION_NAME}, build #${GITHUB_RUN_NUMBER}).

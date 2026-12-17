@@ -1,3 +1,5 @@
 -keep class com.google.androidbrowserhelper.** { *; }
 -keep class io.github.kuyendev.senasosorno.** { *; }
+-keep class com.google.android.gms.location.** { *; }
+-keep class com.google.android.gms.tasks.** { *; }
 -dontwarn com.google.android.gms.**

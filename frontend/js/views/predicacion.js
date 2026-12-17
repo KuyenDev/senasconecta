@@ -29,6 +29,7 @@ import {
   toggleTerritorioManzana,
   updateSalida,
 } from '../dataStore.js';
+import { getCurrentPositionResilient, watchLivePosition } from '../geolocation.js';
 import { icon } from '../icons.js';
 import { loadLeafletAssets } from '../leafletLoader.js';
 import { renderPendingProposalsBanner } from '../proposalsPanel.js';
@@ -300,8 +301,15 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
   let territoryGpsLayer = null;
   let territoryExpanded = false;
   let userLocation = null;
+  let territoryGpsWatch = null;
+
+  function stopTerritoryGpsWatch() {
+    territoryGpsWatch?.stop?.();
+    territoryGpsWatch = null;
+  }
 
   function destroyTerritoryMap() {
+    stopTerritoryGpsWatch();
     document.removeEventListener('keydown', handleTerritoryEscape);
     document.body?.classList?.remove('map-expanded-open');
     territoryExpanded = false;
@@ -2242,30 +2250,29 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
 
     btnExpand.addEventListener('click', () => setTerritoryMapExpanded(!territoryExpanded));
 
-    btnMyGps.addEventListener('click', () => {
-      if (typeof navigator === 'undefined' || !navigator.geolocation) {
-        showToast('Tu navegador no admite GPS.', 'error');
-        return;
-      }
+    btnMyGps.addEventListener('click', async () => {
       btnMyGps.disabled = true;
       btnMyGpsLabel.textContent = 'Ubicando…';
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          btnMyGps.disabled = false;
-          btnMyGpsLabel.textContent = 'GPS activo';
-          btnMyGps.classList.remove('btn-outline');
-          btnMyGps.classList.add('btn-primary');
-          userLocation = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+      try {
+        const point = await getCurrentPositionResilient();
+        btnMyGps.disabled = false;
+        btnMyGpsLabel.textContent = 'GPS activo';
+        btnMyGps.classList.remove('btn-outline');
+        btnMyGps.classList.add('btn-primary');
+        userLocation = point;
+        renderGpsOnTerritoryMap();
+        territoryMap?.setView([userLocation.lat, userLocation.lng], 17);
+
+        stopTerritoryGpsWatch();
+        territoryGpsWatch = watchLivePosition((livePoint) => {
+          userLocation = livePoint;
           renderGpsOnTerritoryMap();
-          territoryMap?.setView([userLocation.lat, userLocation.lng], 17);
-        },
-        () => {
-          btnMyGps.disabled = false;
-          btnMyGpsLabel.textContent = 'Mi GPS';
-          showToast('No se pudo obtener tu ubicación GPS.', 'error');
-        },
-        { enableHighAccuracy: true, timeout: 10000 }
-      );
+        });
+      } catch (err) {
+        btnMyGps.disabled = false;
+        btnMyGpsLabel.textContent = userLocation ? 'GPS activo' : 'Mi GPS';
+        showToast(err?.userMessage || 'No se pudo obtener tu ubicación GPS.', 'error');
+      }
     });
 
     const isRealBrowser =

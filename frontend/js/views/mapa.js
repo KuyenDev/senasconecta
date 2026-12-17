@@ -15,6 +15,7 @@ import {
   showToast,
 } from '../components.js';
 import { normalizeText, suggestTerritoryForPoint, updatePersona } from '../dataStore.js';
+import { getCurrentPositionResilient, watchLivePosition } from '../geolocation.js';
 import { icon } from '../icons.js';
 import { loadLeafletAssets } from '../leafletLoader.js';
 import { state } from '../state.js';
@@ -661,11 +662,24 @@ export async function renderMapaView(container, { navigateTo }) {
     }
   }
 
+  let gpsWatchHandle = null;
+
+  function stopGpsWatch() {
+    gpsWatchHandle?.stop?.();
+    gpsWatchHandle = null;
+  }
+
   function renderUserLocationPin() {
     if (!mapInstance || !userLocationLayer || !window.L) return;
     userLocationLayer.clearLayers();
     if (!userLocation) return;
     const L = window.L;
+    const accuracyMeters = Number.isFinite(userLocation.accuracy)
+      ? Math.max(20, Math.min(250, userLocation.accuracy))
+      : 80;
+    const popupLabel = Number.isFinite(userLocation.accuracy)
+      ? `Tu ubicación actual (~${userLocation.accuracy} m)`
+      : 'Tu ubicación actual (GPS)';
     L.circleMarker([userLocation.lat, userLocation.lng], {
       radius: 10,
       color: '#ffffff',
@@ -673,10 +687,10 @@ export async function renderMapaView(container, { navigateTo }) {
       fillOpacity: 1,
       weight: 3,
     })
-      .bindPopup('Tu ubicación actual (GPS)')
+      .bindPopup(popupLabel)
       .addTo(userLocationLayer);
     L.circle([userLocation.lat, userLocation.lng], {
-      radius: 120,
+      radius: accuracyMeters,
       color: '#2563eb',
       fillColor: '#2563eb',
       fillOpacity: 0.12,
@@ -1380,35 +1394,34 @@ export async function renderMapaView(container, { navigateTo }) {
     renderBoundaryPolygons();
   });
 
-  btnMyGps.addEventListener('click', () => {
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      showToast('Tu navegador no admite geolocalización GPS.', 'error');
-      return;
-    }
+  btnMyGps.addEventListener('click', async () => {
     btnMyGps.disabled = true;
     btnMyGpsLabel.textContent = 'Ubicando…';
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        btnMyGps.disabled = false;
-        btnMyGpsLabel.textContent = 'GPS activo';
-        btnMyGps.classList.remove('btn-outline');
-        btnMyGps.classList.add('btn-primary');
-        userLocation = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-        sortByDistance = true;
-        if (!mapInstance && isRealBrowser) await activateMap();
+    try {
+      const point = await getCurrentPositionResilient();
+      btnMyGps.disabled = false;
+      btnMyGpsLabel.textContent = 'GPS activo';
+      btnMyGps.classList.remove('btn-outline');
+      btnMyGps.classList.add('btn-primary');
+      userLocation = point;
+      sortByDistance = true;
+      if (!mapInstance && isRealBrowser) await activateMap();
+      renderUserLocationPin();
+      renderUbicacionesList();
+      renderMapMarkers(false);
+      mapInstance?.setView([userLocation.lat, userLocation.lng], 15);
+      showToast('Ubicación GPS activa. Listado ordenado por cercanía.', 'success');
+
+      stopGpsWatch();
+      gpsWatchHandle = watchLivePosition((livePoint) => {
+        userLocation = livePoint;
         renderUserLocationPin();
-        renderUbicacionesList();
-        renderMapMarkers(false);
-        mapInstance?.setView([userLocation.lat, userLocation.lng], 14);
-        showToast('Ubicación GPS activa. Listado ordenado por cercanía.', 'success');
-      },
-      () => {
-        btnMyGps.disabled = false;
-        btnMyGpsLabel.textContent = 'Mi GPS';
-        showToast('No se pudo leer tu ubicación GPS.', 'error');
-      },
-      { enableHighAccuracy: true, timeout: 10000 }
-    );
+      });
+    } catch (err) {
+      btnMyGps.disabled = false;
+      btnMyGpsLabel.textContent = userLocation ? 'GPS activo' : 'Mi GPS';
+      showToast(err?.userMessage || 'No se pudo leer tu ubicación GPS.', 'error');
+    }
   });
 
   selLoc.addEventListener('change', () => {
@@ -1632,6 +1645,7 @@ export async function renderMapaView(container, { navigateTo }) {
   }
 
   return () => {
+    stopGpsWatch();
     debouncedMapSearch.cancel();
     detachGlobalExpandListeners();
     if (mapInstance) {

@@ -3,7 +3,7 @@ plugins {
 }
 
 def twaVersionCode = (project.findProperty('twaVersionCode') ?: System.getenv('TWA_VERSION_CODE') ?: '1') as Integer
-def twaVersionName = (project.findProperty('twaVersionName') ?: System.getenv('TWA_VERSION_NAME') ?: '1.1.0') as String
+def twaVersionName = (project.findProperty('twaVersionName') ?: System.getenv('TWA_VERSION_NAME') ?: '1.2.0') as String
 
 android {
     namespace 'io.github.kuyendev.senasosorno'
@@ -76,6 +76,8 @@ android {
 }
 
 dependencies {
-    implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.7.4'
+    implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.8.0'
     implementation 'com.google.androidbrowserhelper:locationdelegation:1.1.2'
+    implementation 'com.google.android.gms:play-services-location:21.3.0'
+    implementation 'androidx.core:core:1.13.1'
 }

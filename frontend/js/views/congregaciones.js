@@ -30,6 +30,7 @@ import {
   updateCongregacion,
   updateCongregacionTerritorio,
 } from '../dataStore.js';
+import { getCurrentPositionResilient, watchLivePosition } from '../geolocation.js';
 import { icon } from '../icons.js';
 import { loadLeafletAssets } from '../leafletLoader.js';
 import { state } from '../state.js';
@@ -1912,29 +1913,35 @@ export async function renderCongregacionesView(container) {
     renderMapPolygons(getActiveCong(), false);
   });
 
-  btnFindMyTerr.addEventListener('click', () => {
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      showToast('Tu navegador no admite GPS.', 'error');
-      return;
-    }
+  let gpsWatchHandle = null;
+
+  function stopGpsWatch() {
+    gpsWatchHandle?.stop?.();
+    gpsWatchHandle = null;
+  }
+
+  btnFindMyTerr.addEventListener('click', async () => {
     btnFindMyTerr.disabled = true;
     btnFindMyTerrLabel.textContent = 'Ubicando…';
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        btnFindMyTerr.disabled = false;
-        btnFindMyTerrLabel.textContent = '¿Dónde estoy?';
-        userLocation = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-        if (!mapInstance && isRealBrowser) await activateMap();
+    try {
+      const point = await getCurrentPositionResilient();
+      btnFindMyTerr.disabled = false;
+      btnFindMyTerrLabel.textContent = '¿Dónde estoy?';
+      userLocation = point;
+      if (!mapInstance && isRealBrowser) await activateMap();
+      renderUserGps(getActiveCong());
+      mapInstance?.setView([userLocation.lat, userLocation.lng], 16);
+
+      stopGpsWatch();
+      gpsWatchHandle = watchLivePosition((livePoint) => {
+        userLocation = livePoint;
         renderUserGps(getActiveCong());
-        mapInstance?.setView([userLocation.lat, userLocation.lng], 16);
-      },
-      () => {
-        btnFindMyTerr.disabled = false;
-        btnFindMyTerrLabel.textContent = '¿Dónde estoy?';
-        showToast('No se pudo obtener tu ubicación GPS.', 'error');
-      },
-      { enableHighAccuracy: true, timeout: 10000 }
-    );
+      });
+    } catch (err) {
+      btnFindMyTerr.disabled = false;
+      btnFindMyTerrLabel.textContent = '¿Dónde estoy?';
+      showToast(err?.userMessage || 'No se pudo obtener tu ubicación GPS.', 'error');
+    }
   });
 
   const debouncedCongSearch = debounce(() => {
@@ -2072,6 +2079,7 @@ export async function renderCongregacionesView(container) {
   }
 
   return () => {
+    stopGpsWatch();
     debouncedCongSearch.cancel();
     document.removeEventListener('keydown', handleExpandEscape);
     document.body?.classList?.remove('map-expanded-open');
