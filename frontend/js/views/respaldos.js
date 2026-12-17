@@ -35,6 +35,7 @@ import {
 } from '../dataStore.js';
 import { icon } from '../icons.js';
 import { state } from '../state.js';
+import { createUserAvatarNode, resolveAssignedUser } from '../userDirectory.js';
 import {
   clearNode,
   createBadge,
@@ -694,6 +695,7 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
             userFormMsg.className = 'alert alert-info';
             userFormMsg.textContent = `Cuenta creada para ${nombre} ${apellido}.`;
             showToast(`Cuenta de ${nombre} ${apellido} creada.`, 'success');
+            syncRemoteDataFromCloud({ forceReload: true }).catch(() => {});
             loadUsersList();
             loadAuditHistory();
           } catch (err) {
@@ -728,7 +730,7 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
                   el(
                     'div',
                     { style: { display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 } },
-                    el('span', { className: 'avatar-initials avatar-initials-xs', text: u.initials || 'SO' }),
+                    createUserAvatarNode(resolveAssignedUser({ usuarioId: u.id, name: u.fullName }), 'sm'),
                     el(
                       'div',
                       { style: { minWidth: 0 } },
@@ -788,6 +790,7 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
                                 try {
                                   await deleteAdminUser({ token: state.auth.token, userId: u.id });
                                   showToast(`Cuenta de ${u.fullName} eliminada.`, 'info');
+                                  syncRemoteDataFromCloud({ forceReload: true }).catch(() => {});
                                   loadUsersList();
                                   loadAuditHistory();
                                 } catch (err) {

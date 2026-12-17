@@ -49,6 +49,7 @@ export function syncStateFromDataset(dataset) {
   state.congregaciones = dataset.congregaciones || [];
   state.salidas = dataset.salidas || [];
   state.reuniones = dataset.reuniones || [];
+  state.usuarios = dataset.usuarios || [];
   state.meta = dataset.meta || null;
   state.previewMode = isPreviewActive();
   state.previewLabel = state.previewMode ? (dataset.meta?.fuentes_excel?.[0] || 'Archivo local') : null;

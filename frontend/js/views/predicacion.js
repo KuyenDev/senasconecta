@@ -31,6 +31,7 @@ import {
 import { icon } from '../icons.js';
 import { loadLeafletAssets } from '../leafletLoader.js';
 import { state } from '../state.js';
+import { createUserPicker, renderUserChip } from '../userDirectory.js';
 import { renderReunionesSection } from './reunionesPanel.js';
 import {
   appendBatch,
@@ -520,7 +521,18 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
               })
             )
           : null,
-        salida.encargado ? el('div', {}, el('span', { className: 'detail-label', text: 'Capitán / encargado' }), el('span', { className: 'detail-val', text: salida.encargado })) : null
+        salida.encargado || salida.encargado_usuario_id
+          ? el(
+              'div',
+              {},
+              el('span', { className: 'detail-label', text: 'Encargado' }),
+              el(
+                'span',
+                { className: 'detail-val' },
+                renderUserChip({ usuarioId: salida.encargado_usuario_id, name: salida.encargado, size: 'md' })
+              )
+            )
+          : null
       ),
       visitListSection,
       salida.notas
@@ -627,6 +639,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
                             markTerritorioCompletado(salida.congregacion_id, terr.id, {
                               fecha: salida.fecha || todayIsoDate(),
                               encargado: salida.encargado || undefined,
+                              encargado_usuario_id: salida.encargado_usuario_id || null,
                             });
                             await refreshReferenceData(false);
                             closeModal();
@@ -664,6 +677,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
                 markTerritorioCompletado(salida.congregacion_id, terr.id, {
                   fecha: salida.fecha || todayIsoDate(),
                   encargado: salida.encargado || undefined,
+                  encargado_usuario_id: salida.encargado_usuario_id || null,
                 });
                 await refreshReferenceData(false);
                 closeModal();
@@ -982,12 +996,12 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       value: existing?.punto_mapa_url || '',
       placeholder: 'Link opcional de Google Maps del punto de encuentro',
     });
-    const inEncargado = el('input', {
+    const encargadoPicker = createUserPicker({
       id: 'sal-encargado',
-      type: 'text',
-      className: 'input',
-      value: existing?.encargado || '',
-      placeholder: 'Ej. Fabián Martínez',
+      initialUsuarioId: existing?.encargado_usuario_id || null,
+      initialName: existing?.encargado || '',
+      emptyLabel: 'Sin asignar / Por definir',
+      placeholder: 'Nombre del hermano encargado…',
     });
     const inNotas = el('textarea', {
       id: 'sal-notas',
@@ -1073,6 +1087,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
         errorBox.classList.add('hidden');
         try {
           const tipo = tipoChips.getValue();
+          const chosenEncargado = encargadoPicker.getValue();
           const payload = {
             fecha: inFecha.value,
             hora: inHora.value,
@@ -1083,7 +1098,8 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
             territorio_id: tipo === 'datos_sordos' ? '' : selTerr.value,
             personas_ids: tipo === 'datos_sordos' ? Array.from(selectedPersonaIds) : [],
             estado: estadoChips.getValue(),
-            encargado: inEncargado.value.trim(),
+            encargado: chosenEncargado.nombre,
+            encargado_usuario_id: chosenEncargado.usuario_id,
             notas: inNotas.value.trim(),
           };
           if (isEdit) {
@@ -1103,7 +1119,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       },
     });
 
-    const hasOptional = Boolean(existing?.punto_mapa_url || existing?.encargado || existing?.notas);
+    const hasOptional = Boolean(existing?.punto_mapa_url || existing?.encargado || existing?.encargado_usuario_id || existing?.notas);
 
     openModal({
       title: isEdit ? 'Editar salida de predicación' : 'Programar salida de predicación',
@@ -1148,7 +1164,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
             'div',
             { style: { display: 'grid', gap: '10px' } },
             el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-punto-url', text: 'Google Maps del punto de encuentro' }), inPuntoUrl),
-            el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-encargado', text: 'Capitán / encargado' }), inEncargado),
+            el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-encargado', text: 'Encargado (cuenta de usuario)' }), encargadoPicker.node),
             el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-notas', text: 'Notas' }), inNotas)
           )
         )
@@ -1995,8 +2011,12 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
         el('div', { className: 'outing-fact' }, icon('clock', { size: 15 }), el('strong', { text: salida.hora || '—' })),
         el('div', { className: 'outing-fact' }, icon('pin', { size: 15 }), el('span', { text: formatOutingPointLabel(salida) })),
         el('div', { className: 'outing-fact' }, icon(isDatosSordos ? 'users' : 'map', { size: 15 }), el('span', { text: formatOutingTargetLabel(salida) })),
-        salida.encargado
-          ? el('div', { className: 'outing-fact' }, icon('user', { size: 15 }), el('span', { text: salida.encargado }))
+        salida.encargado || salida.encargado_usuario_id
+          ? el(
+              'div',
+              { className: 'outing-fact' },
+              renderUserChip({ usuarioId: salida.encargado_usuario_id, name: salida.encargado, size: 'sm' })
+            )
           : null
       ),
       pills.length ? el('div', { className: 'outing-pills' }, ...pills) : null,
@@ -2072,6 +2092,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
                   markTerritorioCompletado(salida.congregacion_id, terr.id, {
                     fecha: salida.fecha || todayIsoDate(),
                     encargado: salida.encargado || undefined,
+                    encargado_usuario_id: salida.encargado_usuario_id || null,
                   });
                   await refreshReferenceData(false);
                   showToast(`${terr.nombre} marcado como completado.`, 'success');

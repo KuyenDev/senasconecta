@@ -41,6 +41,7 @@ import {
 import { icon } from './icons.js';
 import { loadLeafletAssets } from './leafletLoader.js';
 import { state } from './state.js';
+import { syncUserInDirectory } from './userDirectory.js';
 import {
   clearNode,
   createBadge,
@@ -471,6 +472,7 @@ export function openAccountSettingsModal({ onUpdated, onOpenSecurity } = {}) {
           avatar_data: draftAvatar,
         });
         state.auth.user = updatedUser;
+        syncUserInDirectory(updatedUser);
         avatarInitials.textContent = updatedUser.initials || 'SO';
         profileAlert.className = 'alert alert-info';
         profileAlert.textContent = 'Perfil y foto actualizados correctamente.';

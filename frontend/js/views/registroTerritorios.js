@@ -25,6 +25,7 @@ import {
 } from '../dataStore.js';
 import { icon } from '../icons.js';
 import { state } from '../state.js';
+import { createUserPicker, renderUserChip } from '../userDirectory.js';
 import {
   appendBatch,
   clearNode,
@@ -694,12 +695,12 @@ export async function renderRegistroTerritoriosView(container, { navigateTo } = 
       className: 'input',
       value: terr.fecha_ultimo_trabajo || '',
     });
-    const inEncargado = el('input', {
+    const encargadoPicker = createUserPicker({
       id: 'reg-encargado',
-      type: 'text',
-      className: 'input',
-      value: terr.encargado || '',
-      placeholder: 'Ej. Fabián Martínez',
+      initialUsuarioId: terr.encargado_usuario_id || null,
+      initialName: terr.encargado || '',
+      emptyLabel: 'Sin asignar',
+      placeholder: 'Nombre de quien lo trabajó…',
     });
     const inNotas = el('textarea', {
       id: 'reg-notas',
@@ -736,7 +737,7 @@ export async function renderRegistroTerritoriosView(container, { navigateTo } = 
           )
         )
       ),
-      el('div', { className: 'field', style: { marginTop: '8px' } }, el('label', { className: 'field-label', for: 'reg-encargado', text: 'Capitán / quién trabajó' }), inEncargado),
+      el('div', { className: 'field', style: { marginTop: '8px' } }, el('label', { className: 'field-label', for: 'reg-encargado', text: 'Encargado (cuenta de usuario)' }), encargadoPicker.node),
       el('div', { className: 'field', style: { marginTop: '8px' } }, el('label', { className: 'field-label', for: 'reg-notas', text: 'Notas / pendientes' }), inNotas),
       el(
         'div',
@@ -761,9 +762,11 @@ export async function renderRegistroTerritoriosView(container, { navigateTo } = 
                 type: 'button',
                 className: 'btn btn-secondary btn-sm',
                 onClick: async () => {
+                  const encVal = encargadoPicker.getValue();
                   markTerritorioCompletado(cong.id, terr.id, {
                     fecha: inFecha.value || todayIsoDate(),
-                    encargado: inEncargado.value.trim(),
+                    encargado: encVal.nombre,
+                    encargado_usuario_id: encVal.usuario_id,
                     notas: inNotas.value.trim(),
                   });
                   await refreshReferenceData(false);
@@ -780,10 +783,12 @@ export async function renderRegistroTerritoriosView(container, { navigateTo } = 
           className: 'btn btn-primary btn-sm',
           text: 'Guardar cambios',
           onClick: async () => {
+            const encVal = encargadoPicker.getValue();
             updateCongregacionTerritorio(cong.id, terr.id, {
               estado: selEstado.value,
               fecha_ultimo_trabajo: inFecha.value,
-              encargado: inEncargado.value.trim(),
+              encargado: encVal.nombre,
+              encargado_usuario_id: encVal.usuario_id,
               notas: inNotas.value.trim(),
             });
             await refreshReferenceData(false);
@@ -1245,11 +1250,13 @@ export async function renderRegistroTerritoriosView(container, { navigateTo } = 
           icon('grid', { size: 13 }),
           el('span', { text: mzSummary })
         ),
-        terr.encargado || terr.notas
+        terr.encargado || terr.encargado_usuario_id || terr.notas
           ? el(
               'div',
               { className: 'reg-terr-notes-line' },
-              terr.encargado ? el('span', { className: 'reg-note-item' }, icon('user', { size: 12 }), el('span', { text: terr.encargado })) : null,
+              terr.encargado || terr.encargado_usuario_id
+                ? el('span', { className: 'reg-note-item' }, renderUserChip({ usuarioId: terr.encargado_usuario_id, name: terr.encargado, size: 'xs' }))
+                : null,
               terr.notas ? el('span', { className: 'reg-note-item' }, icon('tag', { size: 12 }), el('span', { text: terr.notas })) : null
             )
           : null

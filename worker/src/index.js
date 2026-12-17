@@ -383,8 +383,28 @@ async function logAudit(env, actor, action, details = '') {
     .run();
 }
 
+async function bumpDatasetRevision(env) {
+  const now = new Date().toISOString();
+  const existingMetaRow = await env.DB.prepare("SELECT value_json FROM kv_store WHERE key = 'meta'").first();
+  const prevMeta = existingMetaRow
+    ? JSON.parse(existingMetaRow.value_json)
+    : { app: 'senasconecta', grupo: 'Grupo Señas Osorno', revision: 0 };
+  const nextRevision = Number(prevMeta.revision || 0) + 1;
+  const nextMeta = {
+    ...prevMeta,
+    revision: nextRevision,
+    ultima_actualizacion: now,
+    actualizado_en: now,
+    almacenamiento: 'cloudflare-d1',
+  };
+  await env.DB.prepare("INSERT OR REPLACE INTO kv_store (key, value_json, updated_at) VALUES ('meta', ?, ?)")
+    .bind(JSON.stringify(nextMeta), now)
+    .run();
+  return nextRevision;
+}
+
 async function readFullDataset(env) {
-  const [kvRes, locRes, perRes, terRes, congRes, salRes, reuRes] = await env.DB.batch([
+  const [kvRes, locRes, perRes, terRes, congRes, salRes, reuRes, usrRes] = await env.DB.batch([
     env.DB.prepare("SELECT key, value_json FROM kv_store WHERE key IN ('categorias', 'meta')"),
     env.DB.prepare('SELECT data_json FROM localidades ORDER BY id ASC'),
     env.DB.prepare('SELECT data_json FROM personas ORDER BY id ASC'),
@@ -392,6 +412,9 @@ async function readFullDataset(env) {
     env.DB.prepare('SELECT data_json FROM congregaciones ORDER BY LOWER(nombre) ASC'),
     env.DB.prepare('SELECT data_json FROM salidas ORDER BY fecha ASC'),
     env.DB.prepare('SELECT data_json FROM reuniones ORDER BY fecha ASC'),
+    env.DB.prepare(
+      'SELECT id, nombre, apellido, role, avatar_data FROM usuarios WHERE activo = 1 ORDER BY LOWER(nombre) ASC, LOWER(apellido) ASC'
+    ),
   ]);
 
   let categorias = {};
@@ -407,6 +430,7 @@ async function readFullDataset(env) {
   const congregaciones = (congRes.results || []).map((r) => JSON.parse(r.data_json));
   const salidas = (salRes.results || []).map((r) => JSON.parse(r.data_json));
   const reuniones = (reuRes.results || []).map((r) => JSON.parse(r.data_json));
+  const usuarios = (usrRes.results || []).map((r) => serializeUser(r));
 
   const revision = Number(meta?.revision || 1);
   return {
@@ -419,6 +443,7 @@ async function readFullDataset(env) {
       congregaciones,
       salidas,
       reuniones,
+      usuarios,
       meta: {
         ...(meta || { app: 'senasconecta', grupo: 'Grupo Señas Osorno' }),
         revision,
@@ -431,6 +456,7 @@ async function readFullDataset(env) {
           territorios_congregaciones: congregaciones.reduce((s, c) => s + (Array.isArray(c.territorios) ? c.territorios.length : 0), 0),
           salidas: salidas.length,
           reuniones: reuniones.length,
+          usuarios: usuarios.length,
         },
       },
     },
@@ -517,7 +543,7 @@ async function handleAccountSignIn(request, env, origin) {
 
   const loginKey = buildLoginKey(nombre, apellido);
   const row = await env.DB.prepare(
-    'SELECT id, nombre, apellido, login_key, role, password_salt, password_hash, password_enc, password_iv, avatar_data, token_version, activo FROM usuarios WHERE login_key = ? AND activo = 1'
+    'SELECT id, nombre, apellido, login_key, role, password_salt, password_hash, password_enc, password_iv, initial_password_enc, initial_password_iv, avatar_data, token_version, activo FROM usuarios WHERE login_key = ? AND activo = 1'
   )
     .bind(loginKey)
     .first();
@@ -540,12 +566,21 @@ async function handleAccountSignIn(request, env, origin) {
     return jsonResponse({ error: 'Servidor de sesiones no configurado.' }, 503, origin);
   }
 
-  // Si la cuenta recién migrada aún no tiene la bóveda AES-256-GCM poblada, cifrarla ahora
+  // Si la cuenta recién creada aún no tiene la bóveda AES-256-GCM poblada, cifrarla ahora
   if (!row.password_enc || !row.password_iv) {
     const vault = await encryptVaultSecret(password, env.SESSION_SIGNING_SECRET);
-    await env.DB.prepare('UPDATE usuarios SET password_enc = ?, password_iv = ?, updated_at = ? WHERE id = ?')
-      .bind(vault.encHex, vault.ivHex, new Date().toISOString(), Number(row.id))
-      .run();
+    if (row.role === 'member' && (!row.initial_password_enc || !row.initial_password_iv)) {
+      const initVault = await encryptVaultSecret(password, env.SESSION_SIGNING_SECRET);
+      await env.DB.prepare(
+        'UPDATE usuarios SET password_enc = ?, password_iv = ?, initial_password_enc = ?, initial_password_iv = ?, updated_at = ? WHERE id = ?'
+      )
+        .bind(vault.encHex, vault.ivHex, initVault.encHex, initVault.ivHex, new Date().toISOString(), Number(row.id))
+        .run();
+    } else {
+      await env.DB.prepare('UPDATE usuarios SET password_enc = ?, password_iv = ?, updated_at = ? WHERE id = ?')
+        .bind(vault.encHex, vault.ivHex, new Date().toISOString(), Number(row.id))
+        .run();
+    }
   }
 
   await clearRateLimit(env, ipHash);
@@ -609,6 +644,7 @@ async function handleUpdateOwnProfile(request, env, session, origin) {
     .bind(Number(session.uid))
     .first();
   const user = serializeUser(updatedRow);
+  await bumpDatasetRevision(env);
   await logAudit(env, user.fullName, 'update_profile', 'Actualizó perfil / foto de usuario');
   return jsonResponse({ ok: true, user }, 200, origin);
 }
@@ -781,6 +817,7 @@ async function handleCreateUser(request, env, session, origin) {
     .bind(loginKey)
     .first();
 
+  await bumpDatasetRevision(env);
   await logAudit(
     env,
     session.user?.fullName || 'Administrador',
@@ -866,6 +903,7 @@ async function handleDeleteUser(userId, env, session, origin) {
     return jsonResponse({ error: 'Usuario no encontrado.' }, 404, origin);
   }
   await env.DB.prepare('DELETE FROM usuarios WHERE id = ?').bind(targetId).run();
+  await bumpDatasetRevision(env);
   await logAudit(
     env,
     session.user?.fullName || 'Administrador',

@@ -6,6 +6,7 @@ export const state = {
   congregaciones: [],
   salidas: [],
   reuniones: [],
+  usuarios: [],
   meta: null,
   personasFilterPreset: null,
   mapActionPreset: null,

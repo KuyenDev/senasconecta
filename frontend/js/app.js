@@ -937,6 +937,9 @@ function bindEvents() {
       openAccountSettingsModal({
         onUpdated: async () => {
           updateDatasetMetaUi();
+          if (dataLoaded) {
+            await navigateTo(state.currentRoute, false);
+          }
         },
         onOpenSecurity: () => {
           navigateTo('respaldos', true);

@@ -14,6 +14,7 @@ import {
 } from '../components.js';
 import { getInitials, icon } from '../icons.js';
 import { state } from '../state.js';
+import { renderUserChip } from '../userDirectory.js';
 import {
   clearNode,
   el,
@@ -187,7 +188,9 @@ export async function renderDashboardView(container, { navigateTo }) {
             'div',
             { className: 'home-next-outing-main' },
             el('strong', { text: `${formatDate(proxSalida.fecha)} · ${proxSalida.hora}` }),
-            proxSalida.encargado ? el('span', { text: ` · ${proxSalida.encargado}` }) : null,
+            proxSalida.encargado || proxSalida.encargado_usuario_id
+              ? renderUserChip({ usuarioId: proxSalida.encargado_usuario_id, name: proxSalida.encargado, size: 'xs', inline: true })
+              : null,
             el('span', {
               text: /^\s*(por definir|sin definir|pendiente|a confirmar|por confirmar)\s*$/i.test(proxSalida.punto_encuentro || '')
                 ? ' · Punto de salida por definir'

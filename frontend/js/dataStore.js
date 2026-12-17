@@ -81,6 +81,7 @@ function cloneSnapshotSelective(snap, touchedKeys = null) {
     congregaciones: snap.congregaciones,
     salidas: snap.salidas,
     reuniones: snap.reuniones,
+    usuarios: snap.usuarios || [],
     meta: deepClone(snap.meta),
   };
   for (const key of touchedKeys) {
@@ -93,6 +94,11 @@ function cloneSnapshotSelective(snap, touchedKeys = null) {
 
 function nowIso() {
   return new Date().toISOString().replace(/\.\d{3}Z$/, '.000Z');
+}
+
+function asPositiveIntOrNull(value) {
+  const num = Number(value);
+  return Number.isInteger(num) && num > 0 ? num : null;
 }
 
 function asArray(value, fallback = []) {
@@ -232,6 +238,7 @@ function normalizeCongTerritorio(t, idx, congId) {
         fecha: String(h.fecha).slice(0, 10),
         tipo: h.tipo === 'parcial' ? 'parcial' : 'completado',
         encargado: String(h.encargado ?? '').trim(),
+        encargado_usuario_id: asPositiveIntOrNull(h.encargado_usuario_id),
         notas: String(h.notas ?? '').trim(),
       };
       if (Number.isFinite(Number(h.manzanas_completadas))) {
@@ -258,6 +265,7 @@ function normalizeCongTerritorio(t, idx, congId) {
     manzanas,
     estado,
     encargado: String(t.encargado ?? '').trim(),
+    encargado_usuario_id: asPositiveIntOrNull(t.encargado_usuario_id),
     fecha_ultimo_trabajo: String(t.fecha_ultimo_trabajo ?? '').slice(0, 10),
     notas: String(t.notas ?? '').trim(),
   };
@@ -341,6 +349,7 @@ function normalizeSalida(s, idx) {
     territorio_id: tipo === 'datos_sordos' ? '' : String(s.territorio_id ?? '').trim(),
     personas_ids: tipo === 'datos_sordos' ? normalizeSalidaPersonasIds(s.personas_ids) : [],
     encargado: String(s.encargado ?? '').trim(),
+    encargado_usuario_id: asPositiveIntOrNull(s.encargado_usuario_id),
     notas: String(s.notas ?? '').trim(),
     estado,
     fecha_creacion: String(s.fecha_creacion ?? '').trim(),
@@ -354,8 +363,9 @@ function normalizeReunionRoleRows(raw) {
     .map((item) => ({
       parte: String(item.parte ?? '').trim(),
       persona: String(item.persona ?? '').trim(),
+      usuario_id: asPositiveIntOrNull(item.usuario_id),
     }))
-    .filter((item) => item.parte || item.persona);
+    .filter((item) => item.parte || item.persona || item.usuario_id);
 }
 
 function normalizeReunion(r, idx) {
@@ -386,12 +396,16 @@ function normalizeReunion(r, idx) {
     zoom_clave: String(r.zoom_clave ?? '').trim(),
     discurso_tipo,
     discurso_orador: String(r.discurso_orador ?? '').trim(),
+    discurso_orador_usuario_id: asPositiveIntOrNull(r.discurso_orador_usuario_id),
     discurso_titulo: String(r.discurso_titulo ?? '').trim(),
     interpretes: normalizeReunionRoleRows(r.interpretes),
     equipo_tecnico: {
       video: String(eq.video ?? '').trim(),
+      video_usuario_id: asPositiveIntOrNull(eq.video_usuario_id),
       audio_zoom: String(eq.audio_zoom ?? '').trim(),
+      audio_zoom_usuario_id: asPositiveIntOrNull(eq.audio_zoom_usuario_id),
       acomodador: String(eq.acomodador ?? '').trim(),
+      acomodador_usuario_id: asPositiveIntOrNull(eq.acomodador_usuario_id),
     },
     asignaciones: normalizeReunionRoleRows(r.asignaciones),
     notas: String(r.notas ?? '').trim(),
@@ -466,6 +480,22 @@ export function normalizeSnapshot(raw) {
   const congregaciones = asArray(raw.congregaciones).map((c, idx) => normalizeCongregacion(c, idx));
   const salidas = asArray(raw.salidas).map((s, idx) => normalizeSalida(s, idx));
   const reuniones = asArray(raw.reuniones).map((r, idx) => normalizeReunion(r, idx));
+  const usuarios = asArray(raw.usuarios)
+    .filter((u) => u && typeof u === 'object' && asPositiveIntOrNull(u.id))
+    .map((u) => {
+      const nombre = String(u.nombre ?? '').trim();
+      const apellido = String(u.apellido ?? '').trim();
+      const full = String(u.fullName ?? `${nombre} ${apellido}`).trim();
+      return {
+        id: Number(u.id),
+        nombre,
+        apellido,
+        fullName: full,
+        initials: String(u.initials ?? '').trim() || `${nombre[0] || ''}${apellido[0] || ''}`.toUpperCase() || 'SO',
+        role: u.role === 'admin' ? 'admin' : 'member',
+        avatar_data: String(u.avatar_data ?? '').trim(),
+      };
+    });
 
   const rawMeta = raw.meta && typeof raw.meta === 'object' ? deepClone(raw.meta) : {};
   const meta = {
@@ -490,7 +520,7 @@ export function normalizeSnapshot(raw) {
     },
   };
 
-  return { categorias, localidades, personas, territorios, congregaciones, salidas, reuniones, meta };
+  return { categorias, localidades, personas, territorios, congregaciones, salidas, reuniones, usuarios, meta };
 }
 
 function getSafeLocalStorage() {
@@ -2059,6 +2089,7 @@ export function updateCongregacionTerritorio(congId, terrId, patch) {
       terr.estado = patch.estado;
     }
     if (patch.encargado !== undefined) terr.encargado = String(patch.encargado).trim();
+    if (patch.encargado_usuario_id !== undefined) terr.encargado_usuario_id = asPositiveIntOrNull(patch.encargado_usuario_id);
     if (patch.fecha_ultimo_trabajo !== undefined) terr.fecha_ultimo_trabajo = String(patch.fecha_ultimo_trabajo).slice(0, 10);
     if (patch.notas !== undefined) terr.notas = String(patch.notas).trim();
     if (Array.isArray(patch.manzanas)) {
@@ -2101,6 +2132,7 @@ export function updateCongregacionTerritorio(congId, terrId, patch) {
         fecha: fechaComp,
         tipo: 'completado',
         encargado: terr.encargado,
+        encargado_usuario_id: terr.encargado_usuario_id || null,
         notas: terr.notas,
         ...(mzTotal ? { manzanas_completadas: mzDone, manzanas_total: mzTotal } : {}),
       });
@@ -2123,6 +2155,7 @@ export function markTerritorioCompletado(congId, terrId, opts = {}) {
     const completarManzanas = opts.completarManzanas !== false;
 
     if (opts.encargado !== undefined) terr.encargado = String(opts.encargado).trim();
+    if (opts.encargado_usuario_id !== undefined) terr.encargado_usuario_id = asPositiveIntOrNull(opts.encargado_usuario_id);
     if (opts.notas !== undefined) terr.notas = String(opts.notas).trim();
     if (opts.sector !== undefined) terr.sector = String(opts.sector).trim();
 
@@ -2144,6 +2177,7 @@ export function markTerritorioCompletado(congId, terrId, opts = {}) {
         fecha,
         tipo: 'completado',
         encargado: terr.encargado,
+        encargado_usuario_id: terr.encargado_usuario_id || null,
         notas: opts.historialNotas !== undefined ? opts.historialNotas : terr.notas,
         ...(mzTotal ? { manzanas_completadas: mzDone, manzanas_total: mzTotal } : {}),
       });
@@ -2489,6 +2523,7 @@ export function createSalida(input = {}) {
       territorio_id: terr ? terr.id : '',
       personas_ids: personasIds,
       encargado: String(input.encargado ?? '').trim(),
+      encargado_usuario_id: asPositiveIntOrNull(input.encargado_usuario_id),
       notas: String(input.notas ?? '').trim(),
       estado: ['programada', 'realizada', 'cancelada'].includes(input.estado) ? input.estado : 'programada',
       fecha_creacion: now,
@@ -2593,6 +2628,10 @@ export function updateSalida(salidaId, patch = {}) {
       territorio_id: terr ? terr.id : '',
       personas_ids: personasIds,
       encargado: patch.encargado !== undefined ? String(patch.encargado).trim() : prev.encargado,
+      encargado_usuario_id:
+        patch.encargado_usuario_id !== undefined
+          ? asPositiveIntOrNull(patch.encargado_usuario_id)
+          : prev.encargado_usuario_id ?? null,
       notas: patch.notas !== undefined ? String(patch.notas).trim() : prev.notas,
       estado,
       fecha_actualizacion: nowIso(),

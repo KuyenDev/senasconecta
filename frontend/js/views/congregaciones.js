@@ -33,6 +33,7 @@ import {
 import { icon } from '../icons.js';
 import { loadLeafletAssets } from '../leafletLoader.js';
 import { state } from '../state.js';
+import { createUserPicker, renderUserChip } from '../userDirectory.js';
 import {
   appendBatch,
   clearNode,
@@ -880,12 +881,12 @@ export async function renderCongregacionesView(container) {
         value: terr.sector || '',
         placeholder: 'Ej. Rahue Bajo, Población Bellavista…',
       });
-      const inEncargado = el('input', {
+      const encargadoPicker = createUserPicker({
         id: 'td-encargado',
-        type: 'text',
-        className: 'input',
-        value: terr.encargado || '',
-        placeholder: 'Nombre de quien lo está trabajando',
+        initialUsuarioId: terr.encargado_usuario_id || null,
+        initialName: terr.encargado || '',
+        emptyLabel: 'Sin asignar',
+        placeholder: 'Nombre de quien lo está trabajando…',
       });
       const inFecha = el('input', {
         id: 'td-fecha',
@@ -914,7 +915,7 @@ export async function renderCongregacionesView(container) {
         el(
           'div',
           { className: 'form-grid-2', style: { marginTop: '8px' } },
-          el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'td-encargado', text: 'Asignado / Publicador' }), inEncargado),
+          el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'td-encargado', text: 'Asignado (cuenta de usuario)' }), encargadoPicker.node),
           el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'td-fecha', text: 'Última fecha trabajada' }), inFecha)
         ),
         el(
@@ -967,10 +968,12 @@ export async function renderCongregacionesView(container) {
                   className: 'btn btn-outline btn-xs',
                   text: 'Marcar hoy completado',
                   onClick: async () => {
+                    const encVal = encargadoPicker.getValue();
                     markTerritorioCompletado(cong.id, terr.id, {
                       fecha: inFecha.value || todayIsoDate(),
                       sector: inSector.value.trim(),
-                      encargado: inEncargado.value.trim(),
+                      encargado: encVal.nombre,
+                      encargado_usuario_id: encVal.usuario_id,
                       notas: inNotas.value.trim(),
                     });
                     await refreshReferenceData(false);
@@ -984,10 +987,12 @@ export async function renderCongregacionesView(container) {
               className: 'btn btn-primary btn-xs',
               text: 'Guardar cambios',
               onClick: async () => {
+                const encVal = encargadoPicker.getValue();
                 updateCongregacionTerritorio(cong.id, terr.id, {
                   estado: selEstado.value,
                   sector: inSector.value.trim(),
-                  encargado: inEncargado.value.trim(),
+                  encargado: encVal.nombre,
+                  encargado_usuario_id: encVal.usuario_id,
                   fecha_ultimo_trabajo: inFecha.value,
                   notas: inNotas.value.trim(),
                 });
@@ -1000,7 +1005,7 @@ export async function renderCongregacionesView(container) {
           )
         )
       );
-    } else if (terr.sector || terr.encargado || terr.fecha_ultimo_trabajo || terr.notas) {
+    } else if (terr.sector || terr.encargado || terr.encargado_usuario_id || terr.fecha_ultimo_trabajo || terr.notas) {
       adminEditSection = el(
         'div',
         { className: 'form-section' },
@@ -1009,7 +1014,14 @@ export async function renderCongregacionesView(container) {
           'div',
           { className: 'detail-grid' },
           terr.sector ? el('div', { className: 'detail-item' }, el('span', { className: 'detail-label', text: 'Sector' }), el('span', { className: 'detail-val', text: terr.sector })) : null,
-          terr.encargado ? el('div', { className: 'detail-item' }, el('span', { className: 'detail-label', text: 'Asignado a' }), el('span', { className: 'detail-val', text: terr.encargado })) : null,
+          terr.encargado || terr.encargado_usuario_id
+            ? el(
+                'div',
+                { className: 'detail-item' },
+                el('span', { className: 'detail-label', text: 'Asignado a' }),
+                el('span', { className: 'detail-val' }, renderUserChip({ usuarioId: terr.encargado_usuario_id, name: terr.encargado, size: 'sm' }))
+              )
+            : null,
           terr.fecha_ultimo_trabajo ? el('div', { className: 'detail-item' }, el('span', { className: 'detail-label', text: 'Último trabajo' }), el('span', { className: 'detail-val', text: formatDate(terr.fecha_ultimo_trabajo) })) : null
         ),
         terr.notas ? el('p', { style: { marginTop: '8px', fontSize: '0.9rem' }, text: terr.notas }) : null

@@ -5228,6 +5228,141 @@ button.admin-user-pill:hover {
   border-color: #4e96cf;
 }
 
+/* ---------- Chips de usuario asignado y selector con foto ---------- */
+
+.user-assign-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+  vertical-align: middle;
+}
+
+.user-assign-chip.is-inline {
+  padding: 2px 9px 2px 3px;
+  border-radius: 999px;
+  background: var(--bg-soft);
+  border: 1px solid var(--border-subtle);
+}
+
+.user-assign-chip.is-inline.is-linked {
+  background: var(--brand-sky);
+  border-color: var(--border-accent);
+}
+
+.user-chip-prefix {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.user-chip-avatar {
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1.5px solid var(--border-accent);
+  background: var(--bg-paper);
+}
+
+.user-chip-avatar.is-xs,
+.user-chip-initials.is-xs {
+  width: 20px;
+  height: 20px;
+  font-size: 0.62rem;
+}
+
+.user-chip-avatar.is-sm,
+.user-chip-initials.is-sm {
+  width: 24px;
+  height: 24px;
+  font-size: 0.7rem;
+}
+
+.user-chip-avatar.is-md,
+.user-chip-initials.is-md {
+  width: 28px;
+  height: 28px;
+  font-size: 0.76rem;
+}
+
+.user-chip-initials {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--brand-navy);
+  color: #ffffff;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  flex-shrink: 0;
+}
+
+.user-chip-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.user-chip-name {
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.user-assign-chip.is-xs .user-chip-name {
+  font-size: 0.82rem;
+}
+
+.user-picker-wrap {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.user-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.user-picker-preview {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.user-picker-select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.user-picker-custom {
+  width: 100%;
+}
+
+.reunion-pill-user {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+[data-theme="dark"] .user-assign-chip.is-inline.is-linked {
+  background: rgba(53, 116, 168, 0.22);
+  border-color: rgba(78, 150, 207, 0.42);
+}
+
+[data-theme="dark"] .user-chip-initials {
+  background: #245a8d;
+  color: #ffffff;
+}
+
 .access-gate-form {
   display: grid;
   gap: 12px;
