@@ -74,6 +74,7 @@ class FrontendStaticE2ETests(unittest.TestCase):
                 'js/leafletLoader.js',
                 'js/views/congregaciones.js',
                 'js/views/predicacion.js',
+                'js/views/registroTerritorios.js',
                 'data/categorias.json',
                 'data/localidades.json',
                 'data/personas.json',

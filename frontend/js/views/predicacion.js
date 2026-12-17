@@ -21,6 +21,8 @@ import {
 import {
   createSalida,
   deleteSalida,
+  markTerritorioCompletado,
+  reopenTerritorio,
   setTerritorioManzanas,
   toggleTerritorioManzana,
   updateSalida,
@@ -36,6 +38,7 @@ import {
   formatDate,
   fullName,
   pointInPolygon,
+  todayIsoDate,
 } from '../utils.js';
 
 let adminModalsPromise = null;
@@ -385,6 +388,22 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
           ? el('div', {}, el('span', { className: 'detail-label', text: 'Personas sordas en el sector' }), el('span', { className: 'detail-val', text: deafCount ? `${deafCount} registrada(s)` : 'Sin registros en este territorio' }))
           : null,
         mzTotal > 0 ? el('div', {}, el('span', { className: 'detail-label', text: 'Manzanas' }), el('span', { className: 'detail-val', text: `${mzDone} de ${mzTotal} revisadas` })) : null,
+        terr
+          ? el(
+              'div',
+              {},
+              el('span', { className: 'detail-label', text: 'Estado del territorio' }),
+              el('span', {
+                className: 'detail-val',
+                text:
+                  terr.estado === 'completado'
+                    ? `Completado${terr.fecha_ultimo_trabajo ? ` (${formatDate(terr.fecha_ultimo_trabajo)})` : ''}`
+                    : terr.estado === 'en_progreso'
+                      ? `En progreso (${mzDone}/${mzTotal} mz)`
+                      : 'Pendiente',
+              })
+            )
+          : null,
         salida.encargado ? el('div', {}, el('span', { className: 'detail-label', text: 'Capitán / encargado' }), el('span', { className: 'detail-val', text: salida.encargado })) : null
       ),
       salida.notas
@@ -451,6 +470,60 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
               type: 'button',
               className: 'btn btn-secondary btn-sm',
               onClick: async () => {
+                if (terr && terr.estado !== 'completado') {
+                  openModal({
+                    title: 'Finalizar salida de predicación',
+                    size: 'sm',
+                    body: el(
+                      'div',
+                      { style: { display: 'grid', gap: '10px' } },
+                      el('p', {
+                        style: { margin: 0 },
+                        text: `¿También se completó ${terr.nombre} (${salida.congregacion_nombre}) en esta salida?`,
+                      }),
+                      el('p', {
+                        className: 'field-hint',
+                        style: { margin: 0 },
+                        text: 'Si quedaron manzanas pendientes, marca solo la salida y podrás ajustar las manzanas después en Control de territorios.',
+                      })
+                    ),
+                    footer: [
+                      el('button', {
+                        type: 'button',
+                        className: 'btn btn-outline btn-sm',
+                        text: 'Solo la salida',
+                        onClick: async () => {
+                          updateSalida(salida.id, { estado: 'realizada' });
+                          await refreshReferenceData(false);
+                          closeModal();
+                          showToast('Salida marcada como realizada.', 'success');
+                          await refreshAndRender();
+                        },
+                      }),
+                      el(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'btn btn-primary btn-sm',
+                          onClick: async () => {
+                            updateSalida(salida.id, { estado: 'realizada' });
+                            markTerritorioCompletado(salida.congregacion_id, terr.id, {
+                              fecha: salida.fecha || todayIsoDate(),
+                              encargado: salida.encargado || undefined,
+                            });
+                            await refreshReferenceData(false);
+                            closeModal();
+                            showToast(`Salida realizada y ${terr.nombre} marcado como completado.`, 'success');
+                            await refreshAndRender();
+                          },
+                        },
+                        icon('checkCircle', { size: 14 }),
+                        el('span', { text: 'Salida y territorio completado' })
+                      ),
+                    ],
+                  });
+                  return;
+                }
                 updateSalida(salida.id, { estado: 'realizada' });
                 await refreshReferenceData(false);
                 closeModal();
@@ -460,6 +533,29 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
             },
             icon('checkCircle', { size: 14 }),
             el('span', { text: 'Realizada' })
+          )
+        );
+      }
+      if (terr && terr.estado !== 'completado') {
+        footer.push(
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn-secondary btn-sm',
+              onClick: async () => {
+                markTerritorioCompletado(salida.congregacion_id, terr.id, {
+                  fecha: salida.fecha || todayIsoDate(),
+                  encargado: salida.encargado || undefined,
+                });
+                await refreshReferenceData(false);
+                closeModal();
+                showToast(`${terr.nombre} marcado como completado en el registro.`, 'success');
+                await refreshAndRender();
+              },
+            },
+            icon('check', { size: 14 }),
+            el('span', { text: 'Completar territorio' })
           )
         );
       }
@@ -609,11 +705,26 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
         return;
       }
       const mzTotal = (terr.manzanas || []).length;
+      const mzDone = (terr.manzanas || []).filter((m) => m.completada).length;
       const deafCount = (terr.personas_dentro || []).length;
+      const statusText =
+        terr.estado === 'completado'
+          ? `Completado${terr.fecha_ultimo_trabajo ? ` · ${formatDate(terr.fecha_ultimo_trabajo)}` : ''}`
+          : terr.estado === 'en_progreso'
+            ? `En progreso (${mzTotal - mzDone} mz pend.)`
+            : terr.fecha_ultimo_trabajo
+              ? `Pendiente · últ. ${formatDate(terr.fecha_ultimo_trabajo)}`
+              : 'Pendiente · sin visitas';
       terrPreview.appendChild(
         el(
           'div',
           { className: 'outing-preview-chips' },
+          el(
+            'span',
+            { className: `status-chip ${terr.estado === 'completado' ? 'badge-success' : terr.estado === 'en_progreso' ? 'badge-info' : 'badge-warning'}` },
+            icon(terr.estado === 'completado' ? 'checkCircle' : 'clock', { size: 12 }),
+            el('span', { text: statusText })
+          ),
           el(
             'span',
             { className: `comm-chip ${deafCount ? 'is-lsch' : 'is-muted'}` },
@@ -1218,14 +1329,56 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
                 : 'Aún no hay manzanas numeradas definidas para este territorio',
           })
         ),
-        imgSrc
-          ? el('button', {
-              type: 'button',
-              className: 'btn btn-outline btn-xs',
-              text: 'Ampliar tarjeta',
-              onClick: () => openFullscreenCard(salida),
-            })
-          : null
+        el(
+          'div',
+          { className: 'row-actions' },
+          isAdmin && terr.estado !== 'completado'
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'btn btn-primary btn-xs',
+                  onClick: async () => {
+                    markTerritorioCompletado(salida.congregacion_id, terr.id, {
+                      fecha: salida.fecha || todayIsoDate(),
+                      encargado: salida.encargado || undefined,
+                    });
+                    await refreshReferenceData(false);
+                    showToast(`${terr.nombre} marcado como completado.`, 'success');
+                    await refreshAndRender();
+                  },
+                },
+                icon('checkCircle', { size: 13 }),
+                el('span', { text: 'Completar territorio' })
+              )
+            : null,
+          isAdmin && terr.estado === 'completado'
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'btn btn-outline btn-xs',
+                  title: 'Iniciar una nueva vuelta conservando la fecha de última visita',
+                  onClick: async () => {
+                    reopenTerritorio(salida.congregacion_id, terr.id, { resetManzanas: true, conservarFecha: true });
+                    await refreshReferenceData(false);
+                    showToast(`${terr.nombre} reabierto para una nueva vuelta.`, 'info');
+                    await refreshAndRender();
+                  },
+                },
+                icon('checkCircle', { size: 13 }),
+                el('span', { text: 'Completado · Reabrir' })
+              )
+            : null,
+          imgSrc
+            ? el('button', {
+                type: 'button',
+                className: 'btn btn-outline btn-xs',
+                text: 'Ampliar tarjeta',
+                onClick: () => openFullscreenCard(salida),
+              })
+            : null
+        )
       ),
       el(
         'div',
@@ -1477,6 +1630,16 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       pills.push(el('span', { className: 'comm-chip' }, icon('tag', { size: 13 }), el('span', { text: shortNote })));
     }
     if (terr) {
+      if (terr.estado === 'completado') {
+        pills.push(
+          el(
+            'span',
+            { className: 'status-chip badge-success' },
+            icon('checkCircle', { size: 12 }),
+            el('span', { text: 'Territorio completado' })
+          )
+        );
+      }
       pills.push(
         el(
           'span',
@@ -1486,7 +1649,20 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
         )
       );
       if (mzCount > 0) {
-        pills.push(el('span', { className: 'comm-chip' }, icon('grid', { size: 13 }), el('span', { text: `${mzCount} manzanas` })));
+        const mzPending = (terr.manzanas || []).filter((m) => !m.completada).length;
+        pills.push(
+          el(
+            'span',
+            { className: 'comm-chip' },
+            icon('grid', { size: 13 }),
+            el('span', {
+              text:
+                mzPending > 0 && mzPending < mzCount
+                  ? `${mzCount - mzPending}/${mzCount} mz (${mzPending} pend.)`
+                  : `${mzCount} manzanas`,
+            })
+          )
+        );
       }
     }
 
@@ -1549,6 +1725,27 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
                 ariaLabel: `Abrir ${salida.punto_encuentro} en Maps`,
               },
               icon('navigation', { size: 15 })
+            )
+          : null,
+        isAdmin && terr && terr.estado !== 'completado'
+          ? el(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn-secondary btn-sm',
+                title: 'Marcar territorio como completado en el registro',
+                onClick: async () => {
+                  markTerritorioCompletado(salida.congregacion_id, terr.id, {
+                    fecha: salida.fecha || todayIsoDate(),
+                    encargado: salida.encargado || undefined,
+                  });
+                  await refreshReferenceData(false);
+                  showToast(`${terr.nombre} marcado como completado.`, 'success');
+                  await refreshAndRender();
+                },
+              },
+              icon('checkCircle', { size: 14 }),
+              el('span', { text: 'Completar' })
             )
           : null,
         isAdmin

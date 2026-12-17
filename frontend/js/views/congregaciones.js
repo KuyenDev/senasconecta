@@ -22,7 +22,9 @@ import {
   deleteCongregacion,
   deleteCongregacionTerritorio,
   importKmlIntoCongregacion,
+  markTerritorioCompletado,
   normalizeText,
+  reopenTerritorio,
   setTerritorioManzanas,
   toggleTerritorioManzana,
   updateCongregacion,
@@ -457,6 +459,19 @@ export async function renderCongregacionesView(container) {
     const inSector = el('input', { id: 'mt-sec', type: 'text', className: 'input', placeholder: 'Ej. Rahue Bajo, Población Quinto Centenario' });
     const inManzanas = el('input', { id: 'mt-mz', type: 'text', className: 'input', placeholder: 'Cantidad (ej. 5) o lista (ej. 1, 2, 3, 4, 5)' });
     const inImg = el('input', { id: 'mt-img', type: 'url', className: 'input', placeholder: 'URL opcional de imagen de la tarjeta' });
+    const selEstado = el(
+      'select',
+      { id: 'mt-estado', className: 'select' },
+      el('option', { value: 'pendiente', text: 'Pendiente' }),
+      el('option', { value: 'en_progreso', text: 'En progreso' }),
+      el('option', { value: 'completado', text: 'Completado' })
+    );
+    const inFechaUlt = el('input', { id: 'mt-fecha', type: 'date', className: 'input' });
+    selEstado.addEventListener('change', () => {
+      if (selEstado.value === 'completado' && !inFechaUlt.value) {
+        inFechaUlt.value = todayIsoDate();
+      }
+    });
     const inNotas = el('textarea', { id: 'mt-notas', className: 'textarea', rows: 2, placeholder: 'Calles límite o notas…' });
 
     const btnSave = el('button', {
@@ -465,15 +480,22 @@ export async function renderCongregacionesView(container) {
       text: 'Agregar territorio',
       onClick: async () => {
         try {
+          const estadoVal = selEstado.value;
+          const fechaVal = inFechaUlt.value || (estadoVal === 'completado' ? todayIsoDate() : '');
           const created = createCongregacionTerritorio(cong.id, {
             numero: Number(inNum.value) || nextNum,
             nombre: inNombre.value.trim(),
             sector: inSector.value.trim(),
             imagen_url: inImg.value.trim(),
+            estado: estadoVal,
+            fecha_ultimo_trabajo: fechaVal,
             notas: inNotas.value.trim(),
           });
           if (inManzanas.value.trim()) {
             setTerritorioManzanas(cong.id, created.id, inManzanas.value.trim());
+            if (estadoVal === 'completado') {
+              markTerritorioCompletado(cong.id, created.id, { fecha: fechaVal || todayIsoDate() });
+            }
           }
           await refreshReferenceData(false);
           closeModal();
@@ -499,6 +521,12 @@ export async function renderCongregacionesView(container) {
         ),
         el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'mt-sec', text: 'Sector / Población' }), inSector),
         el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'mt-mz', text: 'Manzanas' }), inManzanas),
+        el(
+          'div',
+          { className: 'form-grid-2' },
+          el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'mt-estado', text: 'Estado inicial' }), selEstado),
+          el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'mt-fecha', text: 'Última visita' }), inFechaUlt)
+        ),
         el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'mt-img', text: 'Imagen de tarjeta (URL opcional)' }), inImg),
         el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'mt-notas', text: 'Notas / Calles' }), inNotas)
       ),
@@ -921,30 +949,36 @@ export async function renderCongregacionesView(container) {
           el(
             'div',
             { className: 'row-actions' },
-            el('button', {
-              type: 'button',
-              className: 'btn btn-outline btn-xs',
-              text: 'Marcar hoy completado',
-              onClick: async () => {
-                const allDone = (terr.manzanas || []).map((m) => ({
-                  ...m,
-                  completada: true,
-                  fecha: m.fecha || todayIsoDate(),
-                }));
-                updateCongregacionTerritorio(cong.id, terr.id, {
-                  estado: 'completado',
-                  fecha_ultimo_trabajo: todayIsoDate(),
-                  sector: inSector.value.trim(),
-                  encargado: inEncargado.value.trim(),
-                  notas: inNotas.value.trim(),
-                  manzanas: allDone,
-                });
-                await refreshReferenceData(false);
-                showToast(`${terr.nombre} marcado como completado.`, 'success');
-                await refreshAllView();
-                openTerritoryDetailModal(cong.id, terr.id);
-              },
-            }),
+            terr.estado === 'completado'
+              ? el('button', {
+                  type: 'button',
+                  className: 'btn btn-outline btn-xs',
+                  text: 'Nueva vuelta (reabrir)',
+                  onClick: async () => {
+                    reopenTerritorio(cong.id, terr.id, { resetManzanas: true, conservarFecha: true });
+                    await refreshReferenceData(false);
+                    showToast(`${terr.nombre} reabierto para nueva vuelta (se conserva su fecha de última visita).`, 'info');
+                    await refreshAllView();
+                    openTerritoryDetailModal(cong.id, terr.id);
+                  },
+                })
+              : el('button', {
+                  type: 'button',
+                  className: 'btn btn-outline btn-xs',
+                  text: 'Marcar hoy completado',
+                  onClick: async () => {
+                    markTerritorioCompletado(cong.id, terr.id, {
+                      fecha: inFecha.value || todayIsoDate(),
+                      sector: inSector.value.trim(),
+                      encargado: inEncargado.value.trim(),
+                      notas: inNotas.value.trim(),
+                    });
+                    await refreshReferenceData(false);
+                    showToast(`${terr.nombre} marcado como completado.`, 'success');
+                    await refreshAllView();
+                    openTerritoryDetailModal(cong.id, terr.id);
+                  },
+                }),
             el('button', {
               type: 'button',
               className: 'btn btn-primary btn-xs',

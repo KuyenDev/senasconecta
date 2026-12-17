@@ -8,7 +8,7 @@
  * - Precarga por lotes (concurrencia controlada) para no saturar teléfonos modestos al instalar.
  */
 
-const CACHE_VERSION = 'v20';
+const CACHE_VERSION = 'v21';
 const APP_CACHE = `senasconecta-shell-${CACHE_VERSION}`;
 const DATA_CACHE = `senasconecta-data-${CACHE_VERSION}`;
 const MEDIA_CACHE = `senasconecta-media-${CACHE_VERSION}`;
@@ -49,6 +49,7 @@ const PRECACHE_SHELL_URLS = [
   './js/views/dashboard.js',
   './js/views/personas.js',
   './js/views/predicacion.js',
+  './js/views/registroTerritorios.js',
   './js/views/territorio.js',
   './js/views/mapa.js',
   './js/views/estadisticas.js',

@@ -219,7 +219,26 @@ function normalizeCongTerritorio(t, idx, congId) {
   const estado = ['pendiente', 'en_progreso', 'completado'].includes(rawEstado) ? rawEstado : 'pendiente';
   const rawImgLocal = String(t.imagen_local ?? '').trim();
   const safeImgLocal = rawImgLocal.startsWith('./assets/') ? rawImgLocal : '';
-  return {
+  const historial_trabajo = asArray(t.historial_trabajo)
+    .filter((h) => h && typeof h === 'object' && /^\d{4}-\d{2}-\d{2}/.test(String(h.fecha || '')))
+    .map((h) => {
+      const entry = {
+        fecha: String(h.fecha).slice(0, 10),
+        tipo: h.tipo === 'parcial' ? 'parcial' : 'completado',
+        encargado: String(h.encargado ?? '').trim(),
+        notas: String(h.notas ?? '').trim(),
+      };
+      if (Number.isFinite(Number(h.manzanas_completadas))) {
+        entry.manzanas_completadas = Number(h.manzanas_completadas);
+      }
+      if (Number.isFinite(Number(h.manzanas_total))) {
+        entry.manzanas_total = Number(h.manzanas_total);
+      }
+      return entry;
+    })
+    .sort((a, b) => b.fecha.localeCompare(a.fecha))
+    .slice(0, 30);
+  const out = {
     id: String(t.id ?? `${congId}-t${String(num).padStart(3, '0')}`).trim(),
     numero: num,
     etiqueta: String(t.etiqueta ?? num).trim() || String(num),
@@ -236,6 +255,8 @@ function normalizeCongTerritorio(t, idx, congId) {
     fecha_ultimo_trabajo: String(t.fecha_ultimo_trabajo ?? '').slice(0, 10),
     notas: String(t.notas ?? '').trim(),
   };
+  if (historial_trabajo.length) out.historial_trabajo = historial_trabajo;
+  return out;
 }
 
 function normalizeCongregacion(c, idx) {
@@ -1731,6 +1752,33 @@ export function importKmlIntoCongregacion(congId, parsedTerritorios) {
   });
 }
 
+function upsertTerritorioHistory(terr, entry) {
+  const fecha = String(entry?.fecha || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) return;
+  const tipo = entry?.tipo === 'parcial' ? 'parcial' : 'completado';
+  const list = Array.isArray(terr.historial_trabajo) ? [...terr.historial_trabajo] : [];
+  const next = {
+    fecha,
+    tipo,
+    encargado: String(entry?.encargado ?? terr.encargado ?? '').trim(),
+    notas: String(entry?.notas ?? '').trim(),
+  };
+  if (Number.isFinite(Number(entry?.manzanas_completadas))) {
+    next.manzanas_completadas = Number(entry.manzanas_completadas);
+  }
+  if (Number.isFinite(Number(entry?.manzanas_total))) {
+    next.manzanas_total = Number(entry.manzanas_total);
+  }
+  const existingIdx = list.findIndex((h) => h.fecha === fecha && h.tipo === tipo);
+  if (existingIdx !== -1) {
+    list[existingIdx] = next;
+  } else {
+    list.unshift(next);
+  }
+  list.sort((a, b) => b.fecha.localeCompare(a.fecha));
+  terr.historial_trabajo = list.slice(0, 30);
+}
+
 export function createCongregacionTerritorio(congId, input) {
   return applyDraftMutation((snap) => {
     const cong = asArray(snap.congregaciones).find((c) => c.id === congId);
@@ -1746,21 +1794,37 @@ export function createCongregacionTerritorio(congId, input) {
       id = `${baseId}-${suffix}`;
       suffix += 1;
     }
+    const desiredEstado = ['pendiente', 'en_progreso', 'completado'].includes(input?.estado)
+      ? input.estado
+      : 'pendiente';
+    const desiredFecha =
+      String(input?.fecha_ultimo_trabajo ?? '').slice(0, 10) ||
+      (desiredEstado === 'completado' ? todayIsoDate() : '');
     const created = normalizeCongTerritorio(
       {
         ...input,
         id,
         numero: nextNum,
         nombre: String(input?.nombre || '').trim() || `Territorio N° ${nextNum}`,
+        estado: desiredEstado,
+        fecha_ultimo_trabajo: desiredFecha,
       },
       cong.territorios.length,
       cong.id
     );
+    if (created.estado === 'completado' && created.fecha_ultimo_trabajo) {
+      upsertTerritorioHistory(created, {
+        fecha: created.fecha_ultimo_trabajo,
+        tipo: 'completado',
+        encargado: created.encargado,
+        notas: created.notas,
+      });
+    }
     cong.territorios.push(created);
     cong.territorios.sort((a, b) => a.numero - b.numero || a.nombre.localeCompare(b.nombre, 'es'));
     cong.fecha_actualizacion = nowIso();
     return deepClone(created);
-  });
+  }, ['congregaciones']);
 }
 
 export function updateCongregacionTerritorio(congId, terrId, patch) {
@@ -1770,6 +1834,7 @@ export function updateCongregacionTerritorio(congId, terrId, patch) {
     const terr = cong.territorios.find((t) => t.id === terrId);
     if (!terr) throw new Error('No se encontró el territorio.');
 
+    const prevEstado = terr.estado;
     if (patch.numero !== undefined && Number.isFinite(Number(patch.numero))) terr.numero = Number(patch.numero);
     if (patch.nombre !== undefined) {
       const next = String(patch.nombre).trim();
@@ -1803,10 +1868,104 @@ export function updateCongregacionTerritorio(congId, terrId, patch) {
           return out;
         });
     }
+    if (Array.isArray(patch.historial_trabajo)) {
+      const cleaned = patch.historial_trabajo
+        .filter((h) => h && typeof h === 'object' && /^\d{4}-\d{2}-\d{2}/.test(String(h.fecha || '')))
+        .map((h) => ({
+          fecha: String(h.fecha).slice(0, 10),
+          tipo: h.tipo === 'parcial' ? 'parcial' : 'completado',
+          encargado: String(h.encargado ?? '').trim(),
+          notas: String(h.notas ?? '').trim(),
+          ...(Number.isFinite(Number(h.manzanas_completadas)) ? { manzanas_completadas: Number(h.manzanas_completadas) } : {}),
+          ...(Number.isFinite(Number(h.manzanas_total)) ? { manzanas_total: Number(h.manzanas_total) } : {}),
+        }))
+        .sort((a, b) => b.fecha.localeCompare(a.fecha))
+        .slice(0, 30);
+      if (cleaned.length) terr.historial_trabajo = cleaned;
+      else delete terr.historial_trabajo;
+    } else if (terr.estado === 'completado' && prevEstado !== 'completado') {
+      const fechaComp = terr.fecha_ultimo_trabajo || todayIsoDate();
+      terr.fecha_ultimo_trabajo = fechaComp;
+      const mzTotal = asArray(terr.manzanas).length;
+      const mzDone = asArray(terr.manzanas).filter((m) => m.completada).length;
+      upsertTerritorioHistory(terr, {
+        fecha: fechaComp,
+        tipo: 'completado',
+        encargado: terr.encargado,
+        notas: terr.notas,
+        ...(mzTotal ? { manzanas_completadas: mzDone, manzanas_total: mzTotal } : {}),
+      });
+    }
     cong.territorios.sort((a, b) => a.numero - b.numero || a.nombre.localeCompare(b.nombre, 'es'));
     cong.fecha_actualizacion = nowIso();
     return deepClone(terr);
-  });
+  }, ['congregaciones']);
+}
+
+export function markTerritorioCompletado(congId, terrId, opts = {}) {
+  return applyDraftMutation((snap) => {
+    const cong = asArray(snap.congregaciones).find((c) => c.id === congId);
+    if (!cong) throw new Error('No se encontró la congregación.');
+    const terr = cong.territorios.find((t) => t.id === terrId);
+    if (!terr) throw new Error('No se encontró el territorio.');
+
+    const rawFecha = String(opts.fecha || '').slice(0, 10);
+    const fecha = /^\d{4}-\d{2}-\d{2}$/.test(rawFecha) ? rawFecha : todayIsoDate();
+    const completarManzanas = opts.completarManzanas !== false;
+
+    if (opts.encargado !== undefined) terr.encargado = String(opts.encargado).trim();
+    if (opts.notas !== undefined) terr.notas = String(opts.notas).trim();
+    if (opts.sector !== undefined) terr.sector = String(opts.sector).trim();
+
+    if (completarManzanas && Array.isArray(terr.manzanas) && terr.manzanas.length) {
+      terr.manzanas = terr.manzanas.map((m) => ({
+        ...m,
+        completada: true,
+        fecha: m.fecha || fecha,
+      }));
+    }
+
+    terr.estado = 'completado';
+    terr.fecha_ultimo_trabajo = fecha;
+
+    const mzTotal = asArray(terr.manzanas).length;
+    const mzDone = asArray(terr.manzanas).filter((m) => m.completada).length;
+    if (opts.registrarHistorial !== false) {
+      upsertTerritorioHistory(terr, {
+        fecha,
+        tipo: 'completado',
+        encargado: terr.encargado,
+        notas: opts.historialNotas !== undefined ? opts.historialNotas : terr.notas,
+        ...(mzTotal ? { manzanas_completadas: mzDone, manzanas_total: mzTotal } : {}),
+      });
+    }
+
+    cong.fecha_actualizacion = nowIso();
+    return deepClone(terr);
+  }, ['congregaciones']);
+}
+
+export function reopenTerritorio(congId, terrId, { resetManzanas = true, conservarFecha = true } = {}) {
+  return applyDraftMutation((snap) => {
+    const cong = asArray(snap.congregaciones).find((c) => c.id === congId);
+    if (!cong) throw new Error('No se encontró la congregación.');
+    const terr = cong.territorios.find((t) => t.id === terrId);
+    if (!terr) throw new Error('No se encontró el territorio.');
+
+    terr.estado = 'pendiente';
+    if (!conservarFecha) {
+      terr.fecha_ultimo_trabajo = '';
+    }
+    if (resetManzanas && Array.isArray(terr.manzanas) && terr.manzanas.length) {
+      terr.manzanas = terr.manzanas.map((m) => ({
+        ...m,
+        completada: false,
+        fecha: '',
+      }));
+    }
+    cong.fecha_actualizacion = nowIso();
+    return deepClone(terr);
+  }, ['congregaciones']);
 }
 
 export function deleteCongregacionTerritorio(congId, terrId) {
@@ -1818,7 +1977,7 @@ export function deleteCongregacionTerritorio(congId, terrId) {
     const [removed] = cong.territorios.splice(idx, 1);
     cong.fecha_actualizacion = nowIso();
     return deepClone(removed);
-  });
+  }, ['congregaciones']);
 }
 
 export function setTerritorioManzanas(congId, terrId, specInput) {
@@ -1882,6 +2041,7 @@ export function toggleTerritorioManzana(congId, terrId, manzanaNumero, notasPatc
       target.fecha = target.completada ? today : '';
     }
 
+    const prevEstado = terr.estado;
     const total = terr.manzanas.length;
     const done = terr.manzanas.filter((m) => m.completada).length;
     if (total > 0) {
@@ -1889,6 +2049,16 @@ export function toggleTerritorioManzana(congId, terrId, manzanaNumero, notasPatc
     }
     if (done > 0) {
       terr.fecha_ultimo_trabajo = today;
+    }
+    if (total > 0 && done === total && prevEstado !== 'completado') {
+      upsertTerritorioHistory(terr, {
+        fecha: today,
+        tipo: 'completado',
+        encargado: terr.encargado,
+        notas: terr.notas,
+        manzanas_completadas: done,
+        manzanas_total: total,
+      });
     }
     cong.fecha_actualizacion = nowIso();
     return deepClone(terr);

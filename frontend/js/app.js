@@ -96,6 +96,12 @@ const ROUTES = {
     subtitle: 'Exportar, importar y respaldos',
     render: createLazyRoute(() => import('./views/respaldos.js'), 'renderRespaldosView'),
   },
+  'registro-territorios': {
+    title: 'Control de territorios',
+    subtitle: 'Registro privado · Visitas y manzanas',
+    adminOnly: true,
+    render: createLazyRoute(() => import('./views/registroTerritorios.js'), 'renderRegistroTerritoriosView'),
+  },
 };
 
 const bootScreen = document.getElementById('boot-screen');
@@ -119,6 +125,9 @@ const sidebarAdminAvatar = document.getElementById('sidebar-admin-avatar');
 const sidebarAdminHandle = document.getElementById('sidebar-admin-handle');
 const btnSidebarLogin = document.getElementById('btn-sidebar-login');
 const btnSidebarLogout = document.getElementById('btn-sidebar-logout');
+const sidebarAdminDivider = document.getElementById('sidebar-admin-divider');
+const sidebarAdminGroupLabel = document.getElementById('sidebar-admin-group-label');
+const navRegistroTerritorios = document.getElementById('nav-registro-territorios');
 
 const dataUpdatedHint = document.getElementById('data-updated-hint');
 const datasetPill = document.getElementById('dataset-pill');
@@ -180,6 +189,9 @@ export function updateAuthAndDraftUi() {
   sidebarAdminIdentity?.classList?.toggle('hidden', !isAdmin);
   btnSidebarLogin?.classList?.toggle('hidden', isAdmin);
   btnSidebarLogout?.classList?.toggle('hidden', !isAdmin);
+  sidebarAdminDivider?.classList?.toggle('hidden', !isAdmin);
+  sidebarAdminGroupLabel?.classList?.toggle('hidden', !isAdmin);
+  navRegistroTerritorios?.classList?.toggle('hidden', !isAdmin);
 
   if (isAdmin && user) {
     const handle = `@${user.login}`;
@@ -460,7 +472,8 @@ function performLogout() {
     discardDraftChanges();
     await refreshReferenceData(false);
     updateDatasetMetaUi();
-    await navigateTo(state.currentRoute, false);
+    const nextRoute = ROUTES[state.currentRoute]?.adminOnly ? 'dashboard' : state.currentRoute;
+    await navigateTo(nextRoute, nextRoute !== state.currentRoute);
     showToast('Sesión cerrada. Volviste al modo consulta.', 'info');
   };
 
