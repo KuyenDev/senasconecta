@@ -385,7 +385,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
           ? el('div', {}, el('span', { className: 'detail-label', text: 'Personas sordas en el sector' }), el('span', { className: 'detail-val', text: deafCount ? `${deafCount} registrada(s)` : 'Sin registros en este territorio' }))
           : null,
         mzTotal > 0 ? el('div', {}, el('span', { className: 'detail-label', text: 'Manzanas' }), el('span', { className: 'detail-val', text: `${mzDone} de ${mzTotal} revisadas` })) : null,
-        salida.encargado ? el('div', {}, el('span', { className: 'detail-label', text: 'Encargado / grupo' }), el('span', { className: 'detail-val', text: salida.encargado })) : null
+        salida.encargado ? el('div', {}, el('span', { className: 'detail-label', text: 'Capitán / encargado' }), el('span', { className: 'detail-val', text: salida.encargado })) : null
       ),
       salida.notas
         ? el(
@@ -655,7 +655,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       type: 'text',
       className: 'input',
       value: existing?.encargado || '',
-      placeholder: 'Ej. Grupo Fabián Martínez',
+      placeholder: 'Ej. Capitán Fabián Martínez',
     });
     const inNotas = el('textarea', {
       id: 'sal-notas',
@@ -748,7 +748,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
             'div',
             { style: { display: 'grid', gap: '10px' } },
             el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-punto-url', text: 'Google Maps del punto de encuentro' }), inPuntoUrl),
-            el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-encargado', text: 'Encargado / grupo' }), inEncargado),
+            el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-encargado', text: 'Capitán / encargado' }), inEncargado),
             el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-notas', text: 'Notas' }), inNotas)
           )
         )
@@ -1512,7 +1512,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
         el('div', { className: 'outing-fact' }, icon('pin', { size: 15 }), el('span', { text: formatOutingPointLabel(salida) })),
         el('div', { className: 'outing-fact' }, icon('map', { size: 15 }), el('span', { text: formatOutingTerritoryLabel(salida) })),
         salida.encargado
-          ? el('div', { className: 'outing-fact' }, icon('users', { size: 15 }), el('span', { text: salida.encargado }))
+          ? el('div', { className: 'outing-fact' }, icon('user', { size: 15 }), el('span', { text: salida.encargado }))
           : null
       ),
       pills.length ? el('div', { className: 'outing-pills' }, ...pills) : null,
