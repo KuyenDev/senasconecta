@@ -5092,6 +5092,34 @@ summary {
   color: var(--text-secondary);
 }
 
+.reunion-assign-people {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.reunion-role-editor-item {
+  display: grid;
+  gap: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px dashed var(--border-subtle);
+}
+
+.reunion-role-editor-item:last-child {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.reunion-role-editor-helper-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
 .outing-group-photo-card-wrap {
   position: relative;
   display: block;

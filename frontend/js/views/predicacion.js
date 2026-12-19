@@ -852,13 +852,13 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
           : null
       ),
       visitListSection,
-      salida.foto_grupo_data
+      salida.foto_grupo_data || canEditOutingGroupPhoto(salida)
         ? el(
             'div',
             { className: 'form-section' },
             el(
               'div',
-              { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '8px' } },
+              { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: salida.foto_grupo_data ? '8px' : '4px' } },
               el(
                 'h3',
                 { className: 'form-section-title', style: { margin: 0, display: 'flex', alignItems: 'center', gap: '7px' } },
@@ -877,25 +877,31 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
                       },
                     },
                     icon('camera', { size: 13 }),
-                    el('span', { text: 'Cambiar foto' })
+                    el('span', { text: salida.foto_grupo_data ? 'Cambiar foto' : 'Subir foto' })
                   )
                 : null
             ),
-            el(
-              'button',
-              {
-                type: 'button',
-                className: 'outing-group-photo-btn',
-                title: 'Tocar para ampliar foto',
-                onClick: () => openOutingPhotoLightbox(salida),
-              },
-              el('img', {
-                src: salida.foto_grupo_data,
-                alt: `Foto del grupo — ${formatOutingDateLong(salida.fecha)}`,
-                className: 'outing-group-photo-full',
-                draggable: 'false',
-              })
-            )
+            salida.foto_grupo_data
+              ? el(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'outing-group-photo-btn',
+                    title: 'Tocar para ampliar foto',
+                    onClick: () => openOutingPhotoLightbox(salida),
+                  },
+                  el('img', {
+                    src: salida.foto_grupo_data,
+                    alt: `Foto del grupo — ${formatOutingDateLong(salida.fecha)}`,
+                    className: 'outing-group-photo-full',
+                    draggable: 'false',
+                  })
+                )
+              : el('p', {
+                  className: 'field-hint',
+                  style: { margin: 0 },
+                  text: 'Aún no se ha subido foto recuerdo de esta salida. Puedes subirla en cualquier momento.',
+                })
           )
         : null,
       salida.notas
@@ -2018,14 +2024,29 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
           : null,
         el(
           'details',
-          { className: 'clean-disclosure', open: hasOptional },
-          el('summary', {}, el('span', { text: 'Detalles opcionales (enlace Maps, encargado, notas)' }), icon('chevronDown', { size: 15 })),
+          { className: 'clean-disclosure', open: isEdit || hasOptional },
+          el(
+            'summary',
+            {},
+            el('span', { text: 'Detalles opcionales (foto del grupo, enlace Maps, encargado, notas)' }),
+            icon('chevronDown', { size: 15 })
+          ),
           el(
             'div',
-            { style: { display: 'grid', gap: '10px' } },
+            { style: { display: 'grid', gap: '12px' } },
+            el(
+              'div',
+              { className: 'field' },
+              el(
+                'label',
+                { className: 'field-label', style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } },
+                icon('camera', { size: 14 }),
+                el('span', { text: 'Foto del grupo (opcional — puedes subirla o cambiarla en cualquier momento)' })
+              ),
+              formPhotoField.node
+            ),
             el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-punto-url', text: 'Google Maps del punto de encuentro' }), inPuntoUrl),
             el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-encargado', text: 'Encargado / Capitán (hermanos)' }), encargadoPicker.node),
-            el('div', { className: 'field' }, el('label', { className: 'field-label', text: 'Foto del grupo (opcional)' }), formPhotoField.node),
             el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-notas', text: 'Notas' }), inNotas)
           )
         )

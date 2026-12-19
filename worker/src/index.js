@@ -1105,8 +1105,10 @@ function sanitizeReunionRows(raw) {
       parte: String(item.parte ?? '').trim().slice(0, 140),
       persona: String(item.persona ?? '').trim().slice(0, 120),
       usuario_id: asPositiveIntOrNull(item.usuario_id),
+      ayudante: String(item.ayudante ?? '').trim().slice(0, 120),
+      ayudante_usuario_id: asPositiveIntOrNull(item.ayudante_usuario_id),
     }))
-    .filter((item) => item.parte || item.persona || item.usuario_id);
+    .filter((item) => item.parte || item.persona || item.usuario_id || item.ayudante || item.ayudante_usuario_id);
 }
 
 function sanitizeReunionPayload(raw, fallbackId = '', nowIso = new Date().toISOString()) {

@@ -189,12 +189,15 @@ function getMeetingPartPriority(parte, kind = 'asignacion') {
   if (/\bpresiden\w*/.test(p)) return 10;
   if (/\bdiscurs\w*|\borador\w*/.test(p)) return 20;
   if (p.includes('oracion inicial') || p === 'oracion 1') return 25;
-  if (p.includes('tesoros')) return 35;
-  if (p.includes('perlas')) return 40;
-  if (p.includes('lectura') && !p.includes('atalaya')) return 45;
-  if (p.includes('maestros') || p.includes('demostracion')) return 50;
-  if (p.includes('vida cristiana') || p.includes('necesidades')) return 55;
-  if (p.includes('estudio biblico')) return 60;
+  if (p.includes('tesoros') || /^1\./.test(p)) return 35;
+  if (p.includes('perlas') || /^2\./.test(p)) return 40;
+  if ((p.includes('lectura') && !p.includes('atalaya')) || /^3\./.test(p)) return 45;
+  if (p.includes('empecemos conversaciones') || /^4\./.test(p)) return 50;
+  if (p.includes('hagamos revisitas') || p.includes('revisita') || /^5\./.test(p)) return 51;
+  if (p.includes('hagamos discipulos') || p.includes('discipul') || /^6\./.test(p)) return 52;
+  if (p.includes('maestros') || p.includes('demostracion') || p.includes('conversacion')) return 53;
+  if (p.includes('vida cristiana') || p.includes('necesidades') || /^7\./.test(p) || /\b(dis|nec)\b/.test(p)) return 55;
+  if (p.includes('estudio biblico') || /^8\./.test(p) || /\bebc\b/.test(p)) return 60;
   if (p.includes('atalaya') && p.includes('conductor')) return 64;
   if (p.includes('atalaya') && !p.includes('lector')) return 65;
   if (p.includes('lector')) return 68;
@@ -205,6 +208,26 @@ function getMeetingPartPriority(parte, kind = 'asignacion') {
   return 80;
 }
 
+function renderAssigneeChips({ usuarioId = null, persona = '', ayudanteUsuarioId = null, ayudante = '' }, size = 'xs') {
+  const primary = renderUserChip({
+    usuarioId,
+    name: persona,
+    size,
+    fallbackText: 'Por definir',
+  });
+  if (!ayudante && !ayudanteUsuarioId) return primary;
+  return el(
+    'div',
+    { className: 'reunion-assign-people' },
+    primary,
+    renderUserChip({
+      usuarioId: ayudanteUsuarioId,
+      name: ayudante,
+      size,
+    })
+  );
+}
+
 function buildOrderedMeetingAssignments(reunion) {
   const eq = reunion.equipo_tecnico || {};
   const vz = resolveVideoZoomTech(eq);
@@ -212,12 +235,14 @@ function buildOrderedMeetingAssignments(reunion) {
   let seq = 0;
 
   for (const item of reunion.asignaciones || []) {
-    if (!item?.parte && !item?.persona && !item?.usuario_id) continue;
+    if (!item?.parte && !item?.persona && !item?.usuario_id && !item?.ayudante && !item?.ayudante_usuario_id) continue;
     items.push({
       kind: 'asignacion',
       label: item.parte || 'Asignación',
       persona: item.persona || '',
       usuarioId: item.usuario_id || null,
+      ayudante: item.ayudante || '',
+      ayudanteUsuarioId: item.ayudante_usuario_id || null,
       iconName: 'list',
       priority: getMeetingPartPriority(item.parte, 'asignacion'),
       seq: seq++,
@@ -237,6 +262,8 @@ function buildOrderedMeetingAssignments(reunion) {
       label,
       persona: item.persona || '',
       usuarioId: item.usuario_id || null,
+      ayudante: item.ayudante || '',
+      ayudanteUsuarioId: item.ayudante_usuario_id || null,
       iconName: 'interpreter',
       priority: getMeetingPartPriority(rawPart, 'interprete'),
       seq: seq++,
@@ -249,6 +276,8 @@ function buildOrderedMeetingAssignments(reunion) {
       label: 'Apoyo / Salón',
       persona: eq.acomodador || '',
       usuarioId: eq.acomodador_usuario_id || null,
+      ayudante: '',
+      ayudanteUsuarioId: null,
       iconName: 'users',
       priority: 92,
       seq: seq++,
@@ -261,6 +290,8 @@ function buildOrderedMeetingAssignments(reunion) {
       label: 'Video / Zoom',
       persona: vz.name,
       usuarioId: vz.usuarioId,
+      ayudante: '',
+      ayudanteUsuarioId: null,
       iconName: 'video',
       priority: 100,
       seq: seq++,
@@ -468,12 +499,15 @@ export function renderReunionesSection(host, {
                 'li',
                 { className: 'activity-item' },
                 el('span', { className: 'reunion-role-part', text: item.parte || 'Parte' }),
-                renderUserChip({
-                  usuarioId: item.usuario_id,
-                  name: item.persona,
-                  size: 'sm',
-                  fallbackText: 'Por definir',
-                })
+                renderAssigneeChips(
+                  {
+                    usuarioId: item.usuario_id,
+                    persona: item.persona,
+                    ayudanteUsuarioId: item.ayudante_usuario_id,
+                    ayudante: item.ayudante,
+                  },
+                  'sm'
+                )
               )
             )
           )
@@ -648,13 +682,16 @@ export function renderReunionesSection(host, {
 
   function createRoleRowsEditor(
     initialRows,
-    { partPlaceholder, personPlaceholder, addLabel, genderFilter = null, groupByGender = false, smartGenderByPart = false }
+    { partPlaceholder, personPlaceholder, addLabel, genderFilter = null, groupByGender = false, smartGenderByPart = false, allowHelper = false }
   ) {
     const listHost = el('div', { className: 'reunion-role-editor-list' });
     let rows = (initialRows || []).map((r) => ({
       parte: r.parte || '',
       persona: r.persona || '',
       usuario_id: r.usuario_id || null,
+      ayudante: r.ayudante || '',
+      ayudante_usuario_id: r.ayudante_usuario_id || null,
+      showHelper: Boolean(r.ayudante || r.ayudante_usuario_id),
     }));
 
     function render() {
@@ -682,6 +719,21 @@ export function renderReunionesSection(host, {
             row.persona = val.nombre;
           },
         });
+        const helperPicker = allowHelper && row.showHelper
+          ? createUserPicker({
+              initialUsuarioId: row.ayudante_usuario_id || null,
+              initialName: row.ayudante || '',
+              emptyLabel: 'Ayudante / pareja (opcional)',
+              placeholder: 'Ayudante / pareja…',
+              compact: true,
+              genderFilter: null,
+              groupByGender: true,
+              onChange: (val) => {
+                row.ayudante_usuario_id = val.usuario_id;
+                row.ayudante = val.nombre;
+              },
+            })
+          : null;
         const inParte = el('input', {
           type: 'text',
           className: 'input input-sm',
@@ -695,6 +747,24 @@ export function renderReunionesSection(host, {
             }
           },
         });
+        const btnHelperToggle = allowHelper
+          ? el('button', {
+              type: 'button',
+              className: 'btn btn-ghost btn-xs',
+              text: row.showHelper ? '− Pareja' : '+ Pareja',
+              title: row.showHelper ? 'Quitar ayudante / pareja' : 'Agregar ayudante / pareja',
+              onClick: () => {
+                if (row.showHelper) {
+                  row.showHelper = false;
+                  row.ayudante = '';
+                  row.ayudante_usuario_id = null;
+                } else {
+                  row.showHelper = true;
+                }
+                render();
+              },
+            })
+          : null;
         const btnDel = el('button', {
           type: 'button',
           className: 'btn btn-ghost btn-xs',
@@ -706,7 +776,20 @@ export function renderReunionesSection(host, {
             render();
           },
         });
-        listHost.appendChild(el('div', { className: 'reunion-role-editor-row' }, inParte, personPicker.node, btnDel));
+        const rowWrap = el(
+          'div',
+          { className: 'reunion-role-editor-item' },
+          el('div', { className: 'reunion-role-editor-row' }, inParte, personPicker.node, btnDel),
+          allowHelper
+            ? el(
+                'div',
+                { className: 'reunion-role-editor-helper-row' },
+                helperPicker ? helperPicker.node : null,
+                btnHelperToggle
+              )
+            : null
+        );
+        listHost.appendChild(rowWrap);
       });
     }
 
@@ -718,7 +801,7 @@ export function renderReunionesSection(host, {
         type: 'button',
         className: 'btn btn-outline btn-xs',
         onClick: () => {
-          rows.push({ parte: '', persona: '', usuario_id: null });
+          rows.push({ parte: '', persona: '', usuario_id: null, ayudante: '', ayudante_usuario_id: null, showHelper: false });
           render();
         },
       },
@@ -734,13 +817,18 @@ export function renderReunionesSection(host, {
             parte: String(r.parte || '').trim(),
             persona: String(r.persona || '').trim(),
             usuario_id: r.usuario_id || null,
+            ayudante: String(r.ayudante || '').trim(),
+            ayudante_usuario_id: r.ayudante_usuario_id || null,
           }))
-          .filter((r) => r.parte || r.persona || r.usuario_id),
+          .filter((r) => r.parte || r.persona || r.usuario_id || r.ayudante || r.ayudante_usuario_id),
       setRows: (nextRows) => {
         rows = (nextRows || []).map((r) => ({
           parte: r.parte || '',
           persona: r.persona || '',
           usuario_id: r.usuario_id || null,
+          ayudante: r.ayudante || '',
+          ayudante_usuario_id: r.ayudante_usuario_id || null,
+          showHelper: Boolean(r.ayudante || r.ayudante_usuario_id),
         }));
         render();
       },
@@ -838,11 +926,12 @@ export function renderReunionesSection(host, {
     );
 
     const asignacionesEditor = createRoleRowsEditor(existing?.asignaciones || [], {
-      partPlaceholder: 'Asignación (ej. Presidente, Atalaya, Comentarios)',
+      partPlaceholder: 'Asignación (ej. Presidente, Atalaya, Comentarios, Empecemos conversaciones…)',
       personPlaceholder: 'Hermano/a asignado',
       addLabel: 'Agregar asignación',
       smartGenderByPart: true,
       groupByGender: true,
+      allowHelper: true,
     });
 
     const initialVz = resolveVideoZoomTech(existing?.equipo_tecnico);
@@ -1448,12 +1537,15 @@ export function renderReunionesSection(host, {
                 icon(item.iconName, { size: 13 }),
                 el('span', { text: item.label })
               ),
-              renderUserChip({
-                usuarioId: item.usuarioId,
-                name: item.persona,
-                size: 'xs',
-                fallbackText: 'Por definir',
-              })
+              renderAssigneeChips(
+                {
+                  usuarioId: item.usuarioId,
+                  persona: item.persona,
+                  ayudanteUsuarioId: item.ayudanteUsuarioId,
+                  ayudante: item.ayudante,
+                },
+                'xs'
+              )
             )
           )
         )

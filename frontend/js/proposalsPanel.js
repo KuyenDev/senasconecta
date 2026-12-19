@@ -101,15 +101,19 @@ function renderProposalDetails(proposal) {
     if (r.discurso_orador || r.discurso_tipo) {
       rows.push(`Discurso: ${[r.discurso_tipo, r.discurso_orador, r.discurso_titulo].filter(Boolean).join(' · ')}`);
     }
+    if (Array.isArray(r.asignaciones) && r.asignaciones.length) {
+      rows.push(
+        `Asignaciones: ${r.asignaciones
+          .map((a) => `${a.parte}: ${[a.persona, a.ayudante].filter(Boolean).join(' y ')}`)
+          .join(', ')}`
+      );
+    }
     if (Array.isArray(r.interpretes) && r.interpretes.length) {
       rows.push(`Intérpretes: ${r.interpretes.map((i) => `${i.parte}: ${i.persona}`).join(', ')}`);
     }
     const videoZoomName = eq.video || eq.audio_zoom || '';
-    const tech = [videoZoomName ? `Video / Zoom: ${videoZoomName}` : '', eq.acomodador ? `Apoyo: ${eq.acomodador}` : ''].filter(Boolean);
+    const tech = [eq.acomodador ? `Apoyo: ${eq.acomodador}` : '', videoZoomName ? `Video / Zoom: ${videoZoomName}` : ''].filter(Boolean);
     if (tech.length) rows.push(tech.join(' · '));
-    if (Array.isArray(r.asignaciones) && r.asignaciones.length) {
-      rows.push(`Asignaciones: ${r.asignaciones.map((a) => `${a.parte}: ${a.persona}`).join(', ')}`);
-    }
     if (r.notas) rows.push(`Notas: ${r.notas}`);
 
     return el(

@@ -379,8 +379,10 @@ function normalizeReunionRoleRows(raw) {
       parte: String(item.parte ?? '').trim(),
       persona: String(item.persona ?? '').trim(),
       usuario_id: asPositiveIntOrNull(item.usuario_id),
+      ayudante: String(item.ayudante ?? '').trim(),
+      ayudante_usuario_id: asPositiveIntOrNull(item.ayudante_usuario_id),
     }))
-    .filter((item) => item.parte || item.persona || item.usuario_id);
+    .filter((item) => item.parte || item.persona || item.usuario_id || item.ayudante || item.ayudante_usuario_id);
 }
 
 function normalizeReunion(r, idx) {
