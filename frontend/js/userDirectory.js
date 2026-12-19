@@ -267,10 +267,10 @@ export function createUserAvatarNode(resolved, size = 'sm') {
       draggable: 'false',
     });
   }
-  if (resolved?.isLinked) {
+  if (resolved?.isLinked || resolved?.displayName) {
     return el('span', {
       className: `user-chip-initials ${sizeClass}`,
-      text: resolved.initials || 'SO',
+      text: resolved.initials || computeFallbackInitials(resolved.displayName),
       ariaHidden: 'true',
     });
   }

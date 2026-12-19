@@ -11,8 +11,10 @@ import {
   formatEasyTimeLabel,
   getUiMode,
   getVisualIconForMeetingPart,
+  renderMeetingPartPictogramSvg,
   renderVisualSceneSvg,
   renderVisualScheduleStrip,
+  renderVisualStatusIcon,
   simplifyMeetingRoleLabel,
 } from '../accessibility.js';
 import { refreshReferenceData, syncRemoteDataFromCloud } from '../api.js';
@@ -1546,10 +1548,29 @@ export function renderReunionesSection(host, {
     const assignmentsListEl = orderedAssignments.length
       ? el(
           'div',
-          { className: `reunion-assign-list ${isVisualMode ? 'is-visual-mode' : ''}`.trim(), ariaLabel: 'Asignaciones de la reunión' },
+          {
+            className: `reunion-assign-list ${isVisualMode ? 'is-visual-mode' : ''} ${pureVisual ? 'is-pure-visual' : ''}`.trim(),
+            ariaLabel: 'Asignaciones de la reunión',
+          },
           orderedAssignments.map((item) => {
+            if (pureVisual) {
+              return el(
+                'div',
+                { className: `reunion-assign-row ${item.kind === 'video_zoom' || item.kind === 'acomodador' ? 'is-tech' : ''}`.trim() },
+                renderMeetingPartPictogramSvg(item.label, item.kind, { size: 36 }),
+                renderAssigneeChips(
+                  {
+                    usuarioId: item.usuarioId,
+                    persona: item.persona,
+                    ayudanteUsuarioId: item.ayudanteUsuarioId,
+                    ayudante: item.ayudante,
+                  },
+                  'md'
+                )
+              );
+            }
             const partIconName = isVisualMode ? getVisualIconForMeetingPart(item.label, item.kind) : item.iconName;
-            const roleText = isVisualMode ? simplifyMeetingRoleLabel(item.label, { pureVisual }) : item.label;
+            const roleText = isVisualMode ? simplifyMeetingRoleLabel(item.label, { pureVisual: false }) : item.label;
             return el(
               'div',
               { className: `reunion-assign-row ${item.kind === 'video_zoom' || item.kind === 'acomodador' ? 'is-tech' : ''}`.trim() },
@@ -1574,7 +1595,7 @@ export function renderReunionesSection(host, {
       : null;
 
     const pills = [];
-    if (!reunion.zoom_url && reunion.zoom_id) {
+    if (!pureVisual && !reunion.zoom_url && reunion.zoom_id) {
       pills.push(el('span', { className: 'comm-chip is-muted' }, icon('video', { size: 13 }), el('span', { text: `Zoom ID: ${reunion.zoom_id}` })));
     }
 
@@ -1584,41 +1605,53 @@ export function renderReunionesSection(host, {
           { className: 'visual-card-header' },
           el(
             'div',
-            { className: 'visual-banner-top' },
-            renderVisualSceneSvg(sceneKey, { size: 58 }),
+            { className: 'visual-banner-top', style: pureVisual ? { justifyContent: 'space-between' } : undefined },
             el(
               'div',
-              { style: { display: 'grid', gap: '4px', flex: '1', minWidth: 0 } },
-              featured ? el('span', { className: 'outing-featured-kicker', text: pureVisual ? 'Próxima' : 'Próxima reunión' }) : null,
-              el('h3', {
-                className: 'outing-card-title',
-                text: pureVisual
-                  ? reunion.lugar || (sceneKey === 'meeting_zoom' ? 'Zoom · Señas' : 'Salón · Señas')
-                  : formatReunionHeading(reunion),
-              }),
-              !pureVisual
-                ? el('div', {
-                    className: 'outing-card-date',
-                    text: [
-                      formatReunionDateLong(reunion.fecha),
-                      formatEasyTimeLabel(reunion.hora),
-                      reunion.lugar,
-                    ]
-                      .filter(Boolean)
-                      .join(' · '),
-                  })
-                : null
+              { style: { display: 'flex', alignItems: 'center', gap: '12px', flex: '1', minWidth: 0 } },
+              renderVisualSceneSvg(sceneKey, { size: 58 }),
+              pureVisual
+                ? el(
+                    'div',
+                    { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+                    el('span', { className: 'visual-symbol-pill' }, icon('lsch', { size: 18 }), el('strong', { text: 'LSCh' })),
+                    reunion.zoom_url || sceneKey === 'meeting_zoom'
+                      ? el('span', { className: 'visual-symbol-pill is-blue' }, icon('video', { size: 18 }), el('strong', { text: 'Z' }))
+                      : null,
+                    reunion.discurso_tipo === 'video_grabado'
+                      ? el('span', { className: 'visual-symbol-pill' }, icon('video', { size: 16 }), el('strong', { text: '▶' }))
+                      : null
+                  )
+                : el(
+                    'div',
+                    { style: { display: 'grid', gap: '4px', flex: '1', minWidth: 0 } },
+                    featured ? el('span', { className: 'outing-featured-kicker', text: 'Próxima reunión' }) : null,
+                    el('h3', {
+                      className: 'outing-card-title',
+                      text: formatReunionHeading(reunion),
+                    }),
+                    el('div', {
+                      className: 'outing-card-date',
+                      text: [
+                        formatReunionDateLong(reunion.fecha),
+                        formatEasyTimeLabel(reunion.hora),
+                        reunion.lugar,
+                      ]
+                        .filter(Boolean)
+                        .join(' · '),
+                    })
+                  )
             ),
-            createStatusChip(reunion.estado)
+            pureVisual ? renderVisualStatusIcon(reunion.estado) : createStatusChip(reunion.estado)
           ),
           renderVisualScheduleStrip(reunion.fecha, reunion.hora, { pureVisual }),
-          el('div', { className: 'reunion-mod-row' }, createModalidadChip(reunion))
+          !pureVisual ? el('div', { className: 'reunion-mod-row' }, createModalidadChip(reunion)) : null
         )
       : null;
 
     return el(
       'article',
-      { className: `${featured ? 'outing-hero-card' : 'outing-card'} ${isVisualMode ? 'is-visual-mode' : ''}`.trim() },
+      { className: `${featured ? 'outing-hero-card' : 'outing-card'} ${isVisualMode ? 'is-visual-mode' : ''} ${pureVisual ? 'is-pure-visual' : ''}`.trim() },
       visualHeader ||
         el(
           'div',
@@ -1651,12 +1684,12 @@ export function renderReunionesSection(host, {
                 )
               : null
           )
-        : discursoTxt
+        : !pureVisual && discursoTxt
           ? el(
               'div',
               { className: 'outing-fact', style: { fontWeight: 600 } },
               icon(reunion.discurso_tipo === 'video_grabado' ? 'video' : 'user', { size: 17 }),
-              el('span', { text: pureVisual ? (reunion.discurso_tipo === 'video_grabado' ? 'Video' : 'Discurso') : discursoTxt })
+              el('span', { text: discursoTxt })
             )
           : null,
       assignmentsListEl,
@@ -1671,21 +1704,25 @@ export function renderReunionesSection(host, {
                 href: reunion.zoom_url,
                 target: '_blank',
                 rel: 'noopener noreferrer',
-                className: 'btn btn-primary btn-sm',
+                className: `btn btn-primary btn-sm ${pureVisual ? 'visual-icon-btn' : ''}`.trim(),
+                title: 'Entrar a Zoom',
+                ariaLabel: 'Entrar a Zoom',
               },
-              icon('video', { size: 16 }),
-              el('span', { text: pureVisual ? 'Zoom' : 'Entrar Zoom' })
+              icon('video', { size: pureVisual ? 22 : 16 }),
+              !pureVisual ? el('span', { text: 'Entrar Zoom' }) : null
             )
           : null,
         el(
           'button',
           {
             type: 'button',
-            className: `btn ${!isVisualMode && featured ? 'btn-primary' : 'btn-secondary'} btn-sm`,
+            className: `btn ${!isVisualMode && featured ? 'btn-primary' : 'btn-secondary'} btn-sm ${pureVisual ? 'visual-icon-btn' : ''}`.trim(),
+            title: 'Ver programa',
+            ariaLabel: 'Ver programa',
             onClick: () => openReunionDetailModal(reunion),
           },
-          icon('list', { size: isVisualMode ? 16 : 14 }),
-          el('span', { text: pureVisual ? 'Ver' : 'Ver programa' })
+          icon(pureVisual ? 'eye' : 'list', { size: pureVisual ? 20 : isVisualMode ? 16 : 14 }),
+          !pureVisual ? el('span', { text: 'Ver programa' }) : null
         ),
         reunion.zoom_url && !isVisualMode
           ? el(
@@ -1710,7 +1747,7 @@ export function renderReunionesSection(host, {
                 ariaLabel: requiresApproval ? 'Proponer edición de reunión' : 'Editar reunión',
                 onClick: () => openReunionFormModal(reunion),
               },
-              icon('edit', { size: 15 })
+              icon('edit', { size: pureVisual ? 19 : 15 })
             )
           : null
       )
@@ -1721,18 +1758,31 @@ export function renderReunionesSection(host, {
   // Sub-barra Próximas / Historial + Botón Nueva reunión
   // ==========================================================================
 
-  const btnProx = el('button', {
-    type: 'button',
-    className: `segment-btn ${activeSubTab === 'proximas' ? 'is-active' : ''}`.trim(),
-    text: `Próximas (${programadas.length})`,
-    onClick: () => onSubTabChange('proximas'),
-  });
-  const btnHist = el('button', {
-    type: 'button',
-    className: `segment-btn ${activeSubTab === 'historial' ? 'is-active' : ''}`.trim(),
-    text: `Historial (${historial.length})`,
-    onClick: () => onSubTabChange('historial'),
-  });
+  const pureVisualSec = getUiMode() === 'visual';
+  const btnProx = el(
+    'button',
+    {
+      type: 'button',
+      className: `segment-btn ${activeSubTab === 'proximas' ? 'is-active' : ''}`.trim(),
+      title: `Próximas (${programadas.length})`,
+      ariaLabel: `Próximas (${programadas.length})`,
+      onClick: () => onSubTabChange('proximas'),
+    },
+    pureVisualSec ? icon('clock', { size: 18 }) : null,
+    el('span', { text: pureVisualSec ? String(programadas.length) : `Próximas (${programadas.length})` })
+  );
+  const btnHist = el(
+    'button',
+    {
+      type: 'button',
+      className: `segment-btn ${activeSubTab === 'historial' ? 'is-active' : ''}`.trim(),
+      title: `Historial (${historial.length})`,
+      ariaLabel: `Historial (${historial.length})`,
+      onClick: () => onSubTabChange('historial'),
+    },
+    pureVisualSec ? icon('checkCircle', { size: 18 }) : null,
+    el('span', { text: pureVisualSec ? String(historial.length) : `Historial (${historial.length})` })
+  );
 
   const topBar = el(
     'div',
@@ -1742,7 +1792,7 @@ export function renderReunionesSection(host, {
       ? el(
           'div',
           { className: 'row-actions', style: { flexWrap: 'wrap' } },
-          requiresApproval
+          requiresApproval && !pureVisualSec
             ? el(
                 'button',
                 {
@@ -1754,25 +1804,29 @@ export function renderReunionesSection(host, {
                 el('span', { text: 'Mis envíos' })
               )
             : null,
+          !pureVisualSec
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'btn btn-secondary btn-sm',
+                  onClick: () => openReunionesExcelImportModal(),
+                },
+                icon('upload', { size: 15 }),
+                el('span', { text: 'Subir Excel' })
+              )
+            : null,
           el(
             'button',
             {
               type: 'button',
-              className: 'btn btn-secondary btn-sm',
-              onClick: () => openReunionesExcelImportModal(),
-            },
-            icon('upload', { size: 15 }),
-            el('span', { text: 'Subir Excel' })
-          ),
-          el(
-            'button',
-            {
-              type: 'button',
-              className: 'btn btn-primary btn-sm',
+              className: `btn btn-primary btn-sm ${pureVisualSec ? 'visual-icon-btn' : ''}`.trim(),
+              title: requiresApproval ? 'Proponer reunión' : 'Nueva reunión',
+              ariaLabel: requiresApproval ? 'Proponer reunión' : 'Nueva reunión',
               onClick: () => openReunionFormModal(null),
             },
-            icon('plus', { size: 15 }),
-            el('span', { text: requiresApproval ? 'Proponer reunión' : 'Nueva reunión' })
+            icon('plus', { size: pureVisualSec ? 20 : 15 }),
+            !pureVisualSec ? el('span', { text: requiresApproval ? 'Proponer reunión' : 'Nueva reunión' }) : null
           )
         )
       : null

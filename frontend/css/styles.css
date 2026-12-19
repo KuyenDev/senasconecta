@@ -6135,6 +6135,188 @@ html[data-ui-mode="easy"] .home-next-outing.is-visual-mode {
   color: #bce5d2;
 }
 
+/* ---------- Elementos del Modo 100% Visual (No lector: cero texto, solo símbolos/fotos/números) ---------- */
+
+.visual-part-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.visual-part-svg {
+  width: calc(36px * var(--visual-scale));
+  height: calc(36px * var(--visual-scale));
+  display: block;
+  flex-shrink: 0;
+}
+
+.visual-part-code {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: calc(26px * var(--visual-scale) * 0.92);
+  height: calc(26px * var(--visual-scale) * 0.92);
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--brand-navy);
+  color: #ffffff;
+  font-size: 0.82rem;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+}
+
+.visual-symbol-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--brand-green-soft);
+  color: var(--brand-green-deep);
+  font-size: 0.84rem;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+}
+
+.visual-symbol-pill.is-blue {
+  background: var(--brand-sky);
+  color: var(--brand-navy);
+}
+
+.status-chip.is-icon-only {
+  padding: 6px;
+  border-radius: 999px;
+  min-width: 32px;
+  min-height: 32px;
+  justify-content: center;
+}
+
+.visual-icon-btn {
+  min-width: calc(46px * var(--visual-scale) * 0.92);
+  min-height: calc(42px * var(--visual-scale) * 0.92);
+  padding: 8px 14px;
+  justify-content: center;
+}
+
+.home-module-card.is-pure-visual {
+  align-items: center;
+  justify-content: center;
+  padding: 18px 14px;
+}
+
+.home-module-card.is-pure-visual .home-module-top {
+  width: 100%;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.home-module-card.is-pure-visual .home-module-count {
+  font-size: 1.55rem;
+}
+
+/* Ocultar todo texto de navegación, nombres escritos y párrafos en Modo 100% Visual */
+html[data-ui-mode="visual"] #page-title,
+html[data-ui-mode="visual"] #page-subtitle,
+html[data-ui-mode="visual"] #dataset-pill,
+html[data-ui-mode="visual"] #topbar-admin-handle,
+html[data-ui-mode="visual"] #btn-accessibility-settings > span,
+html[data-ui-mode="visual"] #btn-theme-toggle > span,
+html[data-ui-mode="visual"] #btn-refresh-view > span,
+html[data-ui-mode="visual"] #btn-account-login > span,
+html[data-ui-mode="visual"] #btn-account-logout > span,
+html[data-ui-mode="visual"] #btn-install-topbar,
+html[data-ui-mode="visual"] .person-card .btn > span,
+html[data-ui-mode="visual"] .mobile-nav-item > span,
+html[data-ui-mode="visual"] .sidebar-nav .nav-item > span:not(.nav-icon),
+html[data-ui-mode="visual"] .sidebar-nav-group-label,
+html[data-ui-mode="visual"] .sidebar-brand-title,
+html[data-ui-mode="visual"] .sidebar-brand-sub,
+html[data-ui-mode="visual"] #sidebar-panel-title,
+html[data-ui-mode="visual"] #sidebar-panel-hint,
+html[data-ui-mode="visual"] #data-updated-hint,
+html[data-ui-mode="visual"] #sidebar-admin-handle,
+html[data-ui-mode="visual"] #sidebar-admin-role,
+html[data-ui-mode="visual"] .outings-section-label,
+html[data-ui-mode="visual"] .user-chip-name,
+html[data-ui-mode="visual"] .user-chip-prefix,
+html[data-ui-mode="visual"] .mural-item-title,
+html[data-ui-mode="visual"] .mural-item-body,
+html[data-ui-mode="visual"] .mural-item-badges,
+html[data-ui-mode="visual"] .person-card-name,
+html[data-ui-mode="visual"] .person-card-code,
+html[data-ui-mode="visual"] .person-card-loc,
+html[data-ui-mode="visual"] .person-card .status-chip > span,
+html[data-ui-mode="visual"] .person-card .comm-chip:not(.is-lsch) > span {
+  display: none !important;
+}
+
+html[data-ui-mode="visual"] .mobile-nav-item svg {
+  width: calc(25px * var(--visual-scale) * 0.92);
+  height: calc(25px * var(--visual-scale) * 0.92);
+}
+
+html[data-ui-mode="visual"] .sidebar-nav .nav-item {
+  justify-content: center;
+  padding: 12px;
+}
+
+html[data-ui-mode="visual"] .sidebar-nav .nav-icon svg {
+  width: calc(24px * var(--visual-scale) * 0.92);
+  height: calc(24px * var(--visual-scale) * 0.92);
+}
+
+html[data-ui-mode="visual"] .user-assign-chip {
+  padding: 2px;
+  gap: 0;
+  background: transparent;
+  border-color: transparent;
+}
+
+html[data-ui-mode="visual"] .user-chip-avatar,
+html[data-ui-mode="visual"] .user-chip-initials {
+  width: calc(40px * var(--visual-scale) * 0.92);
+  height: calc(40px * var(--visual-scale) * 0.92);
+  font-size: 0.92rem;
+  font-weight: 800;
+  border: 2px solid var(--brand-sky-mid);
+}
+
+html[data-ui-mode="visual"] .reunion-assign-list.is-pure-visual {
+  gap: 10px;
+  padding: 12px;
+}
+
+html[data-ui-mode="visual"] .reunion-assign-list.is-pure-visual .reunion-assign-row {
+  align-items: center;
+  padding-bottom: 8px;
+}
+
+html[data-ui-mode="visual"] .person-card {
+  gap: 10px;
+  padding: 14px;
+}
+
+html[data-ui-mode="visual"] .person-avatar {
+  width: calc(52px * var(--visual-scale) * 0.92);
+  height: calc(52px * var(--visual-scale) * 0.92);
+  font-size: 1.15rem;
+}
+
+[data-theme="dark"] .visual-symbol-pill {
+  background: rgba(78, 141, 112, 0.26);
+  color: #bce5d2;
+}
+
+[data-theme="dark"] .visual-symbol-pill.is-blue {
+  background: rgba(36, 90, 141, 0.34);
+  color: #dcecf5;
+}
+
+[data-theme="dark"] .visual-part-code {
+  background: #2f72a8;
+}
+
 @media (max-width: 680px) {
   .settings-mode-grid {
     grid-template-columns: 1fr;

@@ -8,6 +8,7 @@ import {
   getUiMode,
   renderVisualSceneSvg,
   renderVisualScheduleStrip,
+  renderVisualStatusIcon,
 } from '../accessibility.js';
 import { apiFetch, refreshReferenceData, syncRemoteDataFromCloud } from '../api.js';
 import { renderHorizontalBarChart } from '../charts.js';
@@ -432,11 +433,12 @@ export async function renderDashboardView(container, { navigateTo }) {
   const anunciosActivos = anunciosRes.activos || [];
   const anunciosArchivados = anunciosRes.archivados || [];
   const muralUiMode = getUiMode();
+  const muralPureVisual = muralUiMode === 'visual';
   const muralSection =
     anunciosActivos.length || (isAdmin && anunciosArchivados.length)
       ? el(
           'section',
-          { className: 'mural-card', ariaLabel: 'Mural de anuncios' },
+          { className: `mural-card ${muralPureVisual ? 'is-pure-visual' : ''}`.trim(), ariaLabel: 'Mural de anuncios' },
           el(
             'div',
             { className: 'mural-head' },
@@ -444,8 +446,8 @@ export async function renderDashboardView(container, { navigateTo }) {
               'h2',
               { className: 'mural-head-title' },
               muralUiMode !== 'standard' ? renderVisualSceneSvg('announcement', { size: 42 }) : icon('megaphone', { size: 17 }),
-              el('span', { text: muralUiMode === 'visual' ? 'Avisos' : 'Mural de anuncios' }),
-              anunciosActivos.length > 1
+              !muralPureVisual ? el('span', { text: 'Mural de anuncios' }) : null,
+              anunciosActivos.length > 0 && (muralPureVisual || anunciosActivos.length > 1)
                 ? createBadge(String(anunciosActivos.length), 'badge-info')
                 : null
             ),
@@ -626,36 +628,41 @@ export async function renderDashboardView(container, { navigateTo }) {
     ? isVisualMode
       ? el(
           'section',
-          { className: 'home-next-outing is-visual-mode', ariaLabel: 'Próxima salida de predicación' },
+          { className: `home-next-outing is-visual-mode ${pureVisual ? 'is-pure-visual' : ''}`.trim(), ariaLabel: 'Próxima salida de predicación' },
           el(
             'div',
-            { className: 'visual-banner-top' },
-            renderVisualSceneSvg(outingSceneKey(proxSalida), { size: 54 }),
+            { className: 'visual-banner-top', style: pureVisual ? { justifyContent: 'space-between' } : undefined },
             el(
               'div',
-              { style: { display: 'grid', gap: '4px', flex: '1', minWidth: 0 } },
-              el('span', { className: 'outing-featured-kicker', text: pureVisual ? 'Predicar' : 'Próxima predicación' }),
-              !pureVisual
-                ? el('strong', {
-                    className: 'visual-banner-title',
-                    text:
-                      proxSalida.tipo === 'zoom_cartas'
-                        ? 'Cartas · Zoom'
-                        : proxSalida.tipo === 'datos_sordos'
-                          ? 'Visitar sordos'
-                          : proxSalida.territorio
-                            ? `${proxSalida.territorio.nombre} · Auto`
-                            : 'Auto · Territorio',
-                  })
-                : null,
-              proxSalida.encargado || proxSalida.encargado_usuario_id
-                ? renderUserChip({
-                    usuarioId: proxSalida.encargado_usuario_id,
-                    name: proxSalida.encargado,
-                    size: pureVisual ? 'md' : 'sm',
-                  })
-                : null
-            )
+              { style: { display: 'flex', alignItems: 'center', gap: '12px', flex: '1', minWidth: 0 } },
+              renderVisualSceneSvg(outingSceneKey(proxSalida), { size: 58 }),
+              el(
+                'div',
+                { style: { display: 'grid', gap: '4px', flex: '1', minWidth: 0 } },
+                !pureVisual ? el('span', { className: 'outing-featured-kicker', text: 'Próxima predicación' }) : null,
+                !pureVisual
+                  ? el('strong', {
+                      className: 'visual-banner-title',
+                      text:
+                        proxSalida.tipo === 'zoom_cartas'
+                          ? 'Cartas · Zoom'
+                          : proxSalida.tipo === 'datos_sordos'
+                            ? 'Visitar sordos'
+                            : proxSalida.territorio
+                              ? `${proxSalida.territorio.nombre} · Auto`
+                              : 'Auto · Territorio',
+                    })
+                  : null,
+                proxSalida.encargado || proxSalida.encargado_usuario_id
+                  ? renderUserChip({
+                      usuarioId: proxSalida.encargado_usuario_id,
+                      name: proxSalida.encargado,
+                      size: pureVisual ? 'md' : 'sm',
+                    })
+                  : null
+              )
+            ),
+            pureVisual ? renderVisualStatusIcon(proxSalida.estado) : null
           ),
           renderVisualScheduleStrip(proxSalida.fecha, proxSalida.hora, { pureVisual }),
           el(
@@ -666,25 +673,29 @@ export async function renderDashboardView(container, { navigateTo }) {
                   'button',
                   {
                     type: 'button',
-                    className: 'btn btn-primary btn-sm',
+                    className: `btn btn-primary btn-sm ${pureVisual ? 'visual-icon-btn' : ''}`.trim(),
+                    title: 'Ver mapa del territorio',
+                    ariaLabel: 'Ver mapa del territorio',
                     onClick: () => {
                       state.predicacionPreset = { salidaId: proxSalida.id };
                       navigateTo('predicacion');
                     },
                   },
-                  icon('map', { size: 16 }),
-                  el('span', { text: pureVisual ? 'Mapa' : 'Ver mapa' })
+                  icon('map', { size: pureVisual ? 22 : 16 }),
+                  !pureVisual ? el('span', { text: 'Ver mapa' }) : null
                 )
               : null,
             el(
               'button',
               {
                 type: 'button',
-                className: 'btn btn-outline btn-sm',
+                className: `btn btn-outline btn-sm ${pureVisual ? 'visual-icon-btn' : ''}`.trim(),
+                title: 'Ver salidas',
+                ariaLabel: 'Ver salidas',
                 onClick: () => navigateTo('predicacion'),
               },
-              icon('compass', { size: 16 }),
-              el('span', { text: pureVisual ? 'Ver' : 'Ver salidas' })
+              icon(pureVisual ? 'eye' : 'compass', { size: pureVisual ? 22 : 16 }),
+              !pureVisual ? el('span', { text: 'Ver salidas' }) : null
             )
           )
         )
@@ -764,29 +775,39 @@ export async function renderDashboardView(container, { navigateTo }) {
     ? isVisualMode
       ? el(
           'section',
-          { className: 'home-next-outing is-visual-mode', ariaLabel: 'Próxima reunión' },
+          { className: `home-next-outing is-visual-mode ${pureVisual ? 'is-pure-visual' : ''}`.trim(), ariaLabel: 'Próxima reunión' },
           el(
             'div',
-            { className: 'visual-banner-top' },
-            renderVisualSceneSvg(reunionSceneKey(proxReunion), { size: 54 }),
+            { className: 'visual-banner-top', style: pureVisual ? { justifyContent: 'space-between' } : undefined },
             el(
               'div',
-              { style: { display: 'grid', gap: '4px', flex: '1', minWidth: 0 } },
-              el('span', { className: 'outing-featured-kicker', text: pureVisual ? 'Reunión' : 'Próxima reunión' }),
-              !pureVisual
-                ? el('strong', {
-                    className: 'visual-banner-title',
-                    text:
-                      proxReunion.modalidad === 'completa_senas'
-                        ? '100% Señas'
-                        : proxReunion.modalidad === 'interpretada_los_notros'
-                          ? `${proxReunion.lugar || 'Salón'} · Con señas`
-                          : proxReunion.modalidad_detalle || proxReunion.lugar || 'Reunión',
-                  })
-                : proxReunion.lugar
-                  ? el('strong', { className: 'visual-banner-title', text: proxReunion.lugar })
-                  : null
-            )
+              { style: { display: 'flex', alignItems: 'center', gap: '12px', flex: '1', minWidth: 0 } },
+              renderVisualSceneSvg(reunionSceneKey(proxReunion), { size: 58 }),
+              pureVisual
+                ? el(
+                    'div',
+                    { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+                    el('span', { className: 'visual-symbol-pill' }, icon('lsch', { size: 18 }), el('strong', { text: 'LSCh' })),
+                    proxReunion.zoom_url
+                      ? el('span', { className: 'visual-symbol-pill is-blue' }, icon('video', { size: 18 }), el('strong', { text: 'Z' }))
+                      : null
+                  )
+                : el(
+                    'div',
+                    { style: { display: 'grid', gap: '4px', flex: '1', minWidth: 0 } },
+                    el('span', { className: 'outing-featured-kicker', text: 'Próxima reunión' }),
+                    el('strong', {
+                      className: 'visual-banner-title',
+                      text:
+                        proxReunion.modalidad === 'completa_senas'
+                          ? '100% Señas'
+                          : proxReunion.modalidad === 'interpretada_los_notros'
+                            ? `${proxReunion.lugar || 'Salón'} · Con señas`
+                            : proxReunion.modalidad_detalle || proxReunion.lugar || 'Reunión',
+                    })
+                  )
+            ),
+            pureVisual ? renderVisualStatusIcon(proxReunion.estado) : null
           ),
           renderVisualScheduleStrip(proxReunion.fecha, proxReunion.hora, { pureVisual }),
           el(
@@ -799,24 +820,28 @@ export async function renderDashboardView(container, { navigateTo }) {
                     href: proxReunion.zoom_url,
                     target: '_blank',
                     rel: 'noopener noreferrer',
-                    className: 'btn btn-primary btn-sm',
+                    className: `btn btn-primary btn-sm ${pureVisual ? 'visual-icon-btn' : ''}`.trim(),
+                    title: 'Entrar a Zoom',
+                    ariaLabel: 'Entrar a Zoom',
                   },
-                  icon('video', { size: 16 }),
-                  el('span', { text: pureVisual ? 'Zoom' : 'Entrar Zoom' })
+                  icon('video', { size: pureVisual ? 22 : 16 }),
+                  !pureVisual ? el('span', { text: 'Entrar Zoom' }) : null
                 )
               : null,
             el(
               'button',
               {
                 type: 'button',
-                className: 'btn btn-outline btn-sm',
+                className: `btn btn-outline btn-sm ${pureVisual ? 'visual-icon-btn' : ''}`.trim(),
+                title: 'Ver programa de reunión',
+                ariaLabel: 'Ver programa de reunión',
                 onClick: () => {
                   state.predicacionPreset = { section: 'reuniones' };
                   navigateTo('predicacion');
                 },
               },
-              icon('calendar', { size: 16 }),
-              el('span', { text: pureVisual ? 'Ver' : 'Ver reunión' })
+              icon(pureVisual ? 'eye' : 'calendar', { size: pureVisual ? 22 : 16 }),
+              !pureVisual ? el('span', { text: 'Ver reunión' }) : null
             )
           )
         )
@@ -920,21 +945,25 @@ export async function renderDashboardView(container, { navigateTo }) {
         'button',
         {
           type: 'button',
-          className: 'home-module-card',
+          className: `home-module-card ${pureVisual ? 'is-pure-visual' : ''}`.trim(),
+          title: m.title,
+          ariaLabel: `${m.title} (${m.count})`,
           onClick: () => navigateTo(m.route),
         },
         el(
           'div',
           { className: 'home-module-top' },
-          el('span', { className: `home-module-icon ${m.tone}`.trim() }, icon(m.iconName, { size: 20 })),
+          el('span', { className: `home-module-icon ${m.tone}`.trim() }, icon(m.iconName, { size: pureVisual ? 26 : 20 })),
           el('span', { className: 'home-module-count', text: m.count })
         ),
-        el(
-          'div',
-          {},
-          el('div', { className: 'home-module-title', text: m.title }),
-          el('div', { className: 'home-module-sub', text: m.sub })
-        )
+        !pureVisual
+          ? el(
+              'div',
+              {},
+              el('div', { className: 'home-module-title', text: m.title }),
+              m.sub ? el('div', { className: 'home-module-sub', text: m.sub }) : null
+            )
+          : null
       )
     )
   );
@@ -1191,23 +1220,32 @@ export async function renderDashboardView(container, { navigateTo }) {
   const pendingProposalsBanner = renderPendingProposalsBanner({ onResolved: rerender });
 
   container.appendChild(
-    el(
-      'div',
-      { className: 'home-stack' },
-      el(
-        'div',
-        { className: 'home-brand-kicker' },
-        el('span', { className: 'home-brand-dot', ariaHidden: 'true' }),
-        el('span', { text: 'Señas Osorno · Territorio · Comunicación · Predicación' })
-      ),
-      el('div', { className: 'home-hero' }, searchForm, heroActions),
-      pendingProposalsBanner,
-      muralSection,
-      nextOutingBanner,
-      nextReunionBanner,
-      modulesGrid,
-      statusStrip,
-      mainBottomSection
-    )
+    pureVisual
+      ? el(
+          'div',
+          { className: 'home-stack is-pure-visual' },
+          muralSection,
+          nextReunionBanner,
+          nextOutingBanner,
+          modulesGrid
+        )
+      : el(
+          'div',
+          { className: 'home-stack' },
+          el(
+            'div',
+            { className: 'home-brand-kicker' },
+            el('span', { className: 'home-brand-dot', ariaHidden: 'true' }),
+            el('span', { text: 'Señas Osorno · Territorio · Comunicación · Predicación' })
+          ),
+          el('div', { className: 'home-hero' }, searchForm, heroActions),
+          pendingProposalsBanner,
+          muralSection,
+          nextOutingBanner,
+          nextReunionBanner,
+          modulesGrid,
+          statusStrip,
+          mainBottomSection
+        )
   );
 }

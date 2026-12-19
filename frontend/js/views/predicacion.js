@@ -12,6 +12,7 @@ import {
   getUiMode,
   renderVisualSceneSvg,
   renderVisualScheduleStrip,
+  renderVisualStatusIcon,
 } from '../accessibility.js';
 import { apiFetch, refreshReferenceData, syncRemoteDataFromCloud } from '../api.js';
 import { isCloudBackendEnabled, submitProposal } from '../cloudApi.js';
@@ -2935,35 +2936,50 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
           { className: 'visual-card-header' },
           el(
             'div',
-            { className: 'visual-banner-top' },
-            renderVisualSceneSvg(outingScene, { size: 58 }),
+            { className: 'visual-banner-top', style: pureVisual ? { justifyContent: 'space-between' } : undefined },
             el(
               'div',
-              { style: { display: 'grid', gap: '4px', flex: '1', minWidth: 0 } },
-              featured ? el('span', { className: 'outing-featured-kicker', text: pureVisual ? 'Próxima' : 'Próxima salida' }) : null,
-              el('h3', { className: 'outing-card-title', text: shortTypeTitle }),
-              !pureVisual
-                ? el('div', {
-                    className: 'outing-card-date',
-                    text: [formatOutingDateLong(salida.fecha), formatEasyTimeLabel(salida.hora), formatOutingPointLabel(salida)]
-                      .filter(Boolean)
-                      .join(' · '),
-                  })
-                : !isPendingText(salida.punto_encuentro) && salida.punto_encuentro
-                  ? el('div', { className: 'outing-card-date', text: salida.punto_encuentro })
-                  : null
+              { style: { display: 'flex', alignItems: 'center', gap: '12px', flex: '1', minWidth: 0 } },
+              renderVisualSceneSvg(outingScene, { size: 58 }),
+              pureVisual
+                ? el(
+                    'div',
+                    { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+                    salida.encargado || salida.encargado_usuario_id
+                      ? renderUserChip({
+                          usuarioId: salida.encargado_usuario_id,
+                          name: salida.encargado,
+                          size: 'md',
+                        })
+                      : null,
+                    terr?.numero
+                      ? el('span', { className: 'visual-symbol-pill' }, icon('map', { size: 16 }), el('strong', { text: String(terr.numero) }))
+                      : null
+                  )
+                : el(
+                    'div',
+                    { style: { display: 'grid', gap: '4px', flex: '1', minWidth: 0 } },
+                    featured ? el('span', { className: 'outing-featured-kicker', text: 'Próxima salida' }) : null,
+                    el('h3', { className: 'outing-card-title', text: shortTypeTitle }),
+                    el('div', {
+                      className: 'outing-card-date',
+                      text: [formatOutingDateLong(salida.fecha), formatEasyTimeLabel(salida.hora), formatOutingPointLabel(salida)]
+                        .filter(Boolean)
+                        .join(' · '),
+                    })
+                  )
             ),
-            createOutingStatusChip(salida.estado)
+            pureVisual ? renderVisualStatusIcon(salida.estado) : createOutingStatusChip(salida.estado)
           ),
           renderVisualScheduleStrip(salida.fecha, salida.hora, { pureVisual }),
-          salida.encargado || salida.encargado_usuario_id
+          !pureVisual && (salida.encargado || salida.encargado_usuario_id)
             ? el(
                 'div',
                 { className: 'outing-fact', style: { marginTop: '2px' } },
                 renderUserChip({
                   usuarioId: salida.encargado_usuario_id,
                   name: salida.encargado,
-                  size: pureVisual ? 'md' : 'sm',
+                  size: 'sm',
                 })
               )
             : null
@@ -3021,8 +3037,8 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
             el(
               'span',
               { className: 'outing-group-photo-badge' },
-              icon('camera', { size: 12 }),
-              el('span', { text: 'Foto del grupo' })
+              icon('camera', { size: pureVisual ? 16 : 12 }),
+              !pureVisual ? el('span', { text: 'Foto del grupo' }) : null
             )
           )
         : null,
@@ -3034,11 +3050,13 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
               'button',
               {
                 type: 'button',
-                className: `btn ${featured ? 'btn-primary' : 'btn-secondary'} btn-sm`,
+                className: `btn ${featured ? 'btn-primary' : 'btn-secondary'} btn-sm ${pureVisual ? 'visual-icon-btn' : ''}`.trim(),
+                title: 'Ver territorio',
+                ariaLabel: 'Ver territorio',
                 onClick: () => openTerritoryFocus(salida.id),
               },
-              icon('map', { size: 15 }),
-              el('span', { text: 'Ver territorio' })
+              icon('map', { size: pureVisual ? 22 : 15 }),
+              !pureVisual ? el('span', { text: 'Ver territorio' }) : null
             )
           : null,
         isDatosSordos && personasVisitar.length
@@ -3046,14 +3064,16 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
               'button',
               {
                 type: 'button',
-                className: `btn ${featured ? 'btn-primary' : 'btn-secondary'} btn-sm`,
+                className: `btn ${featured ? 'btn-primary' : 'btn-secondary'} btn-sm ${pureVisual ? 'visual-icon-btn' : ''}`.trim(),
+                title: `Ver lista (${personasVisitar.length})`,
+                ariaLabel: `Ver lista (${personasVisitar.length})`,
                 onClick: () => openSalidaDetailModal(salida),
               },
-              icon('users', { size: 15 }),
-              el('span', { text: `Ver lista (${personasVisitar.length})` })
+              icon('users', { size: pureVisual ? 22 : 15 }),
+              pureVisual ? el('strong', { text: String(personasVisitar.length) }) : el('span', { text: `Ver lista (${personasVisitar.length})` })
             )
           : null,
-        isDatosSordos && !personasVisitar.length && canManagePredicacion
+        isDatosSordos && !personasVisitar.length && canManagePredicacion && !pureVisual
           ? el(
               'button',
               {
@@ -3066,12 +3086,17 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
             )
           : null,
         !isDatosSordos || !personasVisitar.length
-          ? el('button', {
-              type: 'button',
-              className: 'btn btn-outline btn-sm',
-              text: 'Ver detalles',
-              onClick: () => openSalidaDetailModal(salida),
-            })
+          ? el(
+              'button',
+              {
+                type: 'button',
+                className: `btn btn-outline btn-sm ${pureVisual ? 'visual-icon-btn' : ''}`.trim(),
+                title: 'Ver detalles',
+                ariaLabel: 'Ver detalles',
+                onClick: () => openSalidaDetailModal(salida),
+              },
+              pureVisual ? icon('eye', { size: 20 }) : el('span', { text: 'Ver detalles' })
+            )
           : null,
         meetingUrl
           ? el(
@@ -3080,12 +3105,14 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
                 href: meetingUrl,
                 target: '_blank',
                 rel: 'noopener noreferrer',
-                className: isZoomCartas ? `btn ${featured ? 'btn-primary' : 'btn-secondary'} btn-sm` : 'icon-action-btn',
+                className: isZoomCartas
+                  ? `btn ${featured ? 'btn-primary' : 'btn-secondary'} btn-sm ${pureVisual ? 'visual-icon-btn' : ''}`.trim()
+                  : `icon-action-btn ${pureVisual ? 'visual-icon-btn' : ''}`.trim(),
                 title: isZoomCartas ? 'Abrir sala de Zoom' : 'Cómo llegar al punto de encuentro',
                 ariaLabel: isZoomCartas ? 'Abrir sala de Zoom' : `Abrir ${salida.punto_encuentro} en Maps`,
               },
-              icon(isZoomCartas ? 'video' : 'navigation', { size: 15 }),
-              isZoomCartas ? el('span', { text: 'Zoom' }) : null
+              icon(isZoomCartas ? 'video' : 'navigation', { size: pureVisual ? 22 : 15 }),
+              isZoomCartas && !pureVisual ? el('span', { text: 'Zoom' }) : null
             )
           : null,
         canReportOutingTerritory(salida)
@@ -3093,24 +3120,26 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
               'button',
               {
                 type: 'button',
-                className: 'btn btn-secondary btn-sm',
+                className: `btn btn-secondary btn-sm ${pureVisual ? 'visual-icon-btn' : ''}`.trim(),
                 title: 'Marcar territorio finalizado o indicar manzanas faltantes (requiere confirmación)',
+                ariaLabel: 'Reportar territorio',
                 onClick: () => openCaptainTerritoryReportModal(salida),
               },
-              icon('checkCircle', { size: 14 }),
-              el('span', { text: 'Reportar territorio' })
+              icon('checkCircle', { size: pureVisual ? 20 : 14 }),
+              !pureVisual ? el('span', { text: 'Reportar territorio' }) : null
             )
           : canProposeMarkOutingDone(salida)
             ? el(
                 'button',
                 {
                   type: 'button',
-                  className: 'btn btn-secondary btn-sm',
+                  className: `btn btn-secondary btn-sm ${pureVisual ? 'visual-icon-btn' : ''}`.trim(),
                   title: 'Reportar esta salida como realizada (requiere confirmación del administrador)',
+                  ariaLabel: 'Marcar realizada',
                   onClick: () => openCaptainMarkOutingDoneModal(salida),
                 },
-                icon('checkCircle', { size: 14 }),
-                el('span', { text: 'Marcar realizada' })
+                icon('checkCircle', { size: pureVisual ? 20 : 14 }),
+                !pureVisual ? el('span', { text: 'Marcar realizada' }) : null
               )
             : null,
         canEditOutingGroupPhoto(salida)
@@ -3118,15 +3147,16 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
               'button',
               {
                 type: 'button',
-                className: 'btn btn-outline btn-sm',
+                className: `btn btn-outline btn-sm ${pureVisual ? 'visual-icon-btn' : ''}`.trim(),
                 title: salida.foto_grupo_data ? 'Cambiar foto del grupo' : 'Subir foto del grupo',
+                ariaLabel: salida.foto_grupo_data ? 'Cambiar foto del grupo' : 'Subir foto del grupo',
                 onClick: () => openOutingPhotoModal(salida),
               },
-              icon('camera', { size: 14 }),
-              el('span', { text: salida.foto_grupo_data ? 'Cambiar foto' : 'Foto' })
+              icon('camera', { size: pureVisual ? 20 : 14 }),
+              !pureVisual ? el('span', { text: salida.foto_grupo_data ? 'Cambiar foto' : 'Foto' }) : null
             )
           : null,
-        isAdmin && terr && terr.estado !== 'completado'
+        isAdmin && terr && terr.estado !== 'completado' && !pureVisual
           ? el(
               'button',
               {
@@ -3158,7 +3188,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
                 ariaLabel: predicacionRequiresApproval ? 'Proponer edición de salida' : 'Editar salida',
                 onClick: () => openSalidaFormModal(salida),
               },
-              icon('edit', { size: 15 })
+              icon('edit', { size: pureVisual ? 19 : 15 })
             )
           : null
       )
@@ -3174,6 +3204,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
     const proxima = salidasData.proxima || null;
     const reuProgCount = (reunionesData.programadas || []).length;
 
+    const pureVisualList = getUiMode() === 'visual';
     const sectionSwitcher = el(
       'div',
       { className: 'programas-switcher', role: 'tablist', ariaLabel: 'Sección de Programas' },
@@ -3183,6 +3214,8 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
           type: 'button',
           role: 'tab',
           ariaSelected: String(activeSection === 'predicacion'),
+          ariaLabel: `Predicación (${programadas.length})`,
+          title: 'Predicación',
           className: `programas-tab ${activeSection === 'predicacion' ? 'is-active' : ''}`.trim(),
           onClick: () => {
             if (activeSection === 'predicacion') return;
@@ -3190,8 +3223,8 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
             renderOutingsListScreen();
           },
         },
-        icon('compass', { size: 16 }),
-        el('span', { text: 'Predicación' }),
+        icon('compass', { size: pureVisualList ? 22 : 16 }),
+        !pureVisualList ? el('span', { text: 'Predicación' }) : null,
         el('span', { className: 'programas-tab-count', text: String(programadas.length) })
       ),
       el(
@@ -3200,6 +3233,8 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
           type: 'button',
           role: 'tab',
           ariaSelected: String(activeSection === 'reuniones'),
+          ariaLabel: `Reuniones (${reuProgCount})`,
+          title: 'Reuniones',
           className: `programas-tab ${activeSection === 'reuniones' ? 'is-active' : ''}`.trim(),
           onClick: () => {
             if (activeSection === 'reuniones') return;
@@ -3207,8 +3242,8 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
             renderOutingsListScreen();
           },
         },
-        icon('calendar', { size: 16 }),
-        el('span', { text: 'Reuniones' }),
+        icon('calendar', { size: pureVisualList ? 22 : 16 }),
+        !pureVisualList ? el('span', { text: 'Reuniones' }) : null,
         el('span', { className: 'programas-tab-count', text: String(reuProgCount) })
       )
     );
@@ -3237,24 +3272,36 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       return;
     }
 
-    const btnTabProx = el('button', {
-      type: 'button',
-      className: `segment-btn ${activeTab === 'proximas' ? 'is-active' : ''}`.trim(),
-      text: `Próximas (${programadas.length})`,
-      onClick: () => {
-        activeTab = 'proximas';
-        renderOutingsListScreen();
+    const btnTabProx = el(
+      'button',
+      {
+        type: 'button',
+        className: `segment-btn ${activeTab === 'proximas' ? 'is-active' : ''}`.trim(),
+        title: `Próximas (${programadas.length})`,
+        ariaLabel: `Próximas (${programadas.length})`,
+        onClick: () => {
+          activeTab = 'proximas';
+          renderOutingsListScreen();
+        },
       },
-    });
-    const btnTabHist = el('button', {
-      type: 'button',
-      className: `segment-btn ${activeTab === 'historial' ? 'is-active' : ''}`.trim(),
-      text: `Historial (${historial.length})`,
-      onClick: () => {
-        activeTab = 'historial';
-        renderOutingsListScreen();
+      pureVisualList ? icon('clock', { size: 18 }) : null,
+      el('span', { text: pureVisualList ? String(programadas.length) : `Próximas (${programadas.length})` })
+    );
+    const btnTabHist = el(
+      'button',
+      {
+        type: 'button',
+        className: `segment-btn ${activeTab === 'historial' ? 'is-active' : ''}`.trim(),
+        title: `Historial (${historial.length})`,
+        ariaLabel: `Historial (${historial.length})`,
+        onClick: () => {
+          activeTab = 'historial';
+          renderOutingsListScreen();
+        },
       },
-    });
+      pureVisualList ? icon('checkCircle', { size: 18 }) : null,
+      el('span', { text: pureVisualList ? String(historial.length) : `Historial (${historial.length})` })
+    );
 
     const topBar = el(
       'div',
@@ -3265,11 +3312,13 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
             'button',
             {
               type: 'button',
-              className: 'btn btn-primary btn-sm',
+              className: `btn btn-primary btn-sm ${pureVisualList ? 'visual-icon-btn' : ''}`.trim(),
+              title: predicacionRequiresApproval ? 'Proponer salida' : 'Nueva salida',
+              ariaLabel: predicacionRequiresApproval ? 'Proponer salida' : 'Nueva salida',
               onClick: () => openSalidaFormModal(null),
             },
-            icon('plus', { size: 15 }),
-            el('span', { text: predicacionRequiresApproval ? 'Proponer salida' : 'Nueva salida' })
+            icon('plus', { size: pureVisualList ? 20 : 15 }),
+            !pureVisualList ? el('span', { text: predicacionRequiresApproval ? 'Proponer salida' : 'Nueva salida' }) : null
           )
         : null
     );

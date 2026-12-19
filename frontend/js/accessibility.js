@@ -275,6 +275,7 @@ export function renderVisualScheduleStrip(isoDate, timeStr, { pureVisual = false
   const dt = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null;
   const activeDay = dt && !Number.isNaN(dt.getTime()) ? dt.getDay() : -1;
   const dayNum = dt ? String(dt.getDate()) : '—';
+  const monthNum = dt ? String(dt.getMonth() + 1).padStart(2, '0') : '';
   const monthShort = dt ? MONTHS_SHORT_ES[dt.getMonth()] || '' : '';
   const dayFull = WEEKDAY_STRIP_ITEMS.find((d) => d.jsDay === activeDay)?.full || '';
   const period = getDayPeriodInfo(timeStr);
@@ -282,7 +283,7 @@ export function renderVisualScheduleStrip(isoDate, timeStr, { pureVisual = false
   const dayBox = el(
     'div',
     { className: 'visual-cal-tile', title: `${dayFull} ${dayNum} ${monthShort}`.trim() },
-    el('span', { className: 'visual-cal-month', text: monthShort }),
+    el('span', { className: 'visual-cal-month', text: pureVisual ? (monthNum ? `/ ${monthNum}` : '') : monthShort }),
     el('strong', { className: 'visual-cal-num', text: dayNum })
   );
 
@@ -419,6 +420,127 @@ export function renderVisualSceneSvg(sceneKey, { size = 56 } = {}) {
   ]);
 }
 
+export function getMeetingPartSymbolCode(parte, kind = 'asignacion') {
+  if (kind === 'video_zoom') return 'Z';
+  if (kind === 'acomodador') return 'S';
+  const p = String(parte || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+  const numMatch = /^(\d{1,2})\./.exec(p);
+  if (numMatch) return numMatch[1];
+  if (p.includes('presiden')) return 'P';
+  if (p.includes('atalaya')) return 'A';
+  if (p.includes('discurs') || p.includes('orador')) return 'D';
+  if (p.includes('tesoros')) return '1';
+  if (p.includes('perlas')) return '2';
+  if (p.includes('lectura') && !p.includes('atalaya')) return '3';
+  if (p.includes('empecemos conversaciones') || p.includes('conversacion')) return '4';
+  if (p.includes('revisita')) return '5';
+  if (p.includes('discipul')) return '6';
+  if (/\b(dis|nec)\b/.test(p) || p.includes('vida cristiana')) return '7';
+  if (/\bebc\b/.test(p) || p.includes('estudio biblico')) return '8';
+  if (p.includes('oracion')) return 'O';
+  if (p.includes('comentar')) return 'C';
+  if (kind === 'interprete' || p.includes('interpret')) return 'LSCh';
+  if (p.includes('video') || p.includes('zoom')) return 'Z';
+  return '•';
+}
+
+export function renderMeetingPartPictogramSvg(parte, kind = 'asignacion', { size = 34 } = {}) {
+  const code = getMeetingPartSymbolCode(parte, kind);
+  const p = String(parte || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+
+  let bg = 'var(--brand-sky)';
+  let fg = 'var(--brand-navy)';
+  let shapes = [];
+
+  if (kind === 'video_zoom' || code === 'Z') {
+    bg = 'var(--brand-sky)';
+    fg = 'var(--brand-blue)';
+    shapes = [
+      svgEl('rect', { x: 7, y: 12, width: 16, height: 12, rx: 3, fill: fg }),
+      svgEl('polygon', { points: '24,15 30,12 30,24 24,21', fill: 'var(--brand-navy)' }),
+    ];
+  } else if (code === 'P') {
+    bg = 'var(--brand-sky)';
+    fg = 'var(--brand-navy)';
+    shapes = [
+      svgEl('circle', { cx: 18, cy: 11, r: 4, fill: fg }),
+      svgEl('path', { d: 'M11 26v-5a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v5', fill: 'var(--brand-blue)' }),
+      svgEl('rect', { x: 9, y: 23, width: 18, height: 5, rx: 1.5, fill: fg }),
+    ];
+  } else if (code === 'A' || kind === 'interprete') {
+    bg = 'var(--brand-green-soft)';
+    fg = 'var(--brand-green-deep)';
+    shapes = [
+      svgEl('path', { d: 'M8 26c3-1.5 7-1.5 10 .8 3-2.3 7-2.3 10-.8V16c-3-1.5-7-1.5-10 .8-3-2.3-7-2.3-10-.8z', fill: '#ffffff', stroke: fg, 'stroke-width': 1.8, 'stroke-linejoin': 'round' }),
+      svgEl('line', { x1: 18, y1: 17, x2: 18, y2: 26.5, stroke: fg, 'stroke-width': 1.6 }),
+      svgEl('circle', { cx: 18, cy: 10.5, r: 3.6, fill: 'var(--brand-green)' }),
+    ];
+  } else if (code === '1' || code === '2' || code === '3') {
+    bg = '#dcecf5';
+    fg = '#1d5d82';
+    shapes = [
+      svgEl('polygon', { points: '18,7 27,15 18,28 9,15', fill: fg }),
+      svgEl('polyline', { points: '9,15 18,17 27,15', fill: 'none', stroke: '#ffffff', 'stroke-width': 1.6 }),
+    ];
+  } else if (code === '4' || code === '5' || code === '6') {
+    bg = '#fef3c7';
+    fg = '#b45309';
+    shapes = [
+      svgEl('circle', { cx: 13, cy: 13, r: 3.6, fill: fg }),
+      svgEl('path', { d: 'M7 26c0-4 2.7-6.5 6-6.5s6 2.5 6 6.5', fill: fg }),
+      svgEl('circle', { cx: 24, cy: 14, r: 3.2, fill: '#d97706' }),
+      svgEl('path', { d: 'M19 26c0-3.5 2.2-5.5 5-5.5s5 2 5 5.5', fill: '#d97706' }),
+    ];
+  } else if (code === '7' || code === '8' || p.includes('vida') || p.includes('ebc')) {
+    bg = '#fde8e8';
+    fg = '#9b1c1c';
+    shapes = [
+      svgEl('rect', { x: 9, y: 9, width: 18, height: 18, rx: 3, fill: '#ffffff', stroke: fg, 'stroke-width': 2 }),
+      svgEl('line', { x1: 14, y1: 14, x2: 22, y2: 14, stroke: fg, 'stroke-width': 2, 'stroke-linecap': 'round' }),
+      svgEl('line', { x1: 14, y1: 19, x2: 22, y2: 19, stroke: fg, 'stroke-width': 2, 'stroke-linecap': 'round' }),
+      svgEl('line', { x1: 14, y1: 23, x2: 19, y2: 23, stroke: fg, 'stroke-width': 2, 'stroke-linecap': 'round' }),
+    ];
+  } else {
+    shapes = [
+      svgEl('circle', { cx: 18, cy: 13, r: 4, fill: fg }),
+      svgEl('path', { d: 'M10 26c0-4.2 3.5-7 8-7s8 2.8 8 7', fill: 'var(--brand-blue)' }),
+    ];
+  }
+
+  return el(
+    'span',
+    { className: 'visual-part-badge', title: String(parte || '') },
+    svgEl(
+      'svg',
+      { viewBox: '0 0 36 36', width: size, height: size, class: 'visual-part-svg', 'aria-hidden': 'true' },
+      [svgEl('rect', { x: 1, y: 1, width: 34, height: 34, rx: 10, fill: bg }), ...shapes]
+    ),
+    code && code !== '•' ? el('span', { className: 'visual-part-code', text: code }) : null
+  );
+}
+
+export function renderVisualStatusIcon(estado) {
+  const e = String(estado || 'programada').toLowerCase();
+  const cfg =
+    e === 'realizada'
+      ? { cls: 'badge-success', iconName: 'checkCircle', label: 'Realizada' }
+      : e === 'cancelada'
+        ? { cls: 'badge-neutral', iconName: 'clock', label: 'Cancelada' }
+        : { cls: 'badge-info', iconName: 'calendar', label: 'Programada' };
+  return el(
+    'span',
+    { className: `status-chip is-icon-only ${cfg.cls}`, title: cfg.label, ariaLabel: cfg.label },
+    icon(cfg.iconName, { size: 16 })
+  );
+}
+
 export function getVisualIconForMeetingPart(parte, kind = 'asignacion') {
   if (kind === 'video_zoom') return 'video';
   if (kind === 'acomodador') return 'users';
@@ -519,40 +641,61 @@ export function openAccessibilitySettingsModal({ getTheme, setTheme } = {}) {
             ),
             el('div', { className: 'comm-chip is-lsch', style: { width: 'fit-content' } }, icon('lsch', { size: 13 }), el('span', { text: 'Interpretada (Los Notros)' }))
           )
-        : el(
-            'div',
-            { className: 'settings-preview-visual' },
-            el(
+        : pure
+          ? el(
               'div',
-              { className: 'visual-banner-top' },
-              renderVisualSceneSvg('meeting_hall', { size: 54 }),
+              { className: 'settings-preview-visual' },
               el(
                 'div',
-                { style: { display: 'grid', gap: '4px', flex: '1', minWidth: 0 } },
-                el('strong', { className: 'visual-banner-title', text: pure ? 'Salón · Señas' : 'Reunión · Sábado' }),
-                !pure
-                  ? el('span', { className: 'visual-banner-sub', text: easy ? 'Salón Francke · Con señas' : '' })
-                  : null
-              )
-            ),
-            renderVisualScheduleStrip('2026-12-19', '16:00', { pureVisual: pure }),
-            el(
-              'div',
-              { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
-              el(
-                'span',
-                { className: 'btn btn-primary btn-sm', style: { pointerEvents: 'none' } },
-                icon('video', { size: 16 }),
-                el('span', { text: pure ? 'Zoom' : 'Entrar Zoom' })
+                { className: 'visual-banner-top', style: { justifyContent: 'space-between' } },
+                el('div', { style: { display: 'flex', alignItems: 'center', gap: '10px' } },
+                  renderVisualSceneSvg('meeting_hall', { size: 54 }),
+                  el('span', { className: 'visual-symbol-pill' }, icon('lsch', { size: 18 }), el('strong', { text: 'LSCh' }))
+                ),
+                renderVisualStatusIcon('programada')
               ),
+              renderVisualScheduleStrip('2026-12-19', '16:00', { pureVisual: true }),
               el(
-                'span',
-                { className: 'btn btn-outline btn-sm', style: { pointerEvents: 'none' } },
-                icon('lsch', { size: 16 }),
-                el('span', { text: 'Señas' })
+                'div',
+                { style: { display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' } },
+                renderMeetingPartPictogramSvg('Presidente', 'asignacion', { size: 32 }),
+                renderMeetingPartPictogramSvg('La Atalaya', 'interprete', { size: 32 }),
+                renderMeetingPartPictogramSvg('Video / Zoom', 'video_zoom', { size: 32 }),
+                el('span', { className: 'btn btn-primary btn-sm visual-icon-btn', style: { pointerEvents: 'none', marginLeft: 'auto' } }, icon('video', { size: 18 }))
               )
             )
-          )
+          : el(
+              'div',
+              { className: 'settings-preview-visual' },
+              el(
+                'div',
+                { className: 'visual-banner-top' },
+                renderVisualSceneSvg('meeting_hall', { size: 54 }),
+                el(
+                  'div',
+                  { style: { display: 'grid', gap: '4px', flex: '1', minWidth: 0 } },
+                  el('strong', { className: 'visual-banner-title', text: 'Reunión · Sábado' }),
+                  el('span', { className: 'visual-banner-sub', text: easy ? 'Salón Francke · Con señas' : '' })
+                )
+              ),
+              renderVisualScheduleStrip('2026-12-19', '16:00', { pureVisual: false }),
+              el(
+                'div',
+                { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
+                el(
+                  'span',
+                  { className: 'btn btn-primary btn-sm', style: { pointerEvents: 'none' } },
+                  icon('video', { size: 16 }),
+                  el('span', { text: 'Entrar Zoom' })
+                ),
+                el(
+                  'span',
+                  { className: 'btn btn-outline btn-sm', style: { pointerEvents: 'none' } },
+                  icon('lsch', { size: 16 }),
+                  el('span', { text: 'Señas' })
+                )
+              )
+            )
     );
     previewHost.appendChild(previewCard);
   }
