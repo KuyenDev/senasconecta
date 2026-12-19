@@ -7,6 +7,14 @@
  * - Administración exclusiva para @KuyenDev con plantillas rápidas de 1 toque y duplicación.
  */
 
+import {
+  formatEasyTimeLabel,
+  getUiMode,
+  getVisualIconForMeetingPart,
+  renderVisualSceneSvg,
+  renderVisualScheduleStrip,
+  simplifyMeetingRoleLabel,
+} from '../accessibility.js';
 import { refreshReferenceData, syncRemoteDataFromCloud } from '../api.js';
 import { isCloudBackendEnabled, submitProposal } from '../cloudApi.js';
 import {
@@ -1520,22 +1528,36 @@ export function renderReunionesSection(host, {
   // ==========================================================================
 
   function renderReunionCard(reunion, { featured = false } = {}) {
+    const uiMode = getUiMode();
+    const isVisualMode = uiMode !== 'standard';
+    const pureVisual = uiMode === 'visual';
     const discursoTxt = formatDiscursoSummary(reunion);
     const orderedAssignments = buildOrderedMeetingAssignments(reunion);
+    const modDetalleLow = String(reunion.modalidad_detalle || '').toLowerCase();
+    const sceneKey =
+      reunion.modalidad === 'completa_senas'
+        ? 'meeting_senas'
+        : modDetalleLow.includes('zoom') || modDetalleLow.includes('poniente')
+          ? 'meeting_zoom'
+          : 'meeting_hall';
+
+    const chipSize = pureVisual ? 'md' : isVisualMode ? 'sm' : 'xs';
 
     const assignmentsListEl = orderedAssignments.length
       ? el(
           'div',
-          { className: 'reunion-assign-list', ariaLabel: 'Asignaciones de la reunión' },
-          orderedAssignments.map((item) =>
-            el(
+          { className: `reunion-assign-list ${isVisualMode ? 'is-visual-mode' : ''}`.trim(), ariaLabel: 'Asignaciones de la reunión' },
+          orderedAssignments.map((item) => {
+            const partIconName = isVisualMode ? getVisualIconForMeetingPart(item.label, item.kind) : item.iconName;
+            const roleText = isVisualMode ? simplifyMeetingRoleLabel(item.label, { pureVisual }) : item.label;
+            return el(
               'div',
               { className: `reunion-assign-row ${item.kind === 'video_zoom' || item.kind === 'acomodador' ? 'is-tech' : ''}`.trim() },
               el(
                 'span',
                 { className: 'reunion-assign-role' },
-                icon(item.iconName, { size: 13 }),
-                el('span', { text: item.label })
+                icon(partIconName, { size: isVisualMode ? 17 : 13 }),
+                el('span', { text: roleText })
               ),
               renderAssigneeChips(
                 {
@@ -1544,10 +1566,10 @@ export function renderReunionesSection(host, {
                   ayudanteUsuarioId: item.ayudanteUsuarioId,
                   ayudante: item.ayudante,
                 },
-                'xs'
+                chipSize
               )
-            )
-          )
+            );
+          })
         )
       : null;
 
@@ -1556,55 +1578,116 @@ export function renderReunionesSection(host, {
       pills.push(el('span', { className: 'comm-chip is-muted' }, icon('video', { size: 13 }), el('span', { text: `Zoom ID: ${reunion.zoom_id}` })));
     }
 
+    const visualHeader = isVisualMode
+      ? el(
+          'div',
+          { className: 'visual-card-header' },
+          el(
+            'div',
+            { className: 'visual-banner-top' },
+            renderVisualSceneSvg(sceneKey, { size: 58 }),
+            el(
+              'div',
+              { style: { display: 'grid', gap: '4px', flex: '1', minWidth: 0 } },
+              featured ? el('span', { className: 'outing-featured-kicker', text: pureVisual ? 'Próxima' : 'Próxima reunión' }) : null,
+              el('h3', {
+                className: 'outing-card-title',
+                text: pureVisual
+                  ? reunion.lugar || (sceneKey === 'meeting_zoom' ? 'Zoom · Señas' : 'Salón · Señas')
+                  : formatReunionHeading(reunion),
+              }),
+              !pureVisual
+                ? el('div', {
+                    className: 'outing-card-date',
+                    text: [
+                      formatReunionDateLong(reunion.fecha),
+                      formatEasyTimeLabel(reunion.hora),
+                      reunion.lugar,
+                    ]
+                      .filter(Boolean)
+                      .join(' · '),
+                  })
+                : null
+            ),
+            createStatusChip(reunion.estado)
+          ),
+          renderVisualScheduleStrip(reunion.fecha, reunion.hora, { pureVisual }),
+          el('div', { className: 'reunion-mod-row' }, createModalidadChip(reunion))
+        )
+      : null;
+
     return el(
       'article',
-      { className: featured ? 'outing-hero-card' : 'outing-card' },
-      el(
-        'div',
-        { className: 'outing-card-top' },
+      { className: `${featured ? 'outing-hero-card' : 'outing-card'} ${isVisualMode ? 'is-visual-mode' : ''}`.trim() },
+      visualHeader ||
         el(
           'div',
-          {},
-          featured ? el('span', { className: 'outing-featured-kicker', text: 'Próxima reunión' }) : null,
-          el('h3', { className: 'outing-card-title', text: formatReunionHeading(reunion) }),
-          el('div', {
-            className: 'outing-card-date',
-            text: `${formatReunionDateLong(reunion.fecha)} · ${TIPO_REUNION_LABELS[reunion.tipo_reunion] || 'Reunión'}`,
-          })
+          { className: 'outing-card-top' },
+          el(
+            'div',
+            {},
+            featured ? el('span', { className: 'outing-featured-kicker', text: 'Próxima reunión' }) : null,
+            el('h3', { className: 'outing-card-title', text: formatReunionHeading(reunion) }),
+            el('div', {
+              className: 'outing-card-date',
+              text: `${formatReunionDateLong(reunion.fecha)} · ${TIPO_REUNION_LABELS[reunion.tipo_reunion] || 'Reunión'}`,
+            })
+          ),
+          createStatusChip(reunion.estado)
         ),
-        createStatusChip(reunion.estado)
-      ),
-      el('div', { className: 'reunion-mod-row' }, createModalidadChip(reunion)),
-      el(
-        'div',
-        { className: 'outing-facts' },
-        el('div', { className: 'outing-fact' }, icon('clock', { size: 15 }), el('strong', { text: reunion.hora || '—' })),
-        el('div', { className: 'outing-fact' }, icon('pin', { size: 15 }), el('span', { text: reunion.lugar || 'Lugar por definir' })),
-        discursoTxt
+      !isVisualMode ? el('div', { className: 'reunion-mod-row' }, createModalidadChip(reunion)) : null,
+      !isVisualMode
+        ? el(
+            'div',
+            { className: 'outing-facts' },
+            el('div', { className: 'outing-fact' }, icon('clock', { size: 15 }), el('strong', { text: reunion.hora || '—' })),
+            el('div', { className: 'outing-fact' }, icon('pin', { size: 15 }), el('span', { text: reunion.lugar || 'Lugar por definir' })),
+            discursoTxt
+              ? el(
+                  'div',
+                  { className: 'outing-fact' },
+                  icon(reunion.discurso_tipo === 'video_grabado' ? 'video' : 'user', { size: 15 }),
+                  el('span', { text: discursoTxt })
+                )
+              : null
+          )
+        : discursoTxt
           ? el(
               'div',
-              { className: 'outing-fact' },
-              icon(reunion.discurso_tipo === 'video_grabado' ? 'video' : 'user', { size: 15 }),
-              el('span', { text: discursoTxt })
+              { className: 'outing-fact', style: { fontWeight: 600 } },
+              icon(reunion.discurso_tipo === 'video_grabado' ? 'video' : 'user', { size: 17 }),
+              el('span', { text: pureVisual ? (reunion.discurso_tipo === 'video_grabado' ? 'Video' : 'Discurso') : discursoTxt })
             )
-          : null
-      ),
+          : null,
       assignmentsListEl,
       pills.length ? el('div', { className: 'outing-pills' }, ...pills) : null,
       el(
         'div',
         { className: 'outing-card-actions' },
+        reunion.zoom_url && isVisualMode
+          ? el(
+              'a',
+              {
+                href: reunion.zoom_url,
+                target: '_blank',
+                rel: 'noopener noreferrer',
+                className: 'btn btn-primary btn-sm',
+              },
+              icon('video', { size: 16 }),
+              el('span', { text: pureVisual ? 'Zoom' : 'Entrar Zoom' })
+            )
+          : null,
         el(
           'button',
           {
             type: 'button',
-            className: `btn ${featured ? 'btn-primary' : 'btn-secondary'} btn-sm`,
+            className: `btn ${!isVisualMode && featured ? 'btn-primary' : 'btn-secondary'} btn-sm`,
             onClick: () => openReunionDetailModal(reunion),
           },
-          icon('list', { size: 14 }),
-          el('span', { text: 'Ver programa' })
+          icon('list', { size: isVisualMode ? 16 : 14 }),
+          el('span', { text: pureVisual ? 'Ver' : 'Ver programa' })
         ),
-        reunion.zoom_url
+        reunion.zoom_url && !isVisualMode
           ? el(
               'a',
               {

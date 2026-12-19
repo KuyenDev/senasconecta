@@ -7,6 +7,12 @@
  *   seleccionando siempre congregaciones y territorios reales ya cargados.
  */
 
+import {
+  formatEasyTimeLabel,
+  getUiMode,
+  renderVisualSceneSvg,
+  renderVisualScheduleStrip,
+} from '../accessibility.js';
 import { apiFetch, refreshReferenceData, syncRemoteDataFromCloud } from '../api.js';
 import { isCloudBackendEnabled, submitProposal } from '../cloudApi.js';
 import {
@@ -2905,36 +2911,98 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       }
     }
 
+    const uiMode = getUiMode();
+    const isVisualMode = uiMode !== 'standard';
+    const pureVisual = uiMode === 'visual';
+    const outingScene = isZoomCartas ? 'outing_zoom' : isDatosSordos ? 'outing_deaf' : 'outing_car';
+    const shortTypeTitle = isZoomCartas
+      ? pureVisual
+        ? 'Zoom'
+        : 'Cartas · Zoom'
+      : isDatosSordos
+        ? pureVisual
+          ? 'Visitas'
+          : 'Visitar sordos'
+        : pureVisual
+          ? terr?.nombre || 'Auto'
+          : terr
+            ? `Auto · ${terr.nombre}`
+            : 'Auto · Territorio';
+
+    const visualOutingHeader = isVisualMode
+      ? el(
+          'div',
+          { className: 'visual-card-header' },
+          el(
+            'div',
+            { className: 'visual-banner-top' },
+            renderVisualSceneSvg(outingScene, { size: 58 }),
+            el(
+              'div',
+              { style: { display: 'grid', gap: '4px', flex: '1', minWidth: 0 } },
+              featured ? el('span', { className: 'outing-featured-kicker', text: pureVisual ? 'Próxima' : 'Próxima salida' }) : null,
+              el('h3', { className: 'outing-card-title', text: shortTypeTitle }),
+              !pureVisual
+                ? el('div', {
+                    className: 'outing-card-date',
+                    text: [formatOutingDateLong(salida.fecha), formatEasyTimeLabel(salida.hora), formatOutingPointLabel(salida)]
+                      .filter(Boolean)
+                      .join(' · '),
+                  })
+                : !isPendingText(salida.punto_encuentro) && salida.punto_encuentro
+                  ? el('div', { className: 'outing-card-date', text: salida.punto_encuentro })
+                  : null
+            ),
+            createOutingStatusChip(salida.estado)
+          ),
+          renderVisualScheduleStrip(salida.fecha, salida.hora, { pureVisual }),
+          salida.encargado || salida.encargado_usuario_id
+            ? el(
+                'div',
+                { className: 'outing-fact', style: { marginTop: '2px' } },
+                renderUserChip({
+                  usuarioId: salida.encargado_usuario_id,
+                  name: salida.encargado,
+                  size: pureVisual ? 'md' : 'sm',
+                })
+              )
+            : null
+        )
+      : null;
+
     return el(
       'article',
-      { className: featured ? 'outing-hero-card' : 'outing-card' },
-      el(
-        'div',
-        { className: 'outing-card-top' },
+      { className: `${featured ? 'outing-hero-card' : 'outing-card'} ${isVisualMode ? 'is-visual-mode' : ''}`.trim() },
+      visualOutingHeader ||
         el(
           'div',
-          {},
-          featured ? el('span', { className: 'outing-featured-kicker', text: 'Próxima salida' }) : null,
-          el('h3', { className: 'outing-card-title', text: formatOutingHeading(salida.fecha) }),
-          el('div', { className: 'outing-card-date', text: formatOutingDateLong(salida.fecha) })
+          { className: 'outing-card-top' },
+          el(
+            'div',
+            {},
+            featured ? el('span', { className: 'outing-featured-kicker', text: 'Próxima salida' }) : null,
+            el('h3', { className: 'outing-card-title', text: formatOutingHeading(salida.fecha) }),
+            el('div', { className: 'outing-card-date', text: formatOutingDateLong(salida.fecha) })
+          ),
+          createOutingStatusChip(salida.estado)
         ),
-        createOutingStatusChip(salida.estado)
-      ),
-      el(
-        'div',
-        { className: 'outing-facts' },
-        el('div', { className: 'outing-fact' }, icon('clock', { size: 15 }), el('strong', { text: salida.hora || '—' })),
-        el('div', { className: 'outing-fact' }, icon(isZoomCartas ? 'video' : 'pin', { size: 15 }), el('span', { text: formatOutingPointLabel(salida) })),
-        el('div', { className: 'outing-fact' }, icon(isZoomCartas ? 'phone' : isDatosSordos ? 'users' : 'map', { size: 15 }), el('span', { text: formatOutingTargetLabel(salida) })),
-        salida.encargado || salida.encargado_usuario_id
-          ? el(
-              'div',
-              { className: 'outing-fact' },
-              renderUserChip({ usuarioId: salida.encargado_usuario_id, name: salida.encargado, size: 'sm' })
-            )
-          : null
-      ),
-      pills.length ? el('div', { className: 'outing-pills' }, ...pills) : null,
+      !isVisualMode
+        ? el(
+            'div',
+            { className: 'outing-facts' },
+            el('div', { className: 'outing-fact' }, icon('clock', { size: 15 }), el('strong', { text: salida.hora || '—' })),
+            el('div', { className: 'outing-fact' }, icon(isZoomCartas ? 'video' : 'pin', { size: 15 }), el('span', { text: formatOutingPointLabel(salida) })),
+            el('div', { className: 'outing-fact' }, icon(isZoomCartas ? 'phone' : isDatosSordos ? 'users' : 'map', { size: 15 }), el('span', { text: formatOutingTargetLabel(salida) })),
+            salida.encargado || salida.encargado_usuario_id
+              ? el(
+                  'div',
+                  { className: 'outing-fact' },
+                  renderUserChip({ usuarioId: salida.encargado_usuario_id, name: salida.encargado, size: 'sm' })
+                )
+              : null
+          )
+        : null,
+      !pureVisual && pills.length ? el('div', { className: 'outing-pills' }, ...pills) : null,
       salida.foto_grupo_data
         ? el(
             'button',

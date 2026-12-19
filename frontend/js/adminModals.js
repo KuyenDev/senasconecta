@@ -366,7 +366,7 @@ function compressAvatarImageFile(file) {
   });
 }
 
-export function openAccountSettingsModal({ onUpdated, onOpenSecurity } = {}) {
+export function openAccountSettingsModal({ onUpdated, onOpenSecurity, onOpenVisualSettings } = {}) {
   const user = state.auth?.user;
   if (!user) {
     openAccountLoginModal({ onSuccess: onUpdated });
@@ -698,6 +698,30 @@ export function openAccountSettingsModal({ onUpdated, onOpenSecurity } = {}) {
         )
       )
     ),
+    typeof onOpenVisualSettings === 'function'
+      ? el(
+          'div',
+          {
+            className: 'form-section',
+            style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' },
+          },
+          el(
+            'div',
+            { style: { display: 'grid', gap: '2px' } },
+            el('strong', { style: { fontSize: '0.9rem' }, text: 'Modo Sordo, tamaño de letra e ilustraciones' }),
+            el('span', { className: 'field-hint', style: { margin: 0 }, text: 'Adapta la pantalla para lectura simple, 100% visual o letra más grande.' })
+          ),
+          el('button', {
+            type: 'button',
+            className: 'btn btn-secondary btn-xs',
+            text: 'Configuración visual →',
+            onClick: () => {
+              closeModal();
+              onOpenVisualSettings();
+            },
+          })
+        )
+      : null,
     state.auth?.isAdmin && typeof onOpenSecurity === 'function'
       ? el(
           'div',

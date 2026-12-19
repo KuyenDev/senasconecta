@@ -6,6 +6,13 @@
  */
 
 import {
+  DEFAULT_UI_PREFS,
+  getUiPrefs,
+  initUiPrefs,
+  openAccessibilitySettingsModal,
+  subscribeUiPrefs,
+} from './accessibility.js';
+import {
   refreshReferenceData,
   restorePublishedJsonData,
   scheduleCloudAutoSync,
@@ -144,6 +151,8 @@ const sidebarBackdrop = document.getElementById('sidebar-backdrop');
 const btnOpenSidebar = document.getElementById('btn-open-sidebar');
 const btnCloseSidebar = document.getElementById('btn-close-sidebar');
 const btnRefreshView = document.getElementById('btn-refresh-view');
+const btnAccessibilitySettings = document.getElementById('btn-accessibility-settings');
+const btnSidebarSettings = document.getElementById('btn-sidebar-settings');
 const btnThemeToggle = document.getElementById('btn-theme-toggle');
 const iconThemeMoon = document.getElementById('icon-theme-moon');
 const iconThemeSun = document.getElementById('icon-theme-sun');
@@ -872,6 +881,17 @@ function bindEvents() {
     }
   };
 
+  const openVisualSettingsFlow = () => {
+    setSidebarOpen(false);
+    openAccessibilitySettingsModal({
+      getTheme: () => (document.documentElement?.dataset?.theme === 'dark' ? 'dark' : 'light'),
+      setTheme: (nextTheme) => applyTheme(nextTheme, true),
+    });
+  };
+
+  btnAccessibilitySettings?.addEventListener('click', openVisualSettingsFlow);
+  btnSidebarSettings?.addEventListener('click', openVisualSettingsFlow);
+
   const openAccountOptionsFlow = async () => {
     setSidebarOpen(false);
     try {
@@ -886,6 +906,7 @@ function bindEvents() {
         onOpenSecurity: () => {
           navigateTo('respaldos', true);
         },
+        onOpenVisualSettings: openVisualSettingsFlow,
       });
     } catch {
       showToast('No se pudo abrir Mi cuenta y opciones.', 'error');
@@ -1179,6 +1200,23 @@ function applyTheme(mode, persist = false) {
   }
 }
 
+function updateAccessibilityButtonState() {
+  const prefs = getUiPrefs();
+  const isCustom =
+    prefs.mode !== DEFAULT_UI_PREFS.mode ||
+    prefs.textScale !== DEFAULT_UI_PREFS.textScale ||
+    prefs.visualScale !== DEFAULT_UI_PREFS.visualScale;
+  btnAccessibilitySettings?.classList?.toggle('is-customized', isCustom);
+  if (btnAccessibilitySettings) {
+    const modeLabel =
+      prefs.mode === 'visual' ? '100% Visual' : prefs.mode === 'easy' ? 'Visual · Lectura simple' : 'Estándar';
+    btnAccessibilitySettings.setAttribute(
+      'title',
+      `Configuración visual (${modeLabel})`
+    );
+  }
+}
+
 function setupThemeToggle() {
   applyTheme(getPreferredTheme(), false);
   btnThemeToggle?.addEventListener('click', () => {
@@ -1188,6 +1226,14 @@ function setupThemeToggle() {
 }
 
 async function bootstrap() {
+  initUiPrefs();
+  updateAccessibilityButtonState();
+  subscribeUiPrefs(({ modeChanged }) => {
+    updateAccessibilityButtonState();
+    if (modeChanged && dataLoaded) {
+      navigateTo(state.currentRoute, false);
+    }
+  });
   setupThemeToggle();
   bindEvents();
   setupInteractionProtection();

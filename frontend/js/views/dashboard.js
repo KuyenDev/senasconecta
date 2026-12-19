@@ -4,6 +4,11 @@
  * indicadores discretos clicables y resumen equilibrado sin saturación.
  */
 
+import {
+  getUiMode,
+  renderVisualSceneSvg,
+  renderVisualScheduleStrip,
+} from '../accessibility.js';
 import { apiFetch, refreshReferenceData, syncRemoteDataFromCloud } from '../api.js';
 import { renderHorizontalBarChart } from '../charts.js';
 import { isCloudBackendEnabled, submitProposal } from '../cloudApi.js';
@@ -426,6 +431,7 @@ export async function renderDashboardView(container, { navigateTo }) {
 
   const anunciosActivos = anunciosRes.activos || [];
   const anunciosArchivados = anunciosRes.archivados || [];
+  const muralUiMode = getUiMode();
   const muralSection =
     anunciosActivos.length || (isAdmin && anunciosArchivados.length)
       ? el(
@@ -437,8 +443,8 @@ export async function renderDashboardView(container, { navigateTo }) {
             el(
               'h2',
               { className: 'mural-head-title' },
-              icon('megaphone', { size: 17 }),
-              el('span', { text: 'Mural de anuncios' }),
+              muralUiMode !== 'standard' ? renderVisualSceneSvg('announcement', { size: 42 }) : icon('megaphone', { size: 17 }),
+              el('span', { text: muralUiMode === 'visual' ? 'Avisos' : 'Mural de anuncios' }),
               anunciosActivos.length > 1
                 ? createBadge(String(anunciosActivos.length), 'badge-info')
                 : null
@@ -598,136 +604,273 @@ export async function renderDashboardView(container, { navigateTo }) {
   );
 
   // 2. Tarjetas de acceso rápido a los 4 módulos principales de terreno
+  const uiMode = getUiMode();
+  const isVisualMode = uiMode !== 'standard';
+  const pureVisual = uiMode === 'visual';
   const proxSalida = salidasRes.proxima || null;
   const programadasCount = (salidasRes.programadas || []).length;
   const proxReunion = reunionesRes.proxima || null;
   const reunionesCount = (reunionesRes.programadas || []).length;
 
+  const outingSceneKey = (sal) =>
+    sal?.tipo === 'zoom_cartas' ? 'outing_zoom' : sal?.tipo === 'datos_sordos' ? 'outing_deaf' : 'outing_car';
+  const reunionSceneKey = (reu) => {
+    if (!reu) return 'meeting_hall';
+    const det = String(reu.modalidad_detalle || '').toLowerCase();
+    if (reu.modalidad === 'completa_senas') return 'meeting_senas';
+    if (det.includes('zoom') || det.includes('poniente')) return 'meeting_zoom';
+    return 'meeting_hall';
+  };
+
   const nextOutingBanner = proxSalida
-    ? el(
-        'section',
-        { className: 'home-next-outing', ariaLabel: 'Próxima salida de predicación' },
-        el(
-          'div',
-          { className: 'home-next-outing-info' },
-          el('span', { className: 'outing-featured-kicker', text: 'Próxima predicación' }),
+    ? isVisualMode
+      ? el(
+          'section',
+          { className: 'home-next-outing is-visual-mode', ariaLabel: 'Próxima salida de predicación' },
           el(
             'div',
-            { className: 'home-next-outing-main' },
-            el('strong', { text: `${formatDate(proxSalida.fecha)} · ${proxSalida.hora}` }),
-            proxSalida.encargado || proxSalida.encargado_usuario_id
-              ? renderUserChip({ usuarioId: proxSalida.encargado_usuario_id, name: proxSalida.encargado, size: 'xs', inline: true })
+            { className: 'visual-banner-top' },
+            renderVisualSceneSvg(outingSceneKey(proxSalida), { size: 54 }),
+            el(
+              'div',
+              { style: { display: 'grid', gap: '4px', flex: '1', minWidth: 0 } },
+              el('span', { className: 'outing-featured-kicker', text: pureVisual ? 'Predicar' : 'Próxima predicación' }),
+              !pureVisual
+                ? el('strong', {
+                    className: 'visual-banner-title',
+                    text:
+                      proxSalida.tipo === 'zoom_cartas'
+                        ? 'Cartas · Zoom'
+                        : proxSalida.tipo === 'datos_sordos'
+                          ? 'Visitar sordos'
+                          : proxSalida.territorio
+                            ? `${proxSalida.territorio.nombre} · Auto`
+                            : 'Auto · Territorio',
+                  })
+                : null,
+              proxSalida.encargado || proxSalida.encargado_usuario_id
+                ? renderUserChip({
+                    usuarioId: proxSalida.encargado_usuario_id,
+                    name: proxSalida.encargado,
+                    size: pureVisual ? 'md' : 'sm',
+                  })
+                : null
+            )
+          ),
+          renderVisualScheduleStrip(proxSalida.fecha, proxSalida.hora, { pureVisual }),
+          el(
+            'div',
+            { className: 'row-actions', style: { flexWrap: 'wrap' } },
+            proxSalida.territorio
+              ? el(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'btn btn-primary btn-sm',
+                    onClick: () => {
+                      state.predicacionPreset = { salidaId: proxSalida.id };
+                      navigateTo('predicacion');
+                    },
+                  },
+                  icon('map', { size: 16 }),
+                  el('span', { text: pureVisual ? 'Mapa' : 'Ver mapa' })
+                )
               : null,
-            el('span', {
-              text: /^\s*(por definir|sin definir|pendiente|a confirmar|por confirmar)\s*$/i.test(proxSalida.punto_encuentro || '')
-                ? ' · Punto de salida por definir'
-                : ` · ${proxSalida.punto_encuentro}`,
-            }),
-            proxSalida.tipo === 'zoom_cartas'
-              ? el('span', { className: 'text-muted', text: ' · Cartas / llamadas por Zoom' })
-              : proxSalida.tipo === 'datos_sordos'
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn-outline btn-sm',
+                onClick: () => navigateTo('predicacion'),
+              },
+              icon('compass', { size: 16 }),
+              el('span', { text: pureVisual ? 'Ver' : 'Ver salidas' })
+            )
+          )
+        )
+      : el(
+          'section',
+          { className: 'home-next-outing', ariaLabel: 'Próxima salida de predicación' },
+          el(
+            'div',
+            { className: 'home-next-outing-info' },
+            el('span', { className: 'outing-featured-kicker', text: 'Próxima predicación' }),
+            el(
+              'div',
+              { className: 'home-next-outing-main' },
+              el('strong', { text: `${formatDate(proxSalida.fecha)} · ${proxSalida.hora}` }),
+              proxSalida.encargado || proxSalida.encargado_usuario_id
+                ? renderUserChip({ usuarioId: proxSalida.encargado_usuario_id, name: proxSalida.encargado, size: 'xs', inline: true })
+                : null,
+              el('span', {
+                text: /^\s*(por definir|sin definir|pendiente|a confirmar|por confirmar)\s*$/i.test(proxSalida.punto_encuentro || '')
+                  ? ' · Punto de salida por definir'
+                  : ` · ${proxSalida.punto_encuentro}`,
+              }),
+              proxSalida.tipo === 'zoom_cartas'
+                ? el('span', { className: 'text-muted', text: ' · Cartas / llamadas por Zoom' })
+                : proxSalida.tipo === 'datos_sordos'
+                  ? el('span', {
+                      className: 'text-muted',
+                      text: (proxSalida.personas_visitar || []).length
+                        ? ` · Lista de sordos (${proxSalida.personas_visitar.length} a visitar)`
+                        : ' · Lista de sordos por definir',
+                    })
+                  : proxSalida.territorio
+                    ? el('span', { className: 'text-muted', text: ` · ${proxSalida.territorio.nombre} (${proxSalida.congregacion_nombre})` })
+                    : el('span', {
+                        className: 'text-muted',
+                        text: proxSalida.congregacion_nombre
+                          ? ` · ${proxSalida.congregacion_nombre} (territorio por definir)`
+                          : ' · Territorio por definir',
+                      }),
+              proxSalida.notas && proxSalida.tipo !== 'zoom_cartas'
                 ? el('span', {
                     className: 'text-muted',
-                    text: (proxSalida.personas_visitar || []).length
-                      ? ` · Lista de sordos (${proxSalida.personas_visitar.length} a visitar)`
-                      : ' · Lista de sordos por definir',
+                    text: ` · ${proxSalida.notas.length > 42 ? `${proxSalida.notas.slice(0, 41).trim()}…` : proxSalida.notas}`,
                   })
-                : proxSalida.territorio
-                  ? el('span', { className: 'text-muted', text: ` · ${proxSalida.territorio.nombre} (${proxSalida.congregacion_nombre})` })
-                  : el('span', {
-                      className: 'text-muted',
-                      text: proxSalida.congregacion_nombre
-                        ? ` · ${proxSalida.congregacion_nombre} (territorio por definir)`
-                        : ' · Territorio por definir',
-                    }),
-            proxSalida.notas && proxSalida.tipo !== 'zoom_cartas'
-              ? el('span', {
-                  className: 'text-muted',
-                  text: ` · ${proxSalida.notas.length > 42 ? `${proxSalida.notas.slice(0, 41).trim()}…` : proxSalida.notas}`,
-                })
-              : null
-          )
-        ),
-        el(
-          'div',
-          { className: 'row-actions' },
-          proxSalida.territorio
-            ? el(
-                'button',
-                {
-                  type: 'button',
-                  className: 'btn btn-primary btn-xs',
-                  onClick: () => {
-                    state.predicacionPreset = { salidaId: proxSalida.id };
-                    navigateTo('predicacion');
+                : null
+            )
+          ),
+          el(
+            'div',
+            { className: 'row-actions' },
+            proxSalida.territorio
+              ? el(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'btn btn-primary btn-xs',
+                    onClick: () => {
+                      state.predicacionPreset = { salidaId: proxSalida.id };
+                      navigateTo('predicacion');
+                    },
                   },
-                },
-                icon('map', { size: 13 }),
-                el('span', { text: 'Ver territorio' })
-              )
-            : null,
-          el('button', {
-            type: 'button',
-            className: 'btn btn-outline btn-xs',
-            text: 'Ver salidas',
-            onClick: () => navigateTo('predicacion'),
-          })
+                  icon('map', { size: 13 }),
+                  el('span', { text: 'Ver territorio' })
+                )
+              : null,
+            el('button', {
+              type: 'button',
+              className: 'btn btn-outline btn-xs',
+              text: 'Ver salidas',
+              onClick: () => navigateTo('predicacion'),
+            })
+          )
         )
-      )
     : null;
 
   const nextReunionBanner = proxReunion
-    ? el(
-        'section',
-        { className: 'home-next-outing', ariaLabel: 'Próxima reunión' },
-        el(
-          'div',
-          { className: 'home-next-outing-info' },
-          el('span', { className: 'outing-featured-kicker', text: 'Próxima reunión' }),
+    ? isVisualMode
+      ? el(
+          'section',
+          { className: 'home-next-outing is-visual-mode', ariaLabel: 'Próxima reunión' },
           el(
             'div',
-            { className: 'home-next-outing-main' },
-            el('strong', { text: `${formatDate(proxReunion.fecha)} · ${proxReunion.hora}` }),
-            el('span', {
-              text:
-                proxReunion.modalidad === 'completa_senas'
-                  ? ' · 100% en Señas'
-                  : proxReunion.modalidad === 'interpretada_los_notros'
-                    ? ' · Interpretada (Los Notros)'
-                    : proxReunion.modalidad_detalle
-                      ? ` · ${proxReunion.modalidad_detalle}`
-                      : '',
-            }),
-            proxReunion.lugar ? el('span', { className: 'text-muted', text: ` · ${proxReunion.lugar}` }) : null
-          )
-        ),
-        el(
-          'div',
-          { className: 'row-actions' },
-          proxReunion.zoom_url
-            ? el(
-                'a',
-                {
-                  href: proxReunion.zoom_url,
-                  target: '_blank',
-                  rel: 'noopener noreferrer',
-                  className: 'btn btn-primary btn-xs',
+            { className: 'visual-banner-top' },
+            renderVisualSceneSvg(reunionSceneKey(proxReunion), { size: 54 }),
+            el(
+              'div',
+              { style: { display: 'grid', gap: '4px', flex: '1', minWidth: 0 } },
+              el('span', { className: 'outing-featured-kicker', text: pureVisual ? 'Reunión' : 'Próxima reunión' }),
+              !pureVisual
+                ? el('strong', {
+                    className: 'visual-banner-title',
+                    text:
+                      proxReunion.modalidad === 'completa_senas'
+                        ? '100% Señas'
+                        : proxReunion.modalidad === 'interpretada_los_notros'
+                          ? `${proxReunion.lugar || 'Salón'} · Con señas`
+                          : proxReunion.modalidad_detalle || proxReunion.lugar || 'Reunión',
+                  })
+                : proxReunion.lugar
+                  ? el('strong', { className: 'visual-banner-title', text: proxReunion.lugar })
+                  : null
+            )
+          ),
+          renderVisualScheduleStrip(proxReunion.fecha, proxReunion.hora, { pureVisual }),
+          el(
+            'div',
+            { className: 'row-actions', style: { flexWrap: 'wrap' } },
+            proxReunion.zoom_url
+              ? el(
+                  'a',
+                  {
+                    href: proxReunion.zoom_url,
+                    target: '_blank',
+                    rel: 'noopener noreferrer',
+                    className: 'btn btn-primary btn-sm',
+                  },
+                  icon('video', { size: 16 }),
+                  el('span', { text: pureVisual ? 'Zoom' : 'Entrar Zoom' })
+                )
+              : null,
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn-outline btn-sm',
+                onClick: () => {
+                  state.predicacionPreset = { section: 'reuniones' };
+                  navigateTo('predicacion');
                 },
-                icon('video', { size: 13 }),
-                el('span', { text: 'Zoom' })
-              )
-            : null,
-          el('button', {
-            type: 'button',
-            className: 'btn btn-outline btn-xs',
-            text: 'Ver programa',
-            onClick: () => {
-              state.predicacionPreset = { section: 'reuniones' };
-              navigateTo('predicacion');
-            },
-          })
+              },
+              icon('calendar', { size: 16 }),
+              el('span', { text: pureVisual ? 'Ver' : 'Ver reunión' })
+            )
+          )
         )
-      )
+      : el(
+          'section',
+          { className: 'home-next-outing', ariaLabel: 'Próxima reunión' },
+          el(
+            'div',
+            { className: 'home-next-outing-info' },
+            el('span', { className: 'outing-featured-kicker', text: 'Próxima reunión' }),
+            el(
+              'div',
+              { className: 'home-next-outing-main' },
+              el('strong', { text: `${formatDate(proxReunion.fecha)} · ${proxReunion.hora}` }),
+              el('span', {
+                text:
+                  proxReunion.modalidad === 'completa_senas'
+                    ? ' · 100% en Señas'
+                    : proxReunion.modalidad === 'interpretada_los_notros'
+                      ? ' · Interpretada (Los Notros)'
+                      : proxReunion.modalidad_detalle
+                        ? ` · ${proxReunion.modalidad_detalle}`
+                        : '',
+              }),
+              proxReunion.lugar ? el('span', { className: 'text-muted', text: ` · ${proxReunion.lugar}` }) : null
+            )
+          ),
+          el(
+            'div',
+            { className: 'row-actions' },
+            proxReunion.zoom_url
+              ? el(
+                  'a',
+                  {
+                    href: proxReunion.zoom_url,
+                    target: '_blank',
+                    rel: 'noopener noreferrer',
+                    className: 'btn btn-primary btn-xs',
+                  },
+                  icon('video', { size: 13 }),
+                  el('span', { text: 'Zoom' })
+                )
+              : null,
+            el('button', {
+              type: 'button',
+              className: 'btn btn-outline btn-xs',
+              text: 'Ver programa',
+              onClick: () => {
+                state.predicacionPreset = { section: 'reuniones' };
+                navigateTo('predicacion');
+              },
+            })
+          )
+        )
     : null;
 
   const programasSubParts = [];
@@ -741,7 +884,7 @@ export async function renderDashboardView(container, { navigateTo }) {
       tone: 'tone-gold',
       count: String(programadasCount + reunionesCount),
       title: 'Programas',
-      sub: programasSubParts.length ? programasSubParts.join(' · ') : 'Predicación y reuniones',
+      sub: pureVisual ? '' : isVisualMode ? 'Predicar · Reunión' : programasSubParts.length ? programasSubParts.join(' · ') : 'Predicación y reuniones',
     },
     {
       route: 'personas',
@@ -749,7 +892,7 @@ export async function renderDashboardView(container, { navigateTo }) {
       tone: 'tone-forest',
       count: String(r.total_personas || 0),
       title: 'Personas',
-      sub: 'Fichas visuales LSCh',
+      sub: pureVisual ? '' : isVisualMode ? 'Personas sordas' : 'Fichas visuales LSCh',
     },
     {
       route: 'mapa',
@@ -757,7 +900,7 @@ export async function renderDashboardView(container, { navigateTo }) {
       tone: 'tone-olive',
       count: String(r.con_ubicacion || 0),
       title: 'Mapa',
-      sub: 'Pines y rutas GPS',
+      sub: pureVisual ? '' : isVisualMode ? 'Lugares · GPS' : 'Pines y rutas GPS',
     },
     {
       route: 'congregaciones',
@@ -765,7 +908,7 @@ export async function renderDashboardView(container, { navigateTo }) {
       tone: '',
       count: String(totalTerrCong || congs.length),
       title: 'Manzanas',
-      sub: `${congs.length} congregaciones`,
+      sub: pureVisual ? '' : isVisualMode ? 'Territorios' : `${congs.length} congregaciones`,
     },
   ];
 
