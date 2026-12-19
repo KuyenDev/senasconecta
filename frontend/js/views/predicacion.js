@@ -252,6 +252,287 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
         salida?.estado === 'programada' &&
         (isCurrentUserCaptainOfSalida(salida) || canManagePredicacion)
     );
+  const canEditOutingGroupPhoto = (salida) =>
+    Boolean(
+      !state.previewMode &&
+        (isAdmin || (isCloudBackendEnabled() && isCurrentUserCaptainOfSalida(salida)))
+    );
+
+  function compressOutingPhotoFile(file) {
+    return new Promise((resolve, reject) => {
+      if (!file || !String(file.type || '').startsWith('image/')) {
+        reject(new Error('Selecciona una imagen válida (JPG, PNG o WebP).'));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('No se pudo leer la imagen seleccionada.'));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('No se pudo procesar la foto seleccionada.'));
+        img.onload = () => {
+          const maxDim = 960;
+          let w = img.naturalWidth || img.width || 960;
+          let h = img.naturalHeight || img.height || 720;
+          if (w > maxDim || h > maxDim) {
+            if (w >= h) {
+              h = Math.max(1, Math.round((h * maxDim) / w));
+              w = maxDim;
+            } else {
+              w = Math.max(1, Math.round((w * maxDim) / h));
+              h = maxDim;
+            }
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reject(new Error('Tu navegador no permite optimizar la imagen.'));
+            return;
+          }
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+
+          let quality = 0.78;
+          let dataUrl = canvas.toDataURL('image/jpeg', quality);
+          while (dataUrl.length > 420000 && quality > 0.42) {
+            quality -= 0.08;
+            dataUrl = canvas.toDataURL('image/jpeg', quality);
+          }
+          if (dataUrl.length > 460000) {
+            reject(new Error('La foto sigue siendo demasiado pesada. Intenta con otra imagen.'));
+            return;
+          }
+          resolve(dataUrl);
+        };
+        img.src = String(reader.result || '');
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function createOutingPhotoField(initialData = '') {
+    let currentData = String(initialData || '').trim();
+    let changed = false;
+
+    const previewWrap = el('div', { className: 'outing-photo-picker-preview hidden' });
+    const statusHint = el('p', {
+      className: 'field-hint',
+      style: { margin: 0 },
+      text: currentData ? 'Foto del grupo cargada.' : 'Opcional: sube o toma una foto recuerdo del grupo.',
+    });
+    const fileInput = el('input', {
+      type: 'file',
+      accept: 'image/*',
+      className: 'hidden',
+    });
+    const btnPick = el(
+      'button',
+      {
+        type: 'button',
+        className: 'btn btn-outline btn-xs',
+        onClick: () => fileInput.click(),
+      },
+      icon('camera', { size: 14 }),
+      el('span', { text: currentData ? 'Cambiar foto' : 'Elegir / tomar foto' })
+    );
+    const btnRemove = el(
+      'button',
+      {
+        type: 'button',
+        className: 'btn btn-ghost btn-xs hidden',
+        text: 'Quitar foto',
+        onClick: () => {
+          currentData = '';
+          changed = true;
+          fileInput.value = '';
+          syncUi();
+        },
+      }
+    );
+
+    function syncUi() {
+      clearNode(previewWrap);
+      if (currentData) {
+        previewWrap.classList.remove('hidden');
+        previewWrap.appendChild(
+          el('img', {
+            src: currentData,
+            alt: 'Vista previa foto del grupo',
+            className: 'outing-group-photo-full',
+            draggable: 'false',
+          })
+        );
+        btnRemove.classList.remove('hidden');
+        btnPick.lastChild.textContent = 'Cambiar foto';
+        statusHint.textContent = 'Foto lista (optimizada automáticamente para carga rápida).';
+      } else {
+        previewWrap.classList.add('hidden');
+        btnRemove.classList.add('hidden');
+        btnPick.lastChild.textContent = 'Elegir / tomar foto';
+        statusHint.textContent = 'Opcional: sube o toma una foto recuerdo del grupo.';
+      }
+    }
+
+    fileInput.addEventListener('change', async () => {
+      const file = fileInput.files?.[0];
+      if (!file) return;
+      btnPick.disabled = true;
+      statusHint.textContent = 'Optimizando foto…';
+      try {
+        currentData = await compressOutingPhotoFile(file);
+        changed = true;
+        syncUi();
+      } catch (err) {
+        statusHint.textContent = err?.message || 'No se pudo cargar la foto.';
+      } finally {
+        btnPick.disabled = false;
+      }
+    });
+
+    syncUi();
+
+    const node = el(
+      'div',
+      { className: 'outing-photo-picker' },
+      fileInput,
+      previewWrap,
+      el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' } }, btnPick, btnRemove),
+      statusHint
+    );
+
+    return {
+      node,
+      getValue: () => currentData,
+      hasChanged: () => changed,
+    };
+  }
+
+  function openOutingPhotoLightbox(salida) {
+    if (!salida?.foto_grupo_data) return;
+    openModal({
+      title: `Foto del grupo · ${formatOutingDateLong(salida.fecha)}`,
+      size: 'lg',
+      body: el(
+        'div',
+        { style: { display: 'grid', gap: '10px' } },
+        el('img', {
+          src: salida.foto_grupo_data,
+          alt: `Foto del grupo — ${formatOutingHeading(salida.fecha)}`,
+          className: 'outing-group-photo-lightbox',
+          draggable: 'false',
+        }),
+        el('p', {
+          className: 'field-hint',
+          style: { margin: 0, textAlign: 'center' },
+          text: [
+            `${formatOutingHeading(salida.fecha)} · ${formatOutingDateLong(salida.fecha)} (${salida.hora})`,
+            salida.punto_encuentro,
+            salida.encargado ? `Capitán: ${salida.encargado}` : '',
+          ]
+            .filter(Boolean)
+            .join(' · '),
+        })
+      ),
+      footer: [
+        canEditOutingGroupPhoto(salida)
+          ? el(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn-outline btn-sm',
+                onClick: () => {
+                  closeModal();
+                  openOutingPhotoModal(salida);
+                },
+              },
+              icon('camera', { size: 14 }),
+              el('span', { text: 'Cambiar / quitar foto' })
+            )
+          : null,
+        el('button', { type: 'button', className: 'btn btn-primary btn-sm', text: 'Cerrar', onClick: closeModal }),
+      ],
+    });
+  }
+
+  function openOutingPhotoModal(salida) {
+    if (!salida) return;
+    const requiresPhotoApproval = Boolean(!isAdmin);
+    const photoField = createOutingPhotoField(salida.foto_grupo_data || '');
+    const errBox = el('div', { className: 'alert alert-error hidden' });
+
+    const btnSave = el(
+      'button',
+      {
+        type: 'button',
+        className: 'btn btn-primary btn-sm',
+        onClick: async () => {
+          errBox.classList.add('hidden');
+          const nextPhoto = photoField.getValue();
+          if (!photoField.hasChanged()) {
+            closeModal();
+            return;
+          }
+          btnSave.disabled = true;
+          try {
+            if (requiresPhotoApproval) {
+              await submitProposal({
+                tipo: 'salida_editar',
+                payload: {
+                  salida_id: salida.id,
+                  solo_foto: true,
+                  salida: { foto_grupo_data: nextPhoto },
+                  foto_grupo_data: nextPhoto,
+                },
+              });
+              await syncRemoteDataFromCloud({ forceReload: true }).catch(() => {
+                state.meta = {
+                  ...(state.meta || {}),
+                  pending_proposals: Number(state.meta?.pending_proposals || 0) + 1,
+                };
+              });
+              showToast('Foto enviada. Aparecerá en la salida cuando el administrador la confirme.', 'success');
+            } else {
+              updateSalida(salida.id, { foto_grupo_data: nextPhoto });
+              await refreshReferenceData(false);
+              showToast(nextPhoto ? 'Foto del grupo guardada.' : 'Foto del grupo quitada.', 'success');
+            }
+            closeModal();
+            await refreshAndRender();
+          } catch (err) {
+            errBox.textContent = err?.message || 'No se pudo guardar la foto.';
+            errBox.classList.remove('hidden');
+            btnSave.disabled = false;
+          }
+        },
+      },
+      icon('camera', { size: 15 }),
+      el('span', { text: requiresPhotoApproval ? 'Enviar foto para confirmación' : 'Guardar foto' })
+    );
+
+    openModal({
+      title: `Foto del grupo · ${formatOutingDateLong(salida.fecha)}`,
+      size: 'sm',
+      body: el(
+        'div',
+        { style: { display: 'grid', gap: '12px' } },
+        requiresPhotoApproval
+          ? el('div', {
+              className: 'alert alert-info',
+              style: { margin: 0 },
+              text: 'La foto quedará publicada en esta salida apenas el administrador la confirme.',
+            })
+          : null,
+        errBox,
+        photoField.node
+      ),
+      footer: [
+        el('button', { type: 'button', className: 'btn btn-outline btn-sm', text: 'Cancelar', onClick: closeModal }),
+        btnSave,
+      ],
+    });
+  }
   const preset = state.predicacionPreset || null;
   state.predicacionPreset = null;
 
@@ -571,6 +852,52 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
           : null
       ),
       visitListSection,
+      salida.foto_grupo_data
+        ? el(
+            'div',
+            { className: 'form-section' },
+            el(
+              'div',
+              { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '8px' } },
+              el(
+                'h3',
+                { className: 'form-section-title', style: { margin: 0, display: 'flex', alignItems: 'center', gap: '7px' } },
+                icon('camera', { size: 15 }),
+                el('span', { text: 'Foto del grupo' })
+              ),
+              canEditOutingGroupPhoto(salida)
+                ? el(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'btn btn-outline btn-xs',
+                      onClick: () => {
+                        closeModal();
+                        openOutingPhotoModal(salida);
+                      },
+                    },
+                    icon('camera', { size: 13 }),
+                    el('span', { text: 'Cambiar foto' })
+                  )
+                : null
+            ),
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'outing-group-photo-btn',
+                title: 'Tocar para ampliar foto',
+                onClick: () => openOutingPhotoLightbox(salida),
+              },
+              el('img', {
+                src: salida.foto_grupo_data,
+                alt: `Foto del grupo — ${formatOutingDateLong(salida.fecha)}`,
+                className: 'outing-group-photo-full',
+                draggable: 'false',
+              })
+            )
+          )
+        : null,
       salida.notas
         ? el(
             'div',
@@ -771,6 +1098,24 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       );
     }
 
+    if (canEditOutingGroupPhoto(salida) && !salida.foto_grupo_data) {
+      footer.push(
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-outline btn-sm',
+            onClick: () => {
+              closeModal();
+              openOutingPhotoModal(salida);
+            },
+          },
+          icon('camera', { size: 14 }),
+          el('span', { text: 'Agregar foto' })
+        )
+      );
+    }
+
     const isCaptainReporter = canReportOutingTerritory(salida);
     if (isCaptainReporter) {
       footer.push(
@@ -849,6 +1194,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
         ? 'Opcional: resumen breve (ej. se escribieron cartas y se hicieron llamadas)…'
         : 'Opcional: personas visitadas u observaciones de la salida…',
     });
+    const photoField = createOutingPhotoField(salida.foto_grupo_data || '');
     const errBox = el('div', { className: 'alert alert-error hidden' });
 
     const body = el(
@@ -878,6 +1224,12 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       el(
         'div',
         { className: 'field' },
+        el('label', { className: 'field-label', text: 'Foto del grupo (opcional)' }),
+        photoField.node
+      ),
+      el(
+        'div',
+        { className: 'field' },
         el('label', { className: 'field-label', text: 'Observación de cierre (opcional)' }),
         notesInput
       )
@@ -892,13 +1244,17 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
           errBox.classList.add('hidden');
           btnSubmit.disabled = true;
           try {
+            const payload = {
+              salida_id: salida.id,
+              salida: {
+                estado: 'realizada',
+                ...(photoField.hasChanged() ? { foto_grupo_data: photoField.getValue() } : {}),
+              },
+              notas_reporte: notesInput.value.trim(),
+            };
             await submitProposal({
               tipo: 'salida_editar',
-              payload: {
-                salida_id: salida.id,
-                salida: { estado: 'realizada' },
-                notas_reporte: notesInput.value.trim(),
-              },
+              payload,
             });
             await syncRemoteDataFromCloud({ forceReload: true }).catch(() => {
               state.meta = {
@@ -942,6 +1298,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
 
     let reportMode = hasPartialInit ? 'en_progreso' : 'completado';
     const doneSet = new Set(hasPartialInit ? initialDone : allNums);
+    const capPhotoField = createOutingPhotoField(salida.foto_grupo_data || '');
 
     const btnModeDone = el(
       'button',
@@ -1107,6 +1464,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
         )
       ),
       el('div', { className: 'form-group' }, el('label', { className: 'label', htmlFor: 'cap-rep-notas', text: 'Observaciones / manzanas faltantes' }), inNotas),
+      el('div', { className: 'form-group' }, el('label', { className: 'label', text: 'Foto del grupo (opcional)' }), capPhotoField.node),
       el(
         'div',
         { className: 'alert alert-info', style: { margin: 0 } },
@@ -1146,6 +1504,9 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
                 fecha: inFecha.value || salida.fecha || todayIsoDate(),
                 manzanas_completadas: Array.from(doneSet),
                 notas: inNotas.value.trim(),
+                ...(capPhotoField.hasChanged() && capPhotoField.getValue()
+                  ? { foto_grupo_data: capPhotoField.getValue() }
+                  : {}),
               },
             });
             await syncRemoteDataFromCloud({ forceReload: true }).catch(() => {
@@ -1462,6 +1823,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       value: existing?.notas || (isEdit ? '' : 'Censo en auto'),
       placeholder: 'Ej. Censo en auto, Datos sordos, indicaciones breves…',
     });
+    const formPhotoField = createOutingPhotoField(existing?.foto_grupo_data || '');
 
     function syncTipoSections(nextTipo) {
       const isDatos = nextTipo === 'datos_sordos';
@@ -1570,6 +1932,9 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
             estado: estadoChips.getValue(),
             encargado: chosenEncargado.nombre,
             encargado_usuario_id: chosenEncargado.usuario_id,
+            ...(formPhotoField.hasChanged() || existing?.foto_grupo_data
+              ? { foto_grupo_data: formPhotoField.getValue() }
+              : {}),
             notas: inNotas.value.trim(),
           };
           if (predicacionRequiresApproval) {
@@ -1605,7 +1970,9 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       },
     });
 
-    const hasOptional = Boolean(existing?.punto_mapa_url || existing?.encargado || existing?.encargado_usuario_id || existing?.notas);
+    const hasOptional = Boolean(
+      existing?.punto_mapa_url || existing?.encargado || existing?.encargado_usuario_id || existing?.notas || existing?.foto_grupo_data
+    );
 
     openModal({
       title: isEdit ? 'Editar salida de predicación' : 'Programar salida de predicación',
@@ -1658,6 +2025,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
             { style: { display: 'grid', gap: '10px' } },
             el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-punto-url', text: 'Google Maps del punto de encuentro' }), inPuntoUrl),
             el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-encargado', text: 'Encargado / Capitán (hermanos)' }), encargadoPicker.node),
+            el('div', { className: 'field' }, el('label', { className: 'field-label', text: 'Foto del grupo (opcional)' }), formPhotoField.node),
             el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-notas', text: 'Notas' }), inNotas)
           )
         )
@@ -2546,6 +2914,29 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
           : null
       ),
       pills.length ? el('div', { className: 'outing-pills' }, ...pills) : null,
+      salida.foto_grupo_data
+        ? el(
+            'button',
+            {
+              type: 'button',
+              className: 'outing-group-photo-card-wrap',
+              title: 'Ver foto del grupo en grande',
+              onClick: () => openOutingPhotoLightbox(salida),
+            },
+            el('img', {
+              src: salida.foto_grupo_data,
+              alt: `Foto del grupo — ${formatOutingDateLong(salida.fecha)}`,
+              className: 'outing-group-photo-thumb',
+              draggable: 'false',
+            }),
+            el(
+              'span',
+              { className: 'outing-group-photo-badge' },
+              icon('camera', { size: 12 }),
+              el('span', { text: 'Foto del grupo' })
+            )
+          )
+        : null,
       el(
         'div',
         { className: 'outing-card-actions' },
@@ -2633,6 +3024,19 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
                 el('span', { text: 'Marcar realizada' })
               )
             : null,
+        canEditOutingGroupPhoto(salida)
+          ? el(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn-outline btn-sm',
+                title: salida.foto_grupo_data ? 'Cambiar foto del grupo' : 'Subir foto del grupo',
+                onClick: () => openOutingPhotoModal(salida),
+              },
+              icon('camera', { size: 14 }),
+              el('span', { text: salida.foto_grupo_data ? 'Cambiar foto' : 'Foto' })
+            )
+          : null,
         isAdmin && terr && terr.estado !== 'completado'
           ? el(
               'button',

@@ -306,6 +306,13 @@ function normalizeCongregacion(c, idx) {
   };
 }
 
+function asSafeImageDataUrl(raw) {
+  const str = String(raw ?? '').trim();
+  if (!str) return '';
+  if (str.length > 480000) return '';
+  return /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(str) ? str : '';
+}
+
 function normalizeSalidaPersonasIds(raw) {
   const seen = new Set();
   const out = [];
@@ -357,6 +364,7 @@ function normalizeSalida(s, idx) {
     personas_ids: tipo === 'datos_sordos' ? normalizeSalidaPersonasIds(s.personas_ids) : [],
     encargado: String(s.encargado ?? '').trim(),
     encargado_usuario_id: asPositiveIntOrNull(s.encargado_usuario_id),
+    foto_grupo_data: asSafeImageDataUrl(s.foto_grupo_data),
     notas: String(s.notas ?? '').trim(),
     estado,
     fecha_creacion: String(s.fecha_creacion ?? '').trim(),
@@ -390,6 +398,8 @@ function normalizeReunion(r, idx) {
   const horaMatch = /^(\d{1,2}):(\d{2})/.exec(String(r.hora ?? '').trim());
   const hora = horaMatch ? `${horaMatch[1].padStart(2, '0')}:${horaMatch[2]}` : '';
   const eq = r.equipo_tecnico && typeof r.equipo_tecnico === 'object' ? r.equipo_tecnico : {};
+  const mergedVideoName = String(eq.video ?? '').trim() || String(eq.audio_zoom ?? '').trim();
+  const mergedVideoUid = asPositiveIntOrNull(eq.video_usuario_id) || asPositiveIntOrNull(eq.audio_zoom_usuario_id);
   return {
     id: String(r.id ?? `reu-${fecha || 'sinfecha'}-${idx + 1}`).trim(),
     fecha,
@@ -407,10 +417,10 @@ function normalizeReunion(r, idx) {
     discurso_titulo: String(r.discurso_titulo ?? '').trim(),
     interpretes: normalizeReunionRoleRows(r.interpretes),
     equipo_tecnico: {
-      video: String(eq.video ?? '').trim(),
-      video_usuario_id: asPositiveIntOrNull(eq.video_usuario_id),
-      audio_zoom: String(eq.audio_zoom ?? '').trim(),
-      audio_zoom_usuario_id: asPositiveIntOrNull(eq.audio_zoom_usuario_id),
+      video: mergedVideoName,
+      video_usuario_id: mergedVideoUid,
+      audio_zoom: '',
+      audio_zoom_usuario_id: null,
       acomodador: String(eq.acomodador ?? '').trim(),
       acomodador_usuario_id: asPositiveIntOrNull(eq.acomodador_usuario_id),
     },
@@ -2604,6 +2614,7 @@ export function createSalida(input = {}) {
       personas_ids: personasIds,
       encargado: String(input.encargado ?? '').trim(),
       encargado_usuario_id: asPositiveIntOrNull(input.encargado_usuario_id),
+      foto_grupo_data: asSafeImageDataUrl(input.foto_grupo_data),
       notas: String(input.notas ?? '').trim(),
       estado: ['programada', 'realizada', 'cancelada'].includes(input.estado) ? input.estado : 'programada',
       fecha_creacion: now,
@@ -2705,6 +2716,10 @@ export function updateSalida(salidaId, patch = {}) {
         patch.encargado_usuario_id !== undefined
           ? asPositiveIntOrNull(patch.encargado_usuario_id)
           : prev.encargado_usuario_id ?? null,
+      foto_grupo_data:
+        patch.foto_grupo_data !== undefined
+          ? asSafeImageDataUrl(patch.foto_grupo_data)
+          : asSafeImageDataUrl(prev.foto_grupo_data),
       notas: patch.notas !== undefined ? String(patch.notas).trim() : prev.notas,
       estado,
       fecha_actualizacion: nowIso(),

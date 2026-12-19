@@ -30,12 +30,16 @@ export function getGenderLabel(genero) {
   return normalizeUserGender(genero) === 'F' ? 'Mujer' : 'Hombre';
 }
 
+const OPEN_TO_SISTERS_PART_RE =
+  /\b(interpret\w*|comentar\w*|demostracion\w*|conversacion\w*|revisita\w*|ayudante|senas|lsch)\b/i;
+
 const BROTHER_ONLY_MEETING_RE =
-  /\b(presidente|oracion|discurso|discursante|orador|conductor|lector|tesoros|perlas|lectura|necesidades|vida cristiana|estudio biblico|atalaya|organizador|encargado|capitan|superintendente|anuncios|acomodador|video|audio|zoom)\b/i;
+  /\b(presiden\w*|oracion\w*|discurs\w*|orador\w*|conductor\w*|lector\w*|acomodador\w*|video|audio|zoom|capitan\w*|superintendente|anuncios|necesidades)\b/i;
 
 export function isBrotherOnlyMeetingPart(partText) {
   const clean = normalizeLookupName(partText);
   if (!clean) return false;
+  if (OPEN_TO_SISTERS_PART_RE.test(clean)) return false;
   return BROTHER_ONLY_MEETING_RE.test(clean);
 }
 

@@ -21,6 +21,7 @@ const RATE_LIMIT_WINDOW_SEC = 15 * 60;            // 15 minutos
 const PBKDF2_ITERATIONS = 100000;
 const MAX_BODY_BYTES = 4 * 1024 * 1024;           // 4 MB máx por request
 const MAX_AVATAR_DATA_CHARS = 220000;             // ~160 KB máx para avatar base64
+const MAX_OUTING_PHOTO_CHARS = 480000;            // ~340 KB máx para foto del grupo de predicación
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -205,6 +206,19 @@ function validateAvatarData(raw) {
   }
   if (!/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(str)) {
     throw Object.assign(new Error('Formato de imagen no válido. Usa JPG, PNG o WebP.'), { status: 400 });
+  }
+  return str;
+}
+
+function validateOutingPhotoData(raw) {
+  if (raw === undefined || raw === null || raw === '') return '';
+  const str = String(raw).trim();
+  if (!str) return '';
+  if (str.length > MAX_OUTING_PHOTO_CHARS) {
+    throw Object.assign(new Error('La foto de la salida es demasiado grande (máximo ~340 KB tras compresión).'), { status: 400 });
+  }
+  if (!/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(str)) {
+    throw Object.assign(new Error('Formato de foto no válido. Usa JPG, PNG o WebP.'), { status: 400 });
   }
   return str;
 }
@@ -1134,10 +1148,10 @@ function sanitizeReunionPayload(raw, fallbackId = '', nowIso = new Date().toISOS
     discurso_titulo: tipo_reunion === 'entre_semana' ? '' : String(r.discurso_titulo ?? '').trim().slice(0, 200),
     interpretes: modalidad === 'completa_senas' ? [] : sanitizeReunionRows(r.interpretes),
     equipo_tecnico: {
-      video: String(eq.video ?? '').trim().slice(0, 120),
-      video_usuario_id: asPositiveIntOrNull(eq.video_usuario_id),
-      audio_zoom: String(eq.audio_zoom ?? '').trim().slice(0, 120),
-      audio_zoom_usuario_id: asPositiveIntOrNull(eq.audio_zoom_usuario_id),
+      video: (String(eq.video ?? '').trim() || String(eq.audio_zoom ?? '').trim()).slice(0, 120),
+      video_usuario_id: asPositiveIntOrNull(eq.video_usuario_id) || asPositiveIntOrNull(eq.audio_zoom_usuario_id),
+      audio_zoom: '',
+      audio_zoom_usuario_id: null,
       acomodador: String(eq.acomodador ?? '').trim().slice(0, 120),
       acomodador_usuario_id: asPositiveIntOrNull(eq.acomodador_usuario_id),
     },
@@ -1185,6 +1199,7 @@ function sanitizeSalidaPayload(raw, fallbackId, nowIso) {
     personas_ids,
     encargado: String(s.encargado ?? '').trim().slice(0, 120),
     encargado_usuario_id: asPositiveIntOrNull(s.encargado_usuario_id),
+    foto_grupo_data: validateOutingPhotoData(s.foto_grupo_data),
     notas: String(s.notas ?? '').trim().slice(0, 800),
     estado,
     fecha_creacion: String(s.fecha_creacion || nowIso),
@@ -1383,6 +1398,7 @@ async function handleCreateProposal(request, env, session, origin) {
       : now.slice(0, 10);
     const marcarSalida = accion === 'reabrir' ? false : Boolean(payload.marcar_salida_realizada);
     const notas = String(payload.notas ?? '').trim().slice(0, 800);
+    const fotoGrupoData = payload.foto_grupo_data ? validateOutingPhotoData(payload.foto_grupo_data) : '';
 
     const existingMzs = Array.isArray(terrObj.manzanas) ? terrObj.manzanas : [];
     const validNums = new Set(existingMzs.map((m) => String(m.numero)));
@@ -1414,6 +1430,7 @@ async function handleCreateProposal(request, env, session, origin) {
       manzanas_completadas: doneList,
       manzanas_pendientes: pendingList,
       notas,
+      ...(fotoGrupoData ? { foto_grupo_data: fotoGrupoData } : {}),
     };
 
     const statusLabel = accion === 'reabrir' ? 'Reabrir nueva vuelta' : estadoTerr === 'completado' ? 'Finalizado' : 'Parcial';
@@ -1518,9 +1535,25 @@ async function handleCreateProposal(request, env, session, origin) {
       }
       const incoming = payload.salida || payload || {};
       const reportNote = String(payload.notas_reporte || '').trim().slice(0, 600);
+      const isSoloFoto = Boolean(payload.solo_foto);
+      const hasPhotoUpdate = incoming.foto_grupo_data !== undefined || payload.foto_grupo_data !== undefined;
+      const incomingPhoto = hasPhotoUpdate
+        ? validateOutingPhotoData(
+            incoming.foto_grupo_data !== undefined ? incoming.foto_grupo_data : payload.foto_grupo_data
+          )
+        : undefined;
       let nextSource;
       if (canManagePredicacion) {
-        nextSource = { ...prevSal, ...incoming };
+        nextSource = {
+          ...prevSal,
+          ...incoming,
+          ...(hasPhotoUpdate ? { foto_grupo_data: incomingPhoto } : {}),
+        };
+      } else if (isSoloFoto) {
+        nextSource = {
+          ...prevSal,
+          foto_grupo_data: incomingPhoto ?? '',
+        };
       } else {
         const mergedNotes = reportNote
           ? prevSal.notas && !prevSal.notas.includes(reportNote)
@@ -1531,18 +1564,30 @@ async function handleCreateProposal(request, env, session, origin) {
           ...prevSal,
           estado: 'realizada',
           notas: mergedNotes,
+          ...(hasPhotoUpdate ? { foto_grupo_data: incomingPhoto } : {}),
         };
       }
       const sal = sanitizeSalidaPayload(nextSource, targetId, now);
-      cleanPayload = { salida_id: targetId, salida: sal, ...(reportNote ? { notas_reporte: reportNote } : {}) };
-      titulo =
-        !canManagePredicacion || (prevSal.estado !== 'realizada' && sal.estado === 'realizada')
+      cleanPayload = {
+        salida_id: targetId,
+        salida: sal,
+        ...(reportNote ? { notas_reporte: reportNote } : {}),
+        ...(isSoloFoto ? { solo_foto: true } : {}),
+      };
+      titulo = isSoloFoto
+        ? `Foto del grupo · ${sal.fecha} (${sal.hora})`
+        : !canManagePredicacion || (prevSal.estado !== 'realizada' && sal.estado === 'realizada')
           ? `Salida realizada · ${sal.fecha} (${sal.hora})`
           : `Editar predicación · ${sal.fecha} (${sal.hora})`;
       resumen = [
         modeLabel(sal.tipo),
         sal.punto_encuentro,
-        reportNote || (sal.estado !== 'programada' ? `Estado: ${sal.estado}` : ''),
+        isSoloFoto
+          ? sal.foto_grupo_data
+            ? 'Foto del grupo adjunta'
+            : 'Quitar foto del grupo'
+          : reportNote || (sal.estado !== 'programada' ? `Estado: ${sal.estado}` : ''),
+        !isSoloFoto && hasPhotoUpdate && sal.foto_grupo_data ? 'Incluye foto del grupo' : '',
         sal.encargado,
       ]
         .filter(Boolean)
@@ -1757,16 +1802,21 @@ async function handleApproveProposal(proposalId, request, env, session, origin) 
       .bind(JSON.stringify(cong), now, cong.id)
       .run();
 
-    if (!isReopen && payload.marcar_salida_realizada && payload.salida_id) {
+    if (!isReopen && payload.salida_id && (payload.marcar_salida_realizada || payload.foto_grupo_data)) {
       const salRow = await env.DB.prepare('SELECT id, data_json FROM salidas WHERE id = ?')
         .bind(String(payload.salida_id))
         .first();
       if (salRow) {
         const sal = JSON.parse(salRow.data_json);
-        sal.estado = 'realizada';
+        if (payload.marcar_salida_realizada) {
+          sal.estado = 'realizada';
+        }
+        if (payload.foto_grupo_data) {
+          sal.foto_grupo_data = validateOutingPhotoData(payload.foto_grupo_data);
+        }
         sal.fecha_actualizacion = now;
         await env.DB.prepare('UPDATE salidas SET estado = ?, data_json = ?, updated_at = ? WHERE id = ?')
-          .bind('realizada', JSON.stringify(sal), now, sal.id)
+          .bind(sal.estado || 'programada', JSON.stringify(sal), now, sal.id)
           .run();
       }
     }
@@ -1822,7 +1872,14 @@ async function handleApproveProposal(proposalId, request, env, session, origin) 
     const targetId = String(payload.salida_id || payload.salida?.id || '');
     const existingRow = await env.DB.prepare('SELECT id, data_json FROM salidas WHERE id = ?').bind(targetId).first();
     const prev = existingRow ? JSON.parse(existingRow.data_json) : {};
-    const sal = sanitizeSalidaPayload({ ...prev, ...(payload.salida || {}), fecha_creacion: prev.fecha_creacion || now }, targetId, now);
+    const mergedSource = payload.solo_foto
+      ? {
+          ...prev,
+          foto_grupo_data: payload.salida?.foto_grupo_data ?? '',
+          fecha_creacion: prev.fecha_creacion || now,
+        }
+      : { ...prev, ...(payload.salida || {}), fecha_creacion: prev.fecha_creacion || now };
+    const sal = sanitizeSalidaPayload(mergedSource, targetId, now);
     await env.DB.prepare('INSERT OR REPLACE INTO salidas (id, fecha, estado, data_json, updated_at) VALUES (?, ?, ?, ?, ?)')
       .bind(sal.id, sal.fecha, sal.estado, JSON.stringify(sal), now)
       .run();

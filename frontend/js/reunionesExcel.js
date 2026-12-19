@@ -367,13 +367,15 @@ function parseRolePairs(rawText, defaultPartPrefix = 'Parte', { smartBrotherFilt
 const DEDICATED_ASSIGNMENT_COLS = [
   { key: 'presidente', label: 'Presidente', brotherOnly: true, match: (h) => h.includes('presidente') || h === 'presidencia' },
   { key: 'oracion_ini', label: 'Oración inicial', brotherOnly: true, match: (h) => h.includes('oracion inicial') || h === 'oracion 1' },
-  { key: 'tesoros', label: 'Tesoros de la Biblia', brotherOnly: true, match: (h) => h.includes('tesoros') },
-  { key: 'perlas', label: 'Busquemos perlas', brotherOnly: true, match: (h) => h.includes('perlas') },
-  { key: 'lectura', label: 'Lectura de la Biblia', brotherOnly: true, match: (h) => h.includes('lectura') && !h.includes('atalaya') },
+  { key: 'tesoros', label: 'Tesoros de la Biblia', brotherOnly: false, match: (h) => h.includes('tesoros') },
+  { key: 'perlas', label: 'Busquemos perlas', brotherOnly: false, match: (h) => h.includes('perlas') },
+  { key: 'lectura', label: 'Lectura de la Biblia', brotherOnly: false, match: (h) => h.includes('lectura') && !h.includes('atalaya') },
   { key: 'maestros', label: 'Seamos mejores maestros', brotherOnly: false, match: (h) => h.includes('maestros') || h.includes('demostracion') },
-  { key: 'vida', label: 'Nuestra vida cristiana', brotherOnly: true, match: (h) => h.includes('vida cristiana') },
-  { key: 'estudio_biblico', label: 'Estudio bíblico', brotherOnly: true, match: (h) => h.includes('estudio biblico') },
-  { key: 'atalaya_cond', label: 'Estudio de La Atalaya', brotherOnly: true, match: (h) => h.includes('atalaya') && !h.includes('lector') && !h.includes('interprete') },
+  { key: 'vida', label: 'Nuestra vida cristiana', brotherOnly: false, match: (h) => h.includes('vida cristiana') },
+  { key: 'estudio_biblico', label: 'Estudio bíblico', brotherOnly: false, match: (h) => h.includes('estudio biblico') },
+  { key: 'atalaya_cond', label: 'Conductor La Atalaya', brotherOnly: true, match: (h) => h.includes('conductor') && h.includes('atalaya') },
+  { key: 'atalaya', label: 'La Atalaya', brotherOnly: false, match: (h) => h.includes('atalaya') && !h.includes('lector') && !h.includes('interprete') },
+  { key: 'comentarios', label: 'Comentarios', brotherOnly: false, match: (h) => h.includes('comentar') },
   { key: 'atalaya_lec', label: 'Lector La Atalaya', brotherOnly: true, match: (h) => h.includes('lector') },
   { key: 'oracion_fin', label: 'Oración final', brotherOnly: true, match: (h) => h === 'oracion' || h.includes('oracion final') || h === 'oracion 2' },
 ];
@@ -394,7 +396,7 @@ function classifyColumns(headerRow) {
     if (h.includes('tipo discurso') || h === 'discurso tipo') { cols.discurso_tipo = idx; return; }
     if (h.includes('discursante') || h.includes('orador')) { cols.discurso_orador = idx; return; }
     if (h.includes('tema') || h.includes('titulo discurso') || h === 'titulo') { cols.discurso_titulo = idx; return; }
-    if (h === 'video' || h.includes('camara')) { cols.video = idx; return; }
+    if (h === 'video' || h.includes('video zoom') || h.includes('zoom video') || h.includes('camara')) { cols.video = idx; return; }
     if (h === 'audio' || h === 'zoom' || h.includes('audio zoom') || h.includes('zoom audio')) { cols.audio_zoom = idx; return; }
     if (h.includes('acomodador') || h.includes('apoyo')) { cols.acomodador = idx; return; }
     if (h.includes('enlace zoom') || h.includes('zoom url') || h.includes('link zoom')) { cols.zoom_url = idx; return; }
@@ -498,8 +500,8 @@ export async function parseReunionesSpreadsheetFile(file) {
         ? { nombre: '', usuario_id: null }
         : linkUserName(oradorRaw, { brothersOnly: true });
 
-    const videoLinked = linkUserName(cell(cols.video), { brothersOnly: true });
-    const zoomLinked = linkUserName(cell(cols.audio_zoom), { brothersOnly: true });
+    const videoRaw = cell(cols.video) || cell(cols.audio_zoom);
+    const videoLinked = linkUserName(videoRaw, { brothersOnly: true });
     const acomLinked = linkUserName(cell(cols.acomodador), { brothersOnly: true });
 
     const interpretes = [];
@@ -547,8 +549,8 @@ export async function parseReunionesSpreadsheetFile(file) {
       equipo_tecnico: {
         video: videoLinked.nombre,
         video_usuario_id: videoLinked.usuario_id,
-        audio_zoom: zoomLinked.nombre,
-        audio_zoom_usuario_id: zoomLinked.usuario_id,
+        audio_zoom: '',
+        audio_zoom_usuario_id: null,
         acomodador: acomLinked.nombre,
         acomodador_usuario_id: acomLinked.usuario_id,
       },
@@ -581,12 +583,12 @@ export function downloadReunionesExcelTemplate() {
     'Tema',
     'Intérprete Discurso',
     'Intérprete Atalaya',
-    'Video',
-    'Audio / Zoom',
-    'Acomodador',
+    'Comentarios',
     'Presidente',
     'Oración final',
     'Asignaciones',
+    'Video / Zoom',
+    'Acomodador',
     'Zoom ID',
     'Zoom Clave',
     'Notas',
@@ -602,12 +604,12 @@ export function downloadReunionesExcelTemplate() {
       'Fabián Martínez',
       'Ejemplo de discurso',
       'Juan Barría',
+      'Gladys Care',
+      'Ana Gordillo',
+      'Juan Barría',
+      '',
       '',
       'Franco Luna',
-      'Fabián Martínez',
-      '',
-      '',
-      '',
       '',
       '',
       '',
@@ -624,12 +626,12 @@ export function downloadReunionesExcelTemplate() {
       '',
       '',
       '',
-      'Juan Barría',
-      'Franco Luna',
       '',
       'Fabián Martínez',
       'Juan Barría',
       'Tesoros: Fabián Martínez; Perlas: Juan Barría',
+      'Franco Luna',
+      '',
       '',
       '',
       'Ejemplo 100% en señas',

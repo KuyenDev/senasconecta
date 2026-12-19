@@ -81,6 +81,15 @@ function renderProposalDetails(proposal) {
         : null,
       p.notas
         ? el('div', { className: 'detail-note-callout', style: { marginTop: '2px' } }, el('span', { text: p.notas }))
+        : null,
+      p.foto_grupo_data
+        ? el('img', {
+            src: p.foto_grupo_data,
+            alt: 'Foto del grupo adjunta',
+            className: 'outing-group-photo-thumb',
+            style: { maxHeight: '180px' },
+            draggable: 'false',
+          })
         : null
     );
   }
@@ -95,7 +104,8 @@ function renderProposalDetails(proposal) {
     if (Array.isArray(r.interpretes) && r.interpretes.length) {
       rows.push(`Intérpretes: ${r.interpretes.map((i) => `${i.parte}: ${i.persona}`).join(', ')}`);
     }
-    const tech = [eq.video ? `Video: ${eq.video}` : '', eq.audio_zoom ? `Zoom: ${eq.audio_zoom}` : '', eq.acomodador ? `Apoyo: ${eq.acomodador}` : ''].filter(Boolean);
+    const videoZoomName = eq.video || eq.audio_zoom || '';
+    const tech = [videoZoomName ? `Video / Zoom: ${videoZoomName}` : '', eq.acomodador ? `Apoyo: ${eq.acomodador}` : ''].filter(Boolean);
     if (tech.length) rows.push(tech.join(' · '));
     if (Array.isArray(r.asignaciones) && r.asignaciones.length) {
       rows.push(`Asignaciones: ${r.asignaciones.map((a) => `${a.parte}: ${a.persona}`).join(', ')}`);
@@ -154,8 +164,9 @@ function renderProposalDetails(proposal) {
     const s = p.salida || {};
     const modeLabel =
       s.tipo === 'zoom_cartas' ? 'Cartas / llamadas Zoom' : s.tipo === 'datos_sordos' ? 'Datos sordos' : 'Censo en auto';
-    const estadoBadge =
-      s.estado === 'realizada'
+    const estadoBadge = p.solo_foto
+      ? createBadge('Foto del grupo', 'badge-info')
+      : s.estado === 'realizada'
         ? createBadge('Marcar como realizada', 'badge-success')
         : s.estado === 'cancelada'
           ? createBadge('Cancelada', 'badge-danger')
@@ -170,6 +181,15 @@ function renderProposalDetails(proposal) {
         createBadge(modeLabel, 'badge-neutral'),
         s.punto_encuentro ? createBadge(s.punto_encuentro, 'badge-neutral') : null
       ),
+      s.foto_grupo_data
+        ? el('img', {
+            src: s.foto_grupo_data,
+            alt: 'Foto del grupo adjunta',
+            className: 'outing-group-photo-thumb',
+            style: { maxHeight: '180px' },
+            draggable: 'false',
+          })
+        : null,
       p.notas_reporte
         ? el('div', { className: 'detail-note-callout', style: { margin: 0 } }, el('span', { text: p.notas_reporte }))
         : s.notas

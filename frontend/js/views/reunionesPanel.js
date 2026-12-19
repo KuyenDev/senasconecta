@@ -157,6 +157,119 @@ function formatDiscursoSummary(reunion) {
   return extra ? `${typeLabel}: ${extra}` : typeLabel;
 }
 
+function normSortText(value) {
+  return String(value ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function resolveVideoZoomTech(eq) {
+  const e = eq && typeof eq === 'object' ? eq : {};
+  const name = String(e.video || e.audio_zoom || '').trim();
+  const usuarioId = e.video_usuario_id || e.audio_zoom_usuario_id || null;
+  return { name, usuarioId };
+}
+
+function getMeetingPartPriority(parte, kind = 'asignacion') {
+  if (kind === 'video_zoom') return 100;
+  if (kind === 'acomodador') return 92;
+  const p = normSortText(parte);
+
+  if (kind === 'interprete' || /\binterpret\w*/.test(p)) {
+    if (p.includes('discurs')) return 71;
+    if (p.includes('tesoros') || p.includes('perlas') || p.includes('maestros') || p.includes('vida')) return 72;
+    if (p.includes('atalaya')) return 73;
+    if (p.includes('comentar')) return 74;
+    return 75;
+  }
+
+  if (/\bpresiden\w*/.test(p)) return 10;
+  if (/\bdiscurs\w*|\borador\w*/.test(p)) return 20;
+  if (p.includes('oracion inicial') || p === 'oracion 1') return 25;
+  if (p.includes('tesoros')) return 35;
+  if (p.includes('perlas')) return 40;
+  if (p.includes('lectura') && !p.includes('atalaya')) return 45;
+  if (p.includes('maestros') || p.includes('demostracion')) return 50;
+  if (p.includes('vida cristiana') || p.includes('necesidades')) return 55;
+  if (p.includes('estudio biblico')) return 60;
+  if (p.includes('atalaya') && p.includes('conductor')) return 64;
+  if (p.includes('atalaya') && !p.includes('lector')) return 65;
+  if (p.includes('lector')) return 68;
+  if (p.includes('comentar')) return 76;
+  if (p.includes('oracion final') || p === 'oracion' || p === 'oracion 2') return 85;
+  if (p.includes('acomodador') || p.includes('apoyo')) return 92;
+  if (p.includes('video') || p.includes('zoom') || p.includes('audio')) return 100;
+  return 80;
+}
+
+function buildOrderedMeetingAssignments(reunion) {
+  const eq = reunion.equipo_tecnico || {};
+  const vz = resolveVideoZoomTech(eq);
+  const items = [];
+  let seq = 0;
+
+  for (const item of reunion.asignaciones || []) {
+    if (!item?.parte && !item?.persona && !item?.usuario_id) continue;
+    items.push({
+      kind: 'asignacion',
+      label: item.parte || 'Asignación',
+      persona: item.persona || '',
+      usuarioId: item.usuario_id || null,
+      iconName: 'list',
+      priority: getMeetingPartPriority(item.parte, 'asignacion'),
+      seq: seq++,
+    });
+  }
+
+  for (const item of reunion.interpretes || []) {
+    if (!item?.parte && !item?.persona && !item?.usuario_id) continue;
+    const rawPart = String(item.parte || '').trim();
+    const label = !rawPart
+      ? 'Intérprete'
+      : /^int[eé]rprete/i.test(rawPart)
+        ? rawPart
+        : `Intérprete · ${rawPart}`;
+    items.push({
+      kind: 'interprete',
+      label,
+      persona: item.persona || '',
+      usuarioId: item.usuario_id || null,
+      iconName: 'interpreter',
+      priority: getMeetingPartPriority(rawPart, 'interprete'),
+      seq: seq++,
+    });
+  }
+
+  if (eq.acomodador || eq.acomodador_usuario_id) {
+    items.push({
+      kind: 'acomodador',
+      label: 'Apoyo / Salón',
+      persona: eq.acomodador || '',
+      usuarioId: eq.acomodador_usuario_id || null,
+      iconName: 'users',
+      priority: 92,
+      seq: seq++,
+    });
+  }
+
+  if (vz.name || vz.usuarioId) {
+    items.push({
+      kind: 'video_zoom',
+      label: 'Video / Zoom',
+      persona: vz.name,
+      usuarioId: vz.usuarioId,
+      iconName: 'video',
+      priority: 100,
+      seq: seq++,
+    });
+  }
+
+  return items.sort((a, b) => a.priority - b.priority || a.seq - b.seq);
+}
+
 function copyText(value, label) {
   if (!value) return;
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -223,13 +336,16 @@ export function renderReunionesSection(host, {
 
   function openReunionDetailModal(reunion) {
     const eq = reunion.equipo_tecnico || {};
-    const hasTech = Boolean(
-      eq.video || eq.video_usuario_id || eq.audio_zoom || eq.audio_zoom_usuario_id || eq.acomodador || eq.acomodador_usuario_id
-    );
+    const vz = resolveVideoZoomTech(eq);
+    const hasTech = Boolean(vz.name || vz.usuarioId || eq.acomodador || eq.acomodador_usuario_id);
     const hasZoom = Boolean(reunion.zoom_url || reunion.zoom_id || reunion.zoom_clave);
     const discursoTxt = formatDiscursoSummary(reunion);
-    const interpretes = reunion.interpretes || [];
-    const asignaciones = reunion.asignaciones || [];
+    const interpretes = [...(reunion.interpretes || [])].sort(
+      (a, b) => getMeetingPartPriority(a.parte, 'interprete') - getMeetingPartPriority(b.parte, 'interprete')
+    );
+    const asignaciones = [...(reunion.asignaciones || [])].sort(
+      (a, b) => getMeetingPartPriority(a.parte, 'asignacion') - getMeetingPartPriority(b.parte, 'asignacion')
+    );
 
     const zoomSection = hasZoom
       ? el(
@@ -315,32 +431,24 @@ export function renderReunionesSection(host, {
       ? el(
           'div',
           { className: 'form-section' },
-          el('h3', { className: 'form-section-title', style: { display: 'flex', alignItems: 'center', gap: '7px' } }, icon('video', { size: 15 }), el('span', { text: 'Video y apoyo técnico' })),
+          el('h3', { className: 'form-section-title', style: { display: 'flex', alignItems: 'center', gap: '7px' } }, icon('video', { size: 15 }), el('span', { text: 'Apoyo técnico y Video / Zoom' })),
           el(
             'div',
             { className: 'detail-kv-grid' },
-            eq.video || eq.video_usuario_id
-              ? el(
-                  'div',
-                  {},
-                  el('span', { className: 'detail-label', text: 'Video / Cámara' }),
-                  el('span', { className: 'detail-val' }, renderUserChip({ usuarioId: eq.video_usuario_id, name: eq.video, size: 'sm' }))
-                )
-              : null,
-            eq.audio_zoom || eq.audio_zoom_usuario_id
-              ? el(
-                  'div',
-                  {},
-                  el('span', { className: 'detail-label', text: 'Zoom / Anfitrión' }),
-                  el('span', { className: 'detail-val' }, renderUserChip({ usuarioId: eq.audio_zoom_usuario_id, name: eq.audio_zoom, size: 'sm' }))
-                )
-              : null,
             eq.acomodador || eq.acomodador_usuario_id
               ? el(
                   'div',
                   {},
                   el('span', { className: 'detail-label', text: 'Apoyo / Salón' }),
                   el('span', { className: 'detail-val' }, renderUserChip({ usuarioId: eq.acomodador_usuario_id, name: eq.acomodador, size: 'sm' }))
+                )
+              : null,
+            vz.name || vz.usuarioId
+              ? el(
+                  'div',
+                  {},
+                  el('span', { className: 'detail-label', text: 'Video / Zoom' }),
+                  el('span', { className: 'detail-val' }, renderUserChip({ usuarioId: vz.usuarioId, name: vz.name, size: 'sm' }))
                 )
               : null
           )
@@ -416,10 +524,10 @@ export function renderReunionesSection(host, {
           ? el('div', {}, el('span', { className: 'detail-label', text: 'Discurso público' }), el('span', { className: 'detail-val', text: discursoTxt }))
           : null
       ),
-      zoomSection,
+      asignacionesSection,
       interpretesSection,
       techSection,
-      asignacionesSection,
+      zoomSection,
       reunion.notas
         ? el(
             'div',
@@ -716,8 +824,8 @@ export function renderReunionesSection(host, {
     );
 
     const interpretesEditor = createRoleRowsEditor(existing?.interpretes || [], {
-      partPlaceholder: 'Parte (ej. Discurso, Atalaya)',
-      personPlaceholder: 'Intérprete',
+      partPlaceholder: 'Parte (ej. Atalaya, Comentarios, Discurso)',
+      personPlaceholder: 'Intérprete (hermanos o hermanas)',
       addLabel: 'Agregar intérprete',
       groupByGender: true,
     });
@@ -725,32 +833,25 @@ export function renderReunionesSection(host, {
     const interpretesSection = el(
       'div',
       { className: 'form-section' },
-      el('h3', { className: 'form-section-title', style: { display: 'flex', alignItems: 'center', gap: '7px' } }, icon('interpreter', { size: 15 }), el('span', { text: 'Intérpretes' })),
+      el('h3', { className: 'form-section-title', style: { display: 'flex', alignItems: 'center', gap: '7px' } }, icon('interpreter', { size: 15 }), el('span', { text: 'Intérpretes (hermanos y hermanas)' })),
       interpretesEditor.node
     );
 
     const asignacionesEditor = createRoleRowsEditor(existing?.asignaciones || [], {
-      partPlaceholder: 'Asignación (ej. Presidente, Oración)',
+      partPlaceholder: 'Asignación (ej. Presidente, Atalaya, Comentarios)',
       personPlaceholder: 'Hermano/a asignado',
       addLabel: 'Agregar asignación',
       smartGenderByPart: true,
       groupByGender: true,
     });
 
-    const videoPicker = createUserPicker({
+    const initialVz = resolveVideoZoomTech(existing?.equipo_tecnico);
+    const videoZoomPicker = createUserPicker({
       id: 'reu-video',
-      initialUsuarioId: existing?.equipo_tecnico?.video_usuario_id || null,
-      initialName: existing?.equipo_tecnico?.video || '',
+      initialUsuarioId: initialVz.usuarioId,
+      initialName: initialVz.name,
       emptyLabel: 'Sin asignar',
-      placeholder: 'Quién maneja video / cámara',
-      genderFilter: 'M',
-    });
-    const audioZoomPicker = createUserPicker({
-      id: 'reu-audio-zoom',
-      initialUsuarioId: existing?.equipo_tecnico?.audio_zoom_usuario_id || null,
-      initialName: existing?.equipo_tecnico?.audio_zoom || '',
-      emptyLabel: 'Sin asignar',
-      placeholder: 'Quién atiende Zoom / audio',
+      placeholder: 'Quién maneja Video y Zoom',
       genderFilter: 'M',
     });
     const acomodadorPicker = createUserPicker({
@@ -844,6 +945,7 @@ export function renderReunionesSection(host, {
                 interpretesEditor.setRows([
                   { parte: 'Discurso público', persona: '' },
                   { parte: 'Estudio de La Atalaya', persona: '' },
+                  { parte: 'Comentarios', persona: '' },
                 ]);
               },
             },
@@ -935,8 +1037,7 @@ export function renderReunionesSection(host, {
           const tipoReu = tipoChips.getValue();
           const mod = modalidadChips.getValue();
           const oradorVal = discursoOradorPicker.getValue();
-          const videoVal = videoPicker.getValue();
-          const zoomVal = audioZoomPicker.getValue();
+          const videoZoomVal = videoZoomPicker.getValue();
           const acomVal = acomodadorPicker.getValue();
           const payload = {
             fecha: inFecha.value,
@@ -954,10 +1055,10 @@ export function renderReunionesSection(host, {
             discurso_titulo: tipoReu === 'entre_semana' ? '' : inDiscursoTitulo.value.trim(),
             interpretes: mod === 'completa_senas' ? [] : interpretesEditor.getRows(),
             equipo_tecnico: {
-              video: videoVal.nombre,
-              video_usuario_id: videoVal.usuario_id,
-              audio_zoom: zoomVal.nombre,
-              audio_zoom_usuario_id: zoomVal.usuario_id,
+              video: videoZoomVal.nombre,
+              video_usuario_id: videoZoomVal.usuario_id,
+              audio_zoom: '',
+              audio_zoom_usuario_id: null,
               acomodador: acomVal.nombre,
               acomodador_usuario_id: acomVal.usuario_id,
             },
@@ -1035,19 +1136,6 @@ export function renderReunionesSection(host, {
           )
         ),
         discursoSection,
-        interpretesSection,
-        el(
-          'div',
-          { className: 'form-section' },
-          el('h3', { className: 'form-section-title', style: { display: 'flex', alignItems: 'center', gap: '7px' } }, icon('video', { size: 15 }), el('span', { text: 'Video y apoyo técnico (hermanos)' })),
-          el(
-            'div',
-            { className: 'reunion-tech-grid' },
-            el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'reu-video', text: 'Video / Cámara' }), videoPicker.node),
-            el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'reu-audio-zoom', text: 'Zoom / Audio' }), audioZoomPicker.node),
-            el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'reu-acomodador', text: 'Apoyo / Salón' }), acomodadorPicker.node)
-          )
-        ),
         el(
           'div',
           { className: 'form-section' },
@@ -1055,9 +1143,21 @@ export function renderReunionesSection(host, {
           el('p', {
             className: 'field-hint',
             style: { margin: '0 0 8px' },
-            text: 'Partes de dirección (Presidente, Oración, Atalaya, Tesoros, Lectura, Estudio) muestran solo hermanos (hombres).',
+            text: 'Partes de dirección (Presidente, Oración, Discurso, Conductor, Lector) muestran solo hermanos; interpretación, Atalaya y comentarios permiten hermanos y hermanas.',
           }),
           asignacionesEditor.node
+        ),
+        interpretesSection,
+        el(
+          'div',
+          { className: 'form-section' },
+          el('h3', { className: 'form-section-title', style: { display: 'flex', alignItems: 'center', gap: '7px' } }, icon('video', { size: 15 }), el('span', { text: 'Video / Zoom y apoyo técnico (hermanos)' })),
+          el(
+            'div',
+            { className: 'reunion-tech-grid' },
+            el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'reu-video', text: 'Video / Zoom' }), videoZoomPicker.node),
+            el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'reu-acomodador', text: 'Apoyo / Salón (opcional)' }), acomodadorPicker.node)
+          )
         ),
         isEdit
           ? el(
@@ -1231,10 +1331,10 @@ export function renderReunionesSection(host, {
             const mod = MODALIDAD_META[r.modalidad] || MODALIDAD_META.interpretada_los_notros;
             const details = [];
             if (r.discurso_orador) details.push(`Discurso: ${r.discurso_orador}`);
-            if (r.interpretes?.length) details.push(`${r.interpretes.length} intérprete(s)`);
-            if (r.equipo_tecnico?.video) details.push(`Video: ${r.equipo_tecnico.video}`);
-            if (r.equipo_tecnico?.audio_zoom) details.push(`Zoom: ${r.equipo_tecnico.audio_zoom}`);
             if (r.asignaciones?.length) details.push(`${r.asignaciones.length} asignación(es)`);
+            if (r.interpretes?.length) details.push(`${r.interpretes.length} intérprete(s)`);
+            const vzPrev = resolveVideoZoomTech(r.equipo_tecnico);
+            if (vzPrev.name) details.push(`Video / Zoom: ${vzPrev.name}`);
             return el(
               'li',
               { className: 'activity-item' },
@@ -1331,66 +1431,35 @@ export function renderReunionesSection(host, {
   // ==========================================================================
 
   function renderReunionCard(reunion, { featured = false } = {}) {
-    const eq = reunion.equipo_tecnico || {};
-    const interpretes = (reunion.interpretes || []).filter((x) => x.persona || x.parte);
-    const asignaciones = (reunion.asignaciones || []).filter((x) => x.persona || x.parte);
     const discursoTxt = formatDiscursoSummary(reunion);
+    const orderedAssignments = buildOrderedMeetingAssignments(reunion);
+
+    const assignmentsListEl = orderedAssignments.length
+      ? el(
+          'div',
+          { className: 'reunion-assign-list', ariaLabel: 'Asignaciones de la reunión' },
+          orderedAssignments.map((item) =>
+            el(
+              'div',
+              { className: `reunion-assign-row ${item.kind === 'video_zoom' || item.kind === 'acomodador' ? 'is-tech' : ''}`.trim() },
+              el(
+                'span',
+                { className: 'reunion-assign-role' },
+                icon(item.iconName, { size: 13 }),
+                el('span', { text: item.label })
+              ),
+              renderUserChip({
+                usuarioId: item.usuarioId,
+                name: item.persona,
+                size: 'xs',
+                fallbackText: 'Por definir',
+              })
+            )
+          )
+        )
+      : null;
 
     const pills = [];
-    if (eq.video || eq.video_usuario_id) {
-      pills.push(
-        el(
-          'span',
-          { className: 'comm-chip reunion-pill-user' },
-          icon('video', { size: 13 }),
-          renderUserChip({ usuarioId: eq.video_usuario_id, name: eq.video, size: 'xs', prefix: 'Video:' })
-        )
-      );
-    }
-    if (eq.audio_zoom || eq.audio_zoom_usuario_id) {
-      pills.push(
-        el(
-          'span',
-          { className: 'comm-chip reunion-pill-user' },
-          icon('compass', { size: 13 }),
-          renderUserChip({ usuarioId: eq.audio_zoom_usuario_id, name: eq.audio_zoom, size: 'xs', prefix: 'Zoom:' })
-        )
-      );
-    }
-    if (interpretes.length) {
-      const assigned = interpretes.filter((x) => x.persona || x.usuario_id);
-      if (assigned.length > 0 && assigned.length <= 2) {
-        for (const item of assigned) {
-          pills.push(
-            el(
-              'span',
-              { className: 'comm-chip is-lsch reunion-pill-user' },
-              icon('interpreter', { size: 13 }),
-              renderUserChip({ usuarioId: item.usuario_id, name: item.persona, size: 'xs' })
-            )
-          );
-        }
-      } else {
-        pills.push(
-          el(
-            'span',
-            { className: 'comm-chip is-lsch' },
-            icon('interpreter', { size: 13 }),
-            el('span', { text: `${interpretes.length} intérprete${interpretes.length > 1 ? 's' : ''}` })
-          )
-        );
-      }
-    }
-    if (asignaciones.length) {
-      pills.push(
-        el(
-          'span',
-          { className: 'comm-chip' },
-          icon('list', { size: 13 }),
-          el('span', { text: `${asignaciones.length} asignación${asignaciones.length > 1 ? 'es' : ''}` })
-        )
-      );
-    }
     if (!reunion.zoom_url && reunion.zoom_id) {
       pills.push(el('span', { className: 'comm-chip is-muted' }, icon('video', { size: 13 }), el('span', { text: `Zoom ID: ${reunion.zoom_id}` })));
     }
@@ -1428,6 +1497,7 @@ export function renderReunionesSection(host, {
             )
           : null
       ),
+      assignmentsListEl,
       pills.length ? el('div', { className: 'outing-pills' }, ...pills) : null,
       el(
         'div',
