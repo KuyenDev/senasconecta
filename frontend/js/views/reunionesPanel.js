@@ -376,6 +376,39 @@ export function renderReunionesSection(host, {
   // Modal de programa completo de una reunión
   // ==========================================================================
 
+  async function confirmAndDeleteReunion(reunion) {
+    if (!reunion?.id) return;
+    const { openConfirmModal } = await loadAdminModals();
+    openConfirmModal({
+      title: requiresApproval ? 'Proponer eliminar reunión' : 'Eliminar reunión',
+      message: requiresApproval
+        ? `¿Enviar solicitud al administrador para eliminar la reunión del ${formatReunionDateLong(reunion.fecha)}?`
+        : `¿Seguro que deseas eliminar la reunión del ${formatReunionDateLong(reunion.fecha)}?`,
+      confirmLabel: requiresApproval ? 'Enviar solicitud' : 'Sí, eliminar',
+      danger: true,
+      onConfirm: async () => {
+        if (requiresApproval) {
+          await submitProposal({
+            tipo: 'reunion_eliminar',
+            payload: { reunion_id: reunion.id },
+          });
+          await syncRemoteDataFromCloud({ forceReload: true }).catch(() => {
+            state.meta = {
+              ...(state.meta || {}),
+              pending_proposals: Number(state.meta?.pending_proposals || 0) + 1,
+            };
+          });
+          showToast('Solicitud de eliminación enviada para confirmación.', 'success');
+        } else {
+          deleteReunion(reunion.id);
+          await refreshReferenceData(false);
+          showToast('Reunión eliminada.', 'info');
+        }
+        await onMutated();
+      },
+    });
+  }
+
   function openReunionDetailModal(reunion) {
     const eq = reunion.equipo_tecnico || {};
     const vz = resolveVideoZoomTech(eq);
@@ -591,37 +624,7 @@ export function renderReunionesSection(host, {
           className: 'btn btn-danger btn-sm',
           style: { marginRight: 'auto' },
           text: requiresApproval ? 'Proponer eliminar' : 'Eliminar',
-          onClick: async () => {
-            const { openConfirmModal } = await loadAdminModals();
-            openConfirmModal({
-              title: requiresApproval ? 'Proponer eliminar reunión' : 'Eliminar reunión',
-              message: requiresApproval
-                ? `¿Enviar solicitud al administrador para eliminar la reunión del ${formatReunionDateLong(reunion.fecha)}?`
-                : `¿Deseas eliminar la reunión del ${formatReunionDateLong(reunion.fecha)}?`,
-              confirmLabel: requiresApproval ? 'Enviar solicitud' : 'Eliminar',
-              danger: true,
-              onConfirm: async () => {
-                if (requiresApproval) {
-                  await submitProposal({
-                    tipo: 'reunion_eliminar',
-                    payload: { reunion_id: reunion.id },
-                  });
-                  await syncRemoteDataFromCloud({ forceReload: true }).catch(() => {
-                    state.meta = {
-                      ...(state.meta || {}),
-                      pending_proposals: Number(state.meta?.pending_proposals || 0) + 1,
-                    };
-                  });
-                  showToast('Solicitud de eliminación enviada para confirmación.', 'success');
-                } else {
-                  deleteReunion(reunion.id);
-                  await refreshReferenceData(false);
-                  showToast('Reunión eliminada del borrador.', 'info');
-                }
-                await onMutated();
-              },
-            });
-          },
+          onClick: () => confirmAndDeleteReunion(reunion),
         })
       );
       if (isAdmin && reunion.estado === 'programada') {
@@ -1302,9 +1305,22 @@ export function renderReunionesSection(host, {
         )
       ),
       footer: [
+        isEdit && canManageReuniones
+          ? el(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn-danger btn-sm',
+                style: { marginRight: 'auto' },
+                onClick: () => confirmAndDeleteReunion(existing),
+              },
+              icon('trash', { size: 14 }),
+              el('span', { text: requiresApproval ? 'Proponer eliminar' : 'Eliminar reunión' })
+            )
+          : null,
         el('button', { type: 'button', className: 'btn btn-outline', text: 'Cancelar', onClick: closeModal }),
         btnSave,
-      ],
+      ].filter(Boolean),
     });
   }
 
@@ -1779,6 +1795,19 @@ export function renderReunionesSection(host, {
                 onClick: () => openReunionFormModal(reunion),
               },
               icon('edit', { size: pureVisual ? 19 : 15 })
+            )
+          : null,
+        canManageReuniones
+          ? el(
+              'button',
+              {
+                type: 'button',
+                className: 'icon-action-btn is-danger',
+                title: requiresApproval ? 'Proponer eliminar reunión' : 'Eliminar reunión',
+                ariaLabel: requiresApproval ? 'Proponer eliminar reunión' : 'Eliminar reunión',
+                onClick: () => confirmAndDeleteReunion(reunion),
+              },
+              icon('trash', { size: pureVisual ? 19 : 15 })
             )
           : null
       )

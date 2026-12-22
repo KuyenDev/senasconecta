@@ -698,6 +698,37 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
     });
   }
 
+  async function confirmAndDeleteSalida(salida) {
+    if (!salida?.id) return;
+    const { openConfirmModal } = await loadAdminModals();
+    openConfirmModal({
+      title: predicacionRequiresApproval ? 'Proponer eliminar salida' : 'Eliminar salida',
+      message: predicacionRequiresApproval
+        ? `¿Enviar solicitud al administrador para eliminar la salida del ${formatOutingDayShort(salida.fecha)} (${salida.punto_encuentro || 'sin punto'})?`
+        : `¿Seguro que deseas eliminar la salida del ${formatOutingDayShort(salida.fecha)} (${salida.punto_encuentro || 'sin punto'})? Esta acción la quitará de la programación.`,
+      confirmLabel: predicacionRequiresApproval ? 'Enviar solicitud' : 'Sí, eliminar',
+      danger: true,
+      onConfirm: async () => {
+        if (predicacionRequiresApproval) {
+          await submitProposal({ tipo: 'salida_eliminar', payload: { salida_id: salida.id } });
+          await syncRemoteDataFromCloud({ forceReload: true }).catch(() => {
+            state.meta = {
+              ...(state.meta || {}),
+              pending_proposals: Number(state.meta?.pending_proposals || 0) + 1,
+            };
+          });
+          showToast('Solicitud de eliminación enviada para confirmación.', 'success');
+        } else {
+          deleteSalida(salida.id);
+          await refreshReferenceData(false);
+          if (activeTerritorySalidaId === salida.id) activeTerritorySalidaId = null;
+          showToast('Salida eliminada.', 'info');
+        }
+        await refreshAndRender();
+      },
+    });
+  }
+
   function openSalidaDetailModal(salida) {
     const isDatosSordos = salida.tipo === 'datos_sordos';
     const isZoomCartas = salida.tipo === 'zoom_cartas';
@@ -930,35 +961,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
           className: 'btn btn-danger btn-sm',
           style: { marginRight: 'auto' },
           text: predicacionRequiresApproval ? 'Proponer eliminar' : 'Eliminar',
-          onClick: async () => {
-            const { openConfirmModal } = await loadAdminModals();
-            openConfirmModal({
-              title: predicacionRequiresApproval ? 'Proponer eliminar salida' : 'Eliminar salida',
-              message: predicacionRequiresApproval
-                ? `¿Enviar solicitud al administrador para eliminar la salida del ${formatOutingDayShort(salida.fecha)} (${salida.punto_encuentro})?`
-                : `¿Deseas eliminar la salida del ${formatOutingDayShort(salida.fecha)} (${salida.punto_encuentro})?`,
-              confirmLabel: predicacionRequiresApproval ? 'Enviar solicitud' : 'Eliminar',
-              danger: true,
-              onConfirm: async () => {
-                if (predicacionRequiresApproval) {
-                  await submitProposal({ tipo: 'salida_eliminar', payload: { salida_id: salida.id } });
-                  await syncRemoteDataFromCloud({ forceReload: true }).catch(() => {
-                    state.meta = {
-                      ...(state.meta || {}),
-                      pending_proposals: Number(state.meta?.pending_proposals || 0) + 1,
-                    };
-                  });
-                  showToast('Solicitud de eliminación enviada para confirmación.', 'success');
-                } else {
-                  deleteSalida(salida.id);
-                  await refreshReferenceData(false);
-                  if (activeTerritorySalidaId === salida.id) activeTerritorySalidaId = null;
-                  showToast('Salida eliminada del borrador.', 'info');
-                }
-                await refreshAndRender();
-              },
-            });
-          },
+          onClick: () => confirmAndDeleteSalida(salida),
         })
       );
       if (salida.estado === 'programada') {
@@ -2076,9 +2079,22 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
         )
       ),
       footer: [
+        isEdit && canManagePredicacion
+          ? el(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn-danger btn-sm',
+                style: { marginRight: 'auto' },
+                onClick: () => confirmAndDeleteSalida(existing),
+              },
+              icon('trash', { size: 14 }),
+              el('span', { text: predicacionRequiresApproval ? 'Proponer eliminar' : 'Eliminar salida' })
+            )
+          : null,
         el('button', { type: 'button', className: 'btn btn-outline', text: 'Cancelar', onClick: closeModal }),
         btnSave,
-      ],
+      ].filter(Boolean),
     });
   }
 
@@ -3220,6 +3236,19 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
                 onClick: () => openSalidaFormModal(salida),
               },
               icon('edit', { size: pureVisual ? 19 : 15 })
+            )
+          : null,
+        canManagePredicacion
+          ? el(
+              'button',
+              {
+                type: 'button',
+                className: 'icon-action-btn is-danger',
+                title: predicacionRequiresApproval ? 'Proponer eliminar salida' : 'Eliminar salida',
+                ariaLabel: predicacionRequiresApproval ? 'Proponer eliminar salida' : 'Eliminar salida',
+                onClick: () => confirmAndDeleteSalida(salida),
+              },
+              icon('trash', { size: pureVisual ? 19 : 15 })
             )
           : null
       )
