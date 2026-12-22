@@ -484,6 +484,19 @@ async function bumpDatasetRevision(env) {
   return nextRevision;
 }
 
+function todayChileIsoDate() {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Santiago',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
 async function readFullDataset(env, session = null) {
   const [kvRes, locRes, perRes, terRes, congRes, salRes, reuRes, anuRes, usrRes] = await env.DB.batch([
     env.DB.prepare("SELECT key, value_json FROM kv_store WHERE key IN ('categorias', 'meta')"),
@@ -529,6 +542,28 @@ async function readFullDataset(env, session = null) {
   const reuniones = (reuRes.results || []).map((r) => JSON.parse(r.data_json));
   const anuncios = (anuRes.results || []).map((r) => JSON.parse(r.data_json));
   const usuarios = (usrRes.results || []).map((r) => serializeUser(r));
+
+  // Auto-marcar reuniones pasadas (fecha < hoy en Chile) como realizadas en D1
+  const todayCl = todayChileIsoDate();
+  const autoCompleteStmts = [];
+  const autoNow = new Date().toISOString();
+  for (const r of reuniones) {
+    if (r && r.estado === 'programada' && /^\d{4}-\d{2}-\d{2}$/.test(String(r.fecha || '')) && r.fecha < todayCl) {
+      r.estado = 'realizada';
+      r.fecha_actualizacion = autoNow;
+      autoCompleteStmts.push(
+        env.DB.prepare('UPDATE reuniones SET estado = ?, data_json = ?, updated_at = ? WHERE id = ?').bind(
+          'realizada',
+          JSON.stringify(r),
+          autoNow,
+          String(r.id)
+        )
+      );
+    }
+  }
+  if (autoCompleteStmts.length) {
+    await runBatchedStatements(env.DB, autoCompleteStmts, 40);
+  }
 
   const revision = Number(meta?.revision || 1);
   return {

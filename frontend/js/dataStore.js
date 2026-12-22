@@ -3868,7 +3868,12 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
       return indexes.reunionesCache;
     }
 
-    const items = asArray(reuniones).map((r) => ({ ...r }));
+    // Al pasar el día de una reunión programada, se marca automáticamente como realizada
+    const items = asArray(reuniones).map((r) => {
+      const isPastProgramada =
+        r.estado === 'programada' && /^\d{4}-\d{2}-\d{2}$/.test(String(r.fecha || '')) && r.fecha < today;
+      return isPastProgramada ? { ...r, estado: 'realizada' } : { ...r };
+    });
     const sortKey = (r) => `${r.fecha || '9999-99-99'}T${r.hora || '23:59'}`;
     const programadas = items
       .filter((r) => r.estado === 'programada')
