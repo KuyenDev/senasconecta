@@ -146,6 +146,14 @@ const ICON_DEFS = {
     ['line', { x1: 8, y1: 2, x2: 8, y2: 6 }],
     ['line', { x1: 3, y1: 10, x2: 21, y2: 10 }],
   ],
+  calendarPlus: [
+    ['path', { d: 'M8 2v4' }],
+    ['path', { d: 'M16 2v4' }],
+    ['path', { d: 'M21 13V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h8' }],
+    ['path', { d: 'M3 10h18' }],
+    ['path', { d: 'M16 19h6' }],
+    ['path', { d: 'M19 16v6' }],
+  ],
   clock: [
     ['circle', { cx: 12, cy: 12, r: 9 }],
     ['polyline', { points: '12 7 12 12 15 14' }],

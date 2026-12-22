@@ -11,6 +11,11 @@ import {
   renderVisualStatusIcon,
 } from '../accessibility.js';
 import { apiFetch, refreshReferenceData, syncRemoteDataFromCloud } from '../api.js';
+import {
+  buildReunionCalendarEvent,
+  buildSalidaCalendarEvent,
+  openAddToCalendarModal,
+} from '../calendarExport.js';
 import { renderHorizontalBarChart } from '../charts.js';
 import { isCloudBackendEnabled, submitProposal } from '../cloudApi.js';
 import {
@@ -690,6 +695,18 @@ export async function renderDashboardView(container, { navigateTo }) {
               {
                 type: 'button',
                 className: `btn btn-outline btn-sm ${pureVisual ? 'visual-icon-btn' : ''}`.trim(),
+                title: 'Añadir salida al calendario',
+                ariaLabel: 'Añadir salida al calendario',
+                onClick: () => openAddToCalendarModal(buildSalidaCalendarEvent(proxSalida)),
+              },
+              icon('calendarPlus', { size: pureVisual ? 22 : 16 }),
+              !pureVisual ? el('span', { text: 'Calendario' }) : null
+            ),
+            el(
+              'button',
+              {
+                type: 'button',
+                className: `btn btn-outline btn-sm ${pureVisual ? 'visual-icon-btn' : ''}`.trim(),
                 title: 'Ver salidas',
                 ariaLabel: 'Ver salidas',
                 onClick: () => navigateTo('predicacion'),
@@ -761,6 +778,17 @@ export async function renderDashboardView(container, { navigateTo }) {
                   el('span', { text: 'Ver territorio' })
                 )
               : null,
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'icon-action-btn',
+                title: 'Añadir salida al calendario',
+                ariaLabel: 'Añadir salida al calendario',
+                onClick: () => openAddToCalendarModal(buildSalidaCalendarEvent(proxSalida)),
+              },
+              icon('calendarPlus', { size: 15 })
+            ),
             el('button', {
               type: 'button',
               className: 'btn btn-outline btn-xs',
@@ -833,6 +861,18 @@ export async function renderDashboardView(container, { navigateTo }) {
               {
                 type: 'button',
                 className: `btn btn-outline btn-sm ${pureVisual ? 'visual-icon-btn' : ''}`.trim(),
+                title: 'Añadir reunión al calendario',
+                ariaLabel: 'Añadir reunión al calendario',
+                onClick: () => openAddToCalendarModal(buildReunionCalendarEvent(proxReunion)),
+              },
+              icon('calendarPlus', { size: pureVisual ? 22 : 16 }),
+              !pureVisual ? el('span', { text: 'Calendario' }) : null
+            ),
+            el(
+              'button',
+              {
+                type: 'button',
+                className: `btn btn-outline btn-sm ${pureVisual ? 'visual-icon-btn' : ''}`.trim(),
                 title: 'Ver programa de reunión',
                 ariaLabel: 'Ver programa de reunión',
                 onClick: () => {
@@ -885,6 +925,17 @@ export async function renderDashboardView(container, { navigateTo }) {
                   el('span', { text: 'Zoom' })
                 )
               : null,
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'icon-action-btn',
+                title: 'Añadir reunión al calendario',
+                ariaLabel: 'Añadir reunión al calendario',
+                onClick: () => openAddToCalendarModal(buildReunionCalendarEvent(proxReunion)),
+              },
+              icon('calendarPlus', { size: 15 })
+            ),
             el('button', {
               type: 'button',
               className: 'btn btn-outline btn-xs',

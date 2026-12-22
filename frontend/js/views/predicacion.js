@@ -15,6 +15,7 @@ import {
   renderVisualStatusIcon,
 } from '../accessibility.js';
 import { apiFetch, refreshReferenceData, syncRemoteDataFromCloud } from '../api.js';
+import { buildSalidaCalendarEvent, openAddToCalendarModal } from '../calendarExport.js';
 import { isCloudBackendEnabled, submitProposal } from '../cloudApi.js';
 import {
   buildCommChips,
@@ -1160,6 +1161,22 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
           },
           icon('checkCircle', { size: 14 }),
           el('span', { text: 'Marcar realizada' })
+        )
+      );
+    }
+
+    if (salida.estado !== 'cancelada') {
+      footer.push(
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-outline btn-sm',
+            title: 'Añadir esta salida a tu calendario',
+            onClick: () => openAddToCalendarModal(buildSalidaCalendarEvent(salida)),
+          },
+          icon('calendarPlus', { size: 14 }),
+          el('span', { text: 'Calendario' })
         )
       );
     }
@@ -3142,6 +3159,20 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
                 !pureVisual ? el('span', { text: 'Marcar realizada' }) : null
               )
             : null,
+        salida.estado !== 'cancelada'
+          ? el(
+              'button',
+              {
+                type: 'button',
+                className: `btn btn-outline btn-sm ${pureVisual ? 'visual-icon-btn' : ''}`.trim(),
+                title: 'Añadir esta salida a tu calendario',
+                ariaLabel: 'Añadir esta salida a tu calendario',
+                onClick: () => openAddToCalendarModal(buildSalidaCalendarEvent(salida)),
+              },
+              icon('calendarPlus', { size: pureVisual ? 20 : 14 }),
+              !pureVisual ? el('span', { text: 'Calendario' }) : null
+            )
+          : null,
         canEditOutingGroupPhoto(salida)
           ? el(
               'button',

@@ -18,6 +18,7 @@ import {
   simplifyMeetingRoleLabel,
 } from '../accessibility.js';
 import { refreshReferenceData, syncRemoteDataFromCloud } from '../api.js';
+import { buildReunionCalendarEvent, openAddToCalendarModal } from '../calendarExport.js';
 import { isCloudBackendEnabled, submitProposal } from '../cloudApi.js';
 import {
   closeModal,
@@ -672,6 +673,22 @@ export function renderReunionesSection(host, {
           },
           icon('edit', { size: 14 }),
           el('span', { text: 'Editar' })
+        )
+      );
+    }
+
+    if (reunion.estado !== 'cancelada') {
+      footer.push(
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-outline btn-sm',
+            title: 'Añadir esta reunión a tu calendario',
+            onClick: () => openAddToCalendarModal(buildReunionCalendarEvent(reunion, buildOrderedMeetingAssignments(reunion))),
+          },
+          icon('calendarPlus', { size: 14 }),
+          el('span', { text: 'Calendario' })
         )
       );
     }
@@ -1735,6 +1752,20 @@ export function renderReunionesSection(host, {
               },
               icon('video', { size: 14 }),
               el('span', { text: 'Zoom' })
+            )
+          : null,
+        reunion.estado !== 'cancelada'
+          ? el(
+              'button',
+              {
+                type: 'button',
+                className: `btn btn-outline btn-sm ${pureVisual ? 'visual-icon-btn' : ''}`.trim(),
+                title: 'Añadir esta reunión a tu calendario',
+                ariaLabel: 'Añadir esta reunión a tu calendario',
+                onClick: () => openAddToCalendarModal(buildReunionCalendarEvent(reunion, orderedAssignments)),
+              },
+              icon('calendarPlus', { size: pureVisual ? 20 : 14 }),
+              !pureVisual ? el('span', { text: 'Calendario' }) : null
             )
           : null,
         canManageReuniones
