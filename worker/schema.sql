@@ -127,3 +127,36 @@ CREATE TABLE IF NOT EXISTS propuestas_cambios (
   reviewed_at TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_propuestas_estado ON propuestas_cambios(estado, created_at);
+
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  usuario_id INTEGER NOT NULL,
+  endpoint TEXT NOT NULL UNIQUE,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  device_label TEXT NOT NULL DEFAULT '',
+  user_agent TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_push_subs_usuario ON push_subscriptions(usuario_id);
+
+CREATE TABLE IF NOT EXISTS notificaciones_usuario (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  usuario_id INTEGER NOT NULL,
+  dedupe_key TEXT NOT NULL UNIQUE,
+  momento TEXT NOT NULL,
+  source_type TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  titulo TEXT NOT NULL,
+  cuerpo TEXT NOT NULL,
+  fecha_evento TEXT NOT NULL DEFAULT '',
+  hora_evento TEXT NOT NULL DEFAULT '',
+  route TEXT NOT NULL DEFAULT 'predicacion',
+  leida INTEGER NOT NULL DEFAULT 0,
+  push_enviado INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  read_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_notif_usuario_created ON notificaciones_usuario(usuario_id, leida, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notif_source ON notificaciones_usuario(source_type, source_id);

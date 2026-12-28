@@ -112,7 +112,8 @@ static gboolean on_permission_request(WebKitWebView *web_view,
                                       gpointer user_data) {
   (void)web_view;
   (void)user_data;
-  if (WEBKIT_IS_GEOLOCATION_PERMISSION_REQUEST(request)) {
+  if (WEBKIT_IS_GEOLOCATION_PERMISSION_REQUEST(request) ||
+      WEBKIT_IS_NOTIFICATION_PERMISSION_REQUEST(request)) {
     webkit_permission_request_allow(request);
     return TRUE;
   }

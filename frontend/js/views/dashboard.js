@@ -29,6 +29,7 @@ import {
 } from '../components.js';
 import { createAnuncio, deleteAnuncio, updateAnuncio } from '../dataStore.js';
 import { getInitials, icon } from '../icons.js';
+import { renderNotificationsOptInBanner } from '../notifications.js';
 import { renderPendingProposalsBanner } from '../proposalsPanel.js';
 import { state } from '../state.js';
 import {
@@ -1269,12 +1270,14 @@ export async function renderDashboardView(container, { navigateTo }) {
   }
 
   const pendingProposalsBanner = renderPendingProposalsBanner({ onResolved: rerender });
+  const notifOptInBanner = renderNotificationsOptInBanner();
 
   container.appendChild(
     pureVisual
       ? el(
           'div',
           { className: 'home-stack is-pure-visual' },
+          notifOptInBanner,
           muralSection,
           nextReunionBanner,
           nextOutingBanner,
@@ -1291,6 +1294,7 @@ export async function renderDashboardView(container, { navigateTo }) {
           ),
           el('div', { className: 'home-hero' }, searchForm, heroActions),
           pendingProposalsBanner,
+          notifOptInBanner,
           muralSection,
           nextOutingBanner,
           nextReunionBanner,

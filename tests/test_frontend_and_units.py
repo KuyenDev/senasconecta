@@ -151,6 +151,10 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
         self.assertIn('/api/admin/group-code', c_text)
         self.assertIn('/api/admin/users', c_text)
         self.assertIn('/reset-password', c_text)
+        self.assertIn('/api/notifications/vapid-public-key', c_text)
+        self.assertIn('/api/notifications/subscribe', c_text)
+        self.assertIn('/api/notifications/read', c_text)
+        self.assertIn('/api/notifications/test', c_text)
 
         self.assertIn('AES-GCM', w_text)
         self.assertIn('/api/auth/signin', w_text)
@@ -158,11 +162,37 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
         self.assertIn('/api/account/secret', w_text)
         self.assertIn('/api/account/password', w_text)
         self.assertIn('reset-password', w_text)
+        self.assertIn('push_subscriptions', w_text)
+        self.assertIn('notificaciones_usuario', w_text)
+        self.assertIn('encryptWebPushPayload', w_text)
+        self.assertIn('runScheduledNotifications', w_text)
+        self.assertIn('week_before', w_text)
+        self.assertIn('day_before', w_text)
+        self.assertIn('hour_before', w_text)
+        self.assertIn('async scheduled(', w_text)
 
         cfg_text = worker_cfg.read_text(encoding='utf-8')
         self.assertIn('senas-osorno-api', cfg_text)
         self.assertIn('api.senasosorno.cl', cfg_text)
         self.assertIn('"observability"', cfg_text)
+        self.assertIn('"crons"', cfg_text)
+
+        sql_text = worker_sql.read_text(encoding='utf-8')
+        self.assertIn('CREATE TABLE IF NOT EXISTS push_subscriptions', sql_text)
+        self.assertIn('CREATE TABLE IF NOT EXISTS notificaciones_usuario', sql_text)
+
+        push_sw = FRONTEND_DIR / 'push-sw.js'
+        self.assertTrue(push_sw.exists(), 'Falta frontend/push-sw.js para Web Push')
+        push_sw_text = push_sw.read_text(encoding='utf-8')
+        self.assertIn("addEventListener('push'", push_sw_text)
+        self.assertIn("addEventListener('notificationclick'", push_sw_text)
+        self.assertNotIn("addEventListener('fetch'", push_sw_text)
+
+        notif_mod = FRONTEND_DIR / 'js' / 'notifications.js'
+        self.assertTrue(notif_mod.exists(), 'Falta frontend/js/notifications.js')
+        notif_text = notif_mod.read_text(encoding='utf-8')
+        self.assertIn('openNotificationsModal', notif_text)
+        self.assertIn('enablePushNotifications', notif_text)
 
     def test_security_and_static_hygiene_invariants(self):
         forbidden_tokens = [
@@ -178,7 +208,7 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
         ]
         files_to_scan = (
             list(FRONTEND_DIR.glob('*.html'))
-            + [FRONTEND_DIR / 'sw.js']
+            + [FRONTEND_DIR / 'sw.js', FRONTEND_DIR / 'push-sw.js']
             + list((FRONTEND_DIR / 'js').rglob('*.js'))
             + list((FRONTEND_DIR / 'css').rglob('*.css'))
         )

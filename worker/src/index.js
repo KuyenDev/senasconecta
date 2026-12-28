@@ -1749,7 +1749,7 @@ async function handleCreateProposal(request, env, session, origin) {
   return jsonResponse({ ok: true, proposal: serializeProposalRow(createdRow) }, 201, origin);
 }
 
-async function handleApproveProposal(proposalId, request, env, session, origin) {
+async function handleApproveProposal(proposalId, request, env, session, origin, ctx) {
   const pid = Number(proposalId);
   if (!Number.isInteger(pid) || pid <= 0) {
     return jsonResponse({ error: 'ID de propuesta inválido.' }, 400, origin);
@@ -1766,6 +1766,7 @@ async function handleApproveProposal(proposalId, request, env, session, origin) 
   const comentario = String(body.comentario ?? '').trim().slice(0, 400);
   const payload = JSON.parse(row.payload_json || '{}');
   const now = new Date().toISOString();
+  const assignmentDiffs = { reuniones: [], salidas: [] };
 
   if (row.tipo === 'reporte_territorio') {
     const congRow = await env.DB.prepare('SELECT id, nombre, data_json FROM congregaciones WHERE id = ?')
@@ -1862,14 +1863,17 @@ async function handleApproveProposal(proposalId, request, env, session, origin) 
     await env.DB.prepare('INSERT OR REPLACE INTO reuniones (id, fecha, estado, data_json, updated_at) VALUES (?, ?, ?, ?, ?)')
       .bind(reu.id, reu.fecha, reu.estado, JSON.stringify(reu), now)
       .run();
+    assignmentDiffs.reuniones.push({ prev: null, next: reu });
   } else if (row.tipo === 'reunion_editar') {
     const targetId = String(payload.reunion_id || payload.reunion?.id || '');
     const existingRow = await env.DB.prepare('SELECT id, data_json FROM reuniones WHERE id = ?').bind(targetId).first();
-    const prevCreated = existingRow ? JSON.parse(existingRow.data_json)?.fecha_creacion : now;
+    const prevObj = existingRow ? JSON.parse(existingRow.data_json) : null;
+    const prevCreated = prevObj?.fecha_creacion || now;
     const reu = sanitizeReunionPayload({ ...payload.reunion, fecha_creacion: prevCreated }, targetId, now);
     await env.DB.prepare('INSERT OR REPLACE INTO reuniones (id, fecha, estado, data_json, updated_at) VALUES (?, ?, ?, ?, ?)')
       .bind(reu.id, reu.fecha, reu.estado, JSON.stringify(reu), now)
       .run();
+    assignmentDiffs.reuniones.push({ prev: prevObj, next: reu });
   } else if (row.tipo === 'reunion_eliminar') {
     await env.DB.prepare('DELETE FROM reuniones WHERE id = ?').bind(String(payload.reunion_id || '')).run();
   } else if (row.tipo === 'reuniones_lote') {
@@ -1883,10 +1887,12 @@ async function handleApproveProposal(proposalId, request, env, session, origin) 
     for (const rawItem of payload.reuniones || []) {
       const clean = sanitizeReunionPayload(rawItem, '', now);
       const match = byDateType.get(`${clean.fecha}::${clean.tipo_reunion}`);
+      const prevObj = match || null;
       const finalObj = match
         ? { ...clean, id: match.id, fecha_creacion: match.fecha_creacion || now, fecha_actualizacion: now }
         : clean;
       byDateType.set(`${finalObj.fecha}::${finalObj.tipo_reunion}`, finalObj);
+      assignmentDiffs.reuniones.push({ prev: prevObj, next: finalObj });
       stmts.push(
         env.DB.prepare('INSERT OR REPLACE INTO reuniones (id, fecha, estado, data_json, updated_at) VALUES (?, ?, ?, ?, ?)').bind(
           finalObj.id,
@@ -1905,21 +1911,23 @@ async function handleApproveProposal(proposalId, request, env, session, origin) 
     await env.DB.prepare('INSERT OR REPLACE INTO salidas (id, fecha, estado, data_json, updated_at) VALUES (?, ?, ?, ?, ?)')
       .bind(sal.id, sal.fecha, sal.estado, JSON.stringify(sal), now)
       .run();
+    assignmentDiffs.salidas.push({ prev: null, next: sal });
   } else if (row.tipo === 'salida_editar') {
     const targetId = String(payload.salida_id || payload.salida?.id || '');
     const existingRow = await env.DB.prepare('SELECT id, data_json FROM salidas WHERE id = ?').bind(targetId).first();
-    const prev = existingRow ? JSON.parse(existingRow.data_json) : {};
+    const prev = existingRow ? JSON.parse(existingRow.data_json) : null;
     const mergedSource = payload.solo_foto
       ? {
-          ...prev,
+          ...(prev || {}),
           foto_grupo_data: payload.salida?.foto_grupo_data ?? '',
-          fecha_creacion: prev.fecha_creacion || now,
+          fecha_creacion: prev?.fecha_creacion || now,
         }
-      : { ...prev, ...(payload.salida || {}), fecha_creacion: prev.fecha_creacion || now };
+      : { ...(prev || {}), ...(payload.salida || {}), fecha_creacion: prev?.fecha_creacion || now };
     const sal = sanitizeSalidaPayload(mergedSource, targetId, now);
     await env.DB.prepare('INSERT OR REPLACE INTO salidas (id, fecha, estado, data_json, updated_at) VALUES (?, ?, ?, ?, ?)')
       .bind(sal.id, sal.fecha, sal.estado, JSON.stringify(sal), now)
       .run();
+    assignmentDiffs.salidas.push({ prev, next: sal });
   } else if (row.tipo === 'salida_eliminar') {
     await env.DB.prepare('DELETE FROM salidas WHERE id = ?').bind(String(payload.salida_id || '')).run();
   } else if (row.tipo === 'anuncio_crear') {
@@ -2053,6 +2061,14 @@ async function handleApproveProposal(proposalId, request, env, session, origin) 
     .run();
 
   const rev = await bumpDatasetRevision(env);
+  if (assignmentDiffs.reuniones.length || assignmentDiffs.salidas.length) {
+    try {
+      const pushJobs = await notifyNewAssignmentsDiff(env, assignmentDiffs);
+      schedulePushJobsDelivery(env, pushJobs, ctx);
+    } catch (notifErr) {
+      console.error('notifyNewAssignmentsDiff(proposal) error:', notifErr);
+    }
+  }
   await logAudit(
     env,
     session.user?.fullName || 'Administrador',
@@ -2112,7 +2128,7 @@ async function syncTableByIds(db, tableName, idColumn, ids) {
   await runBatchedStatements(db, stmts, 40);
 }
 
-async function handleSaveDataset(request, env, session, origin) {
+async function handleSaveDataset(request, env, session, origin, ctx) {
   const body = await readJsonBody(request);
   const data = body.data && typeof body.data === 'object' ? body.data : body;
   const changed = Array.isArray(body.changedCollections) && body.changedCollections.length
@@ -2120,6 +2136,7 @@ async function handleSaveDataset(request, env, session, origin) {
     : new Set(['categorias', 'localidades', 'personas', 'territorios', 'congregaciones', 'salidas', 'reuniones', 'anuncios', 'meta']);
 
   const now = new Date().toISOString();
+  const assignmentDiffs = { reuniones: [], salidas: [] };
 
   if (changed.has('categorias') && data.categorias && typeof data.categorias === 'object') {
     await env.DB.prepare("INSERT OR REPLACE INTO kv_store (key, value_json, updated_at) VALUES ('categorias', ?, ?)")
@@ -2186,21 +2203,41 @@ async function handleSaveDataset(request, env, session, origin) {
   }
 
   if (changed.has('salidas') && Array.isArray(data.salidas)) {
+    const { results: prevSalRows } = await env.DB.prepare('SELECT id, data_json FROM salidas').all();
+    const prevSalMap = new Map();
+    for (const r of prevSalRows || []) {
+      try {
+        prevSalMap.set(String(r.id), JSON.parse(r.data_json));
+      } catch {}
+    }
     const stmts = data.salidas.map((s) =>
       env.DB.prepare('INSERT OR REPLACE INTO salidas (id, fecha, estado, data_json, updated_at) VALUES (?, ?, ?, ?, ?)')
         .bind(String(s.id), String(s.fecha || ''), String(s.estado || 'programada'), JSON.stringify(s), now)
     );
     await runBatchedStatements(env.DB, stmts, 40);
     await syncTableByIds(env.DB, 'salidas', 'id', data.salidas.map((s) => String(s.id)));
+    for (const s of data.salidas) {
+      assignmentDiffs.salidas.push({ prev: prevSalMap.get(String(s.id)) || null, next: s });
+    }
   }
 
   if (changed.has('reuniones') && Array.isArray(data.reuniones)) {
+    const { results: prevReuRows } = await env.DB.prepare('SELECT id, data_json FROM reuniones').all();
+    const prevReuMap = new Map();
+    for (const r of prevReuRows || []) {
+      try {
+        prevReuMap.set(String(r.id), JSON.parse(r.data_json));
+      } catch {}
+    }
     const stmts = data.reuniones.map((r) =>
       env.DB.prepare('INSERT OR REPLACE INTO reuniones (id, fecha, estado, data_json, updated_at) VALUES (?, ?, ?, ?, ?)')
         .bind(String(r.id), String(r.fecha || ''), String(r.estado || 'programada'), JSON.stringify(r), now)
     );
     await runBatchedStatements(env.DB, stmts, 40);
     await syncTableByIds(env.DB, 'reuniones', 'id', data.reuniones.map((r) => String(r.id)));
+    for (const r of data.reuniones) {
+      assignmentDiffs.reuniones.push({ prev: prevReuMap.get(String(r.id)) || null, next: r });
+    }
   }
 
   if (changed.has('anuncios') && Array.isArray(data.anuncios)) {
@@ -2232,6 +2269,15 @@ async function handleSaveDataset(request, env, session, origin) {
   await env.DB.prepare("INSERT OR REPLACE INTO kv_store (key, value_json, updated_at) VALUES ('meta', ?, ?)")
     .bind(JSON.stringify(nextMeta), now)
     .run();
+
+  if (assignmentDiffs.reuniones.length || assignmentDiffs.salidas.length) {
+    try {
+      const pushJobs = await notifyNewAssignmentsDiff(env, assignmentDiffs);
+      schedulePushJobsDelivery(env, pushJobs, ctx);
+    } catch (notifErr) {
+      console.error('notifyNewAssignmentsDiff(dataset) error:', notifErr);
+    }
+  }
 
   const summaryMsg = String(body.message || `Actualizó: ${Array.from(changed).join(', ')}`).slice(0, 300);
   await logAudit(env, session.user?.fullName || 'Administrador', 'save_dataset', `rev=${nextRevision} · ${summaryMsg}`);
@@ -2274,8 +2320,962 @@ async function handleChangeGroupCode(request, env, session, origin) {
   return jsonResponse({ ok: true, sessionVersion: nextVersion, revoked: revokeSessions }, 200, origin);
 }
 
+// ============================================================================
+// Motor de Notificaciones de Asignaciones y Web Push (RFC 8291 + RFC 8292 VAPID)
+// 4 momentos: al asignar, 1 semana antes (si aplica), 1 día antes y 1 hora antes
+// ============================================================================
+
+const VAPID_SUBJECT = 'mailto:contacto@senasosorno.cl';
+const SHORT_WEEKDAYS_ES = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+const SHORT_MONTHS_ES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+
+let notificationTablesReady = false;
+let cachedVapidKeys = null;
+
+async function ensureNotificationTables(env) {
+  if (notificationTablesReady) return;
+  await env.DB.batch([
+    env.DB.prepare(`
+      CREATE TABLE IF NOT EXISTS push_subscriptions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        usuario_id INTEGER NOT NULL,
+        endpoint TEXT NOT NULL UNIQUE,
+        p256dh TEXT NOT NULL,
+        auth TEXT NOT NULL,
+        device_label TEXT NOT NULL DEFAULT '',
+        user_agent TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    `),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_push_subs_usuario ON push_subscriptions(usuario_id)'),
+    env.DB.prepare(`
+      CREATE TABLE IF NOT EXISTS notificaciones_usuario (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        usuario_id INTEGER NOT NULL,
+        dedupe_key TEXT NOT NULL UNIQUE,
+        momento TEXT NOT NULL,
+        source_type TEXT NOT NULL,
+        source_id TEXT NOT NULL,
+        titulo TEXT NOT NULL,
+        cuerpo TEXT NOT NULL,
+        fecha_evento TEXT NOT NULL DEFAULT '',
+        hora_evento TEXT NOT NULL DEFAULT '',
+        route TEXT NOT NULL DEFAULT 'predicacion',
+        leida INTEGER NOT NULL DEFAULT 0,
+        push_enviado INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        read_at TEXT NOT NULL DEFAULT ''
+      )
+    `),
+    env.DB.prepare(
+      'CREATE INDEX IF NOT EXISTS idx_notif_usuario_created ON notificaciones_usuario(usuario_id, leida, created_at DESC)'
+    ),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_notif_source ON notificaciones_usuario(source_type, source_id)'),
+  ]);
+  notificationTablesReady = true;
+}
+
+function concatBytes(...arrays) {
+  let total = 0;
+  for (const a of arrays) total += a.length;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const a of arrays) {
+    out.set(a, offset);
+    offset += a.length;
+  }
+  return out;
+}
+
+async function hmacSha256Bytes(keyBytes, dataBytes) {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    keyBytes,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  return new Uint8Array(await crypto.subtle.sign('HMAC', key, dataBytes));
+}
+
+async function hkdfExtract(saltBytes, ikmBytes) {
+  const salt = saltBytes && saltBytes.length ? saltBytes : new Uint8Array(32);
+  return hmacSha256Bytes(salt, ikmBytes);
+}
+
+async function hkdfExpand(prkBytes, infoBytes, length) {
+  const t1 = await hmacSha256Bytes(prkBytes, concatBytes(infoBytes, new Uint8Array([1])));
+  return t1.slice(0, length);
+}
+
+async function getOrCreateVapidKeys(env) {
+  if (cachedVapidKeys) return cachedVapidKeys;
+  if (!env.SESSION_SIGNING_SECRET) {
+    throw new Error('Falta SESSION_SIGNING_SECRET para inicializar claves VAPID.');
+  }
+  const { results } = await env.DB.prepare(
+    "SELECT key, value FROM config_seguridad WHERE key IN ('vapid_public_key', 'vapid_private_jwk_enc', 'vapid_private_jwk_iv')"
+  ).all();
+  const map = new Map((results || []).map((r) => [r.key, r.value]));
+  let publicKeyB64 = map.get('vapid_public_key') || '';
+  const encHex = map.get('vapid_private_jwk_enc') || '';
+  const ivHex = map.get('vapid_private_jwk_iv') || '';
+
+  if (publicKeyB64 && encHex && ivHex) {
+    const jwkJson = await decryptVaultSecret(encHex, ivHex, env.SESSION_SIGNING_SECRET);
+    const privateKey = await crypto.subtle.importKey(
+      'jwk',
+      JSON.parse(jwkJson),
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['sign']
+    );
+    cachedVapidKeys = { publicKeyB64, privateKey };
+    return cachedVapidKeys;
+  }
+
+  const kp = await crypto.subtle.generateKey(
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    true,
+    ['sign', 'verify']
+  );
+  const rawPub = new Uint8Array(await crypto.subtle.exportKey('raw', kp.publicKey));
+  publicKeyB64 = toBase64Url(rawPub);
+  const privJwk = await crypto.subtle.exportKey('jwk', kp.privateKey);
+  const enc = await encryptVaultSecret(JSON.stringify(privJwk), env.SESSION_SIGNING_SECRET);
+  const now = new Date().toISOString();
+
+  await env.DB.batch([
+    env.DB.prepare("INSERT OR REPLACE INTO config_seguridad (key, value, updated_at) VALUES ('vapid_public_key', ?, ?)").bind(
+      publicKeyB64,
+      now
+    ),
+    env.DB.prepare(
+      "INSERT OR REPLACE INTO config_seguridad (key, value, updated_at) VALUES ('vapid_private_jwk_enc', ?, ?)"
+    ).bind(enc.encHex, now),
+    env.DB.prepare(
+      "INSERT OR REPLACE INTO config_seguridad (key, value, updated_at) VALUES ('vapid_private_jwk_iv', ?, ?)"
+    ).bind(enc.ivHex, now),
+  ]);
+
+  const privateKey = await crypto.subtle.importKey(
+    'jwk',
+    privJwk,
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    false,
+    ['sign']
+  );
+  cachedVapidKeys = { publicKeyB64, privateKey };
+  return cachedVapidKeys;
+}
+
+async function buildVapidAuthHeader(endpoint, vapidKeys) {
+  const aud = new URL(endpoint).origin;
+  const exp = Math.floor(Date.now() / 1000) + 12 * 3600;
+  const headerB64 = toBase64Url(textEncoder.encode(JSON.stringify({ typ: 'JWT', alg: 'ES256' })));
+  const payloadB64 = toBase64Url(textEncoder.encode(JSON.stringify({ aud, exp, sub: VAPID_SUBJECT })));
+  const signingInput = `${headerB64}.${payloadB64}`;
+  const sig = new Uint8Array(
+    await crypto.subtle.sign(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      vapidKeys.privateKey,
+      textEncoder.encode(signingInput)
+    )
+  );
+  return `vapid t=${signingInput}.${toBase64Url(sig)}, k=${vapidKeys.publicKeyB64}`;
+}
+
+async function encryptWebPushPayload(payloadString, uaPublicB64, authSecretB64) {
+  const uaPublicBytes = fromBase64Url(uaPublicB64);
+  const authSecretBytes = fromBase64Url(authSecretB64);
+  if (uaPublicBytes.length !== 65 || uaPublicBytes[0] !== 0x04) {
+    throw new Error('Clave p256dh inválida en suscripción push.');
+  }
+  if (authSecretBytes.length !== 16) {
+    throw new Error('Clave auth inválida en suscripción push.');
+  }
+
+  const asKeyPair = await crypto.subtle.generateKey(
+    { name: 'ECDH', namedCurve: 'P-256' },
+    true,
+    ['deriveBits']
+  );
+  const asPublicBytes = new Uint8Array(await crypto.subtle.exportKey('raw', asKeyPair.publicKey));
+  const uaPublicKey = await crypto.subtle.importKey(
+    'raw',
+    uaPublicBytes,
+    { name: 'ECDH', namedCurve: 'P-256' },
+    false,
+    []
+  );
+  const ecdhSecret = new Uint8Array(
+    await crypto.subtle.deriveBits({ name: 'ECDH', public: uaPublicKey }, asKeyPair.privateKey, 256)
+  );
+
+  const salt = new Uint8Array(16);
+  crypto.getRandomValues(salt);
+
+  const prkKey = await hkdfExtract(authSecretBytes, ecdhSecret);
+  const keyInfo = concatBytes(textEncoder.encode('WebPush: info\0'), uaPublicBytes, asPublicBytes);
+  const ikm = await hkdfExpand(prkKey, keyInfo, 32);
+
+  const prk = await hkdfExtract(salt, ikm);
+  const cek = await hkdfExpand(prk, textEncoder.encode('Content-Encoding: aes128gcm\0'), 16);
+  const nonce = await hkdfExpand(prk, textEncoder.encode('Content-Encoding: nonce\0'), 12);
+
+  const plaintextBytes = textEncoder.encode(payloadString);
+  const paddedPlaintext = concatBytes(plaintextBytes, new Uint8Array([0x02]));
+  const aesKey = await crypto.subtle.importKey('raw', cek, { name: 'AES-GCM' }, false, ['encrypt']);
+  const ciphertext = new Uint8Array(
+    await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce, tagLength: 128 }, aesKey, paddedPlaintext)
+  );
+
+  const rsBytes = new Uint8Array([0x00, 0x00, 0x10, 0x00]); // 4096 bytes record size
+  const idLenByte = new Uint8Array([asPublicBytes.length]);
+  return concatBytes(salt, rsBytes, idLenByte, asPublicBytes, ciphertext);
+}
+
+async function sendWebPushToSubscription(env, sub, payloadObj, { ttl = 86400, urgency = 'high' } = {}) {
+  let endpointUrl;
+  try {
+    endpointUrl = new URL(String(sub.endpoint || ''));
+    if (endpointUrl.protocol !== 'https:') throw new Error('Protocolo no HTTPS');
+  } catch {
+    return { ok: false, status: 0, gone: true };
+  }
+
+  const vapidKeys = await getOrCreateVapidKeys(env);
+  const authHeader = await buildVapidAuthHeader(endpointUrl.toString(), vapidKeys);
+  const bodyBytes = await encryptWebPushPayload(JSON.stringify(payloadObj), sub.p256dh, sub.auth);
+
+  const res = await fetch(endpointUrl.toString(), {
+    method: 'POST',
+    headers: {
+      Authorization: authHeader,
+      'Content-Type': 'application/octet-stream',
+      'Content-Encoding': 'aes128gcm',
+      TTL: String(Math.max(60, Math.min(2419200, Number(ttl) || 86400))),
+      Urgency: urgency,
+    },
+    body: bodyBytes,
+  });
+
+  if (res.status === 404 || res.status === 410) {
+    await env.DB.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').bind(sub.endpoint).run();
+    return { ok: false, status: res.status, gone: true };
+  }
+  return { ok: res.ok, status: res.status, gone: false };
+}
+
+function chileLocalToUtcMs(fechaIso, horaStr = '19:30') {
+  const dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(fechaIso || '').slice(0, 10));
+  if (!dm) return null;
+  const hm = /^(\d{1,2}):(\d{2})/.exec(String(horaStr || '').trim());
+  const y = Number(dm[1]);
+  const m = Number(dm[2]);
+  const d = Number(dm[3]);
+  const hh = hm ? Number(hm[1]) : 19;
+  const mm = hm ? Number(hm[2]) : 30;
+  let guess = Date.UTC(y, m - 1, d, hh, mm, 0, 0);
+  const fmt = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Santiago',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  });
+  for (let i = 0; i < 3; i += 1) {
+    const parts = Object.fromEntries(fmt.formatToParts(new Date(guess)).map((p) => [p.type, p.value]));
+    const shownUtc = Date.UTC(
+      Number(parts.year),
+      Number(parts.month) - 1,
+      Number(parts.day),
+      Number(parts.hour === '24' ? '0' : parts.hour),
+      Number(parts.minute),
+      0,
+      0
+    );
+    const targetUtc = Date.UTC(y, m - 1, d, hh, mm, 0, 0);
+    const diff = targetUtc - shownUtc;
+    if (diff === 0) break;
+    guess += diff;
+  }
+  return guess;
+}
+
+function formatChileDateShort(fechaIso) {
+  const dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(fechaIso || '').slice(0, 10));
+  if (!dm) return String(fechaIso || '');
+  const dt = new Date(Date.UTC(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3]), 12, 0, 0));
+  return `${SHORT_WEEKDAYS_ES[dt.getUTCDay()]} ${Number(dm[3])} ${SHORT_MONTHS_ES[Number(dm[2]) - 1]}`;
+}
+
+function effectiveEventHora(sourceType, item) {
+  const hm = /^(\d{1,2}):(\d{2})/.exec(String(item?.hora || '').trim());
+  if (hm) return `${hm[1].padStart(2, '0')}:${hm[2]}`;
+  if (sourceType === 'reunion') {
+    return item?.tipo_reunion === 'entre_semana' ? '19:30' : '16:00';
+  }
+  const dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(item?.fecha || '').slice(0, 10));
+  if (dm) {
+    const day = new Date(Date.UTC(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3]), 12, 0, 0)).getUTCDay();
+    if (day === 0) return '11:00';
+  }
+  return '16:00';
+}
+
+function normalizeRoleSlug(text) {
+  return String(text || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48);
+}
+
+async function loadActiveUsersLookup(env) {
+  const { results } = await env.DB.prepare(
+    'SELECT id, nombre, apellido, login_key FROM usuarios WHERE activo = 1'
+  ).all();
+  const byId = new Map();
+  const byLoginKey = new Map();
+  for (const r of results || []) {
+    const id = Number(r.id);
+    byId.set(id, { id, nombre: r.nombre, apellido: r.apellido, loginKey: r.login_key });
+    if (r.login_key) byLoginKey.set(String(r.login_key), id);
+  }
+  return { byId, byLoginKey };
+}
+
+function resolveAssigneeUserId(rawUserId, rawName, userLookup) {
+  const id = asPositiveIntOrNull(rawUserId);
+  if (id && userLookup.byId.has(id)) return id;
+  if (rawName) {
+    const key = buildLoginKey(rawName, '');
+    if (key && userLookup.byLoginKey.has(key)) {
+      return userLookup.byLoginKey.get(key);
+    }
+  }
+  return null;
+}
+
+function extractReunionAssignments(reunion, userLookup) {
+  if (!reunion || typeof reunion !== 'object') return [];
+  const entries = [];
+  const seen = new Set();
+  const push = (userId, roleKey, roleLabel) => {
+    if (!userId || !roleKey) return;
+    const sig = `${userId}::${roleKey}`;
+    if (seen.has(sig)) return;
+    seen.add(sig);
+    entries.push({ userId, roleKey, roleLabel: String(roleLabel || 'Asignación').trim() });
+  };
+
+  for (const row of reunion.asignaciones || []) {
+    if (!row || typeof row !== 'object') continue;
+    const parte = String(row.parte || '').trim() || 'Asignación';
+    const slug = normalizeRoleSlug(parte) || 'parte';
+    const uid = resolveAssigneeUserId(row.usuario_id, row.persona, userLookup);
+    if (uid) push(uid, `asig:${slug}`, parte);
+    const aid = resolveAssigneeUserId(row.ayudante_usuario_id, row.ayudante, userLookup);
+    if (aid) push(aid, `ayud:${slug}`, `${parte} (ayudante)`);
+  }
+
+  for (const row of reunion.interpretes || []) {
+    if (!row || typeof row !== 'object') continue;
+    const parte = String(row.parte || '').trim();
+    const label = parte ? `Intérprete · ${parte}` : 'Intérprete';
+    const slug = normalizeRoleSlug(parte) || 'general';
+    const uid = resolveAssigneeUserId(row.usuario_id, row.persona, userLookup);
+    if (uid) push(uid, `int:${slug}`, label);
+    const aid = resolveAssigneeUserId(row.ayudante_usuario_id, row.ayudante, userLookup);
+    if (aid) push(aid, `int_ayud:${slug}`, `${label} (apoyo)`);
+  }
+
+  if (reunion.tipo_reunion !== 'entre_semana') {
+    const speakerId = resolveAssigneeUserId(reunion.discurso_orador_usuario_id, reunion.discurso_orador, userLookup);
+    if (speakerId) push(speakerId, 'discurso', 'Discurso público');
+  }
+
+  const eq = reunion.equipo_tecnico && typeof reunion.equipo_tecnico === 'object' ? reunion.equipo_tecnico : {};
+  const vzId = resolveAssigneeUserId(
+    eq.video_usuario_id || eq.audio_zoom_usuario_id,
+    eq.video || eq.audio_zoom,
+    userLookup
+  );
+  if (vzId) push(vzId, 'video_zoom', 'Video / Zoom');
+
+  const acomId = resolveAssigneeUserId(eq.acomodador_usuario_id, eq.acomodador, userLookup);
+  if (acomId) push(acomId, 'acomodador', 'Acomodador / apoyo');
+
+  return entries;
+}
+
+function extractSalidaAssignments(salida, userLookup) {
+  if (!salida || typeof salida !== 'object') return [];
+  const uid = resolveAssigneeUserId(salida.encargado_usuario_id, salida.encargado, userLookup);
+  if (!uid) return [];
+  const tipoLabel =
+    salida.tipo === 'zoom_cartas'
+      ? 'Capitán · Cartas y llamadas (Zoom)'
+      : salida.tipo === 'datos_sordos'
+        ? 'Capitán · Datos sordos'
+        : 'Capitán de predicación';
+  return [{ userId: uid, roleKey: 'capitan', roleLabel: tipoLabel }];
+}
+
+function buildAssignmentNotificationContent({ momento, sourceType, item, roles }) {
+  const sourceLabel = sourceType === 'reunion' ? 'Reunión' : 'Predicación';
+  const fechaCorta = formatChileDateShort(item.fecha);
+  const horaRaw = String(item.hora || '').trim();
+  const horaTxt = horaRaw ? ` · ${horaRaw}` : '';
+  const rolesTxt = roles.join(' · ');
+  const puntoRaw = sourceType === 'salida' ? String(item.punto_encuentro || '').trim() : '';
+  const puntoExtra =
+    puntoRaw && !/^(por definir|sin definir|pendiente)$/i.test(puntoRaw) ? ` (${puntoRaw})` : '';
+
+  let titulo = '';
+  let cuerpo = '';
+  let ttl = 86400;
+  let urgency = 'normal';
+
+  if (momento === 'assigned') {
+    titulo = `Nueva asignación · ${sourceLabel}`;
+    cuerpo = `${fechaCorta}${horaTxt} — ${rolesTxt}${puntoExtra}`;
+    ttl = 86400 * 3;
+    urgency = 'high';
+  } else if (momento === 'week_before') {
+    titulo = `En 1 semana · ${sourceLabel}`;
+    cuerpo = `${fechaCorta}${horaTxt} — ${rolesTxt}${puntoExtra}`;
+    ttl = 86400 * 2;
+    urgency = 'normal';
+  } else if (momento === 'day_before') {
+    titulo = `Mañana · ${sourceLabel}`;
+    cuerpo = `${fechaCorta}${horaTxt} — ${rolesTxt}${puntoExtra}`;
+    ttl = 3600 * 18;
+    urgency = 'high';
+  } else {
+    titulo = `En 1 hora · ${sourceLabel}`;
+    cuerpo = `Hoy${horaTxt || ` · ${effectiveEventHora(sourceType, item)}`} — ${rolesTxt}${puntoExtra}`;
+    ttl = 3600;
+    urgency = 'high';
+  }
+
+  return {
+    titulo: titulo.slice(0, 140),
+    cuerpo: cuerpo.slice(0, 320),
+    route: sourceType === 'reunion' ? 'predicacion:reuniones' : 'predicacion:salidas',
+    ttl,
+    urgency,
+  };
+}
+
+async function recordAndQueueNotification(env, jobList, notif) {
+  const nowIso = new Date().toISOString();
+  const insertRes = await env.DB.prepare(
+    `INSERT OR IGNORE INTO notificaciones_usuario
+      (usuario_id, dedupe_key, momento, source_type, source_id, titulo, cuerpo, fecha_evento, hora_evento, route, leida, push_enviado, created_at, read_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, '')`
+  )
+    .bind(
+      Number(notif.usuarioId),
+      String(notif.dedupeKey),
+      String(notif.momento),
+      String(notif.sourceType),
+      String(notif.sourceId),
+      String(notif.titulo),
+      String(notif.cuerpo),
+      String(notif.fechaEvento || ''),
+      String(notif.horaEvento || ''),
+      String(notif.route || 'predicacion'),
+      nowIso
+    )
+    .run();
+
+  const inserted = Number(insertRes?.meta?.changes || 0) > 0;
+  if (!inserted) return false;
+
+  jobList.push({
+    usuarioId: Number(notif.usuarioId),
+    dedupeKey: String(notif.dedupeKey),
+    ttl: notif.ttl || 86400,
+    urgency: notif.urgency || 'high',
+    payload: {
+      title: notif.titulo,
+      body: notif.cuerpo,
+      tag: `so-${notif.momento}-${notif.sourceType}-${notif.sourceId}`,
+      momento: notif.momento,
+      sourceType: notif.sourceType,
+      sourceId: notif.sourceId,
+      route: notif.route,
+      url:
+        notif.route === 'predicacion:reuniones'
+          ? 'https://senasosorno.cl/#predicacion?section=reuniones'
+          : 'https://senasosorno.cl/#predicacion',
+    },
+  });
+  return true;
+}
+
+async function deliverPushJobs(env, pushJobs) {
+  if (!Array.isArray(pushJobs) || !pushJobs.length) return { sent: 0, failed: 0, gone: 0, totalDevices: 0 };
+  await ensureNotificationTables(env);
+  const byUser = new Map();
+  for (const job of pushJobs) {
+    if (!byUser.has(job.usuarioId)) byUser.set(job.usuarioId, []);
+    byUser.get(job.usuarioId).push(job);
+  }
+
+  let sent = 0;
+  let failed = 0;
+  let gone = 0;
+  let totalDevices = 0;
+
+  for (const [uid, jobs] of byUser.entries()) {
+    const { results: subs } = await env.DB.prepare(
+      'SELECT id, endpoint, p256dh, auth FROM push_subscriptions WHERE usuario_id = ?'
+    )
+      .bind(uid)
+      .all();
+    if (!subs || !subs.length) continue;
+
+    for (const job of jobs) {
+      totalDevices += subs.length;
+      const results = await Promise.allSettled(
+        subs.map((sub) =>
+          sendWebPushToSubscription(env, sub, job.payload, { ttl: job.ttl, urgency: job.urgency })
+        )
+      );
+      let anyDelivered = false;
+      for (const r of results) {
+        if (r.status === 'fulfilled') {
+          if (r.value.ok) {
+            sent += 1;
+            anyDelivered = true;
+          } else {
+            failed += 1;
+            if (r.value.gone) gone += 1;
+          }
+        } else {
+          failed += 1;
+        }
+      }
+      if (anyDelivered && job.dedupeKey) {
+        await env.DB.prepare('UPDATE notificaciones_usuario SET push_enviado = 1 WHERE dedupe_key = ?')
+          .bind(job.dedupeKey)
+          .run()
+          .catch(() => {});
+      }
+    }
+  }
+  return { sent, failed, gone, totalDevices };
+}
+
+function schedulePushJobsDelivery(env, pushJobs, ctx) {
+  if (!pushJobs || !pushJobs.length) return;
+  const task = deliverPushJobs(env, pushJobs).catch((err) => {
+    console.error('deliverPushJobs error:', err instanceof Error ? err.message : String(err));
+  });
+  if (ctx && typeof ctx.waitUntil === 'function') {
+    ctx.waitUntil(task);
+  }
+}
+
+async function notifyNewAssignmentsDiff(env, { reuniones = [], salidas = [] } = {}) {
+  await ensureNotificationTables(env);
+  const userLookup = await loadActiveUsersLookup(env);
+  const nowMs = Date.now();
+  const pushJobs = [];
+
+  const processPairs = async (sourceType, pairs, extractor) => {
+    for (const { prev, next } of pairs) {
+      if (!next || next.estado !== 'programada') continue;
+      const effHora = effectiveEventHora(sourceType, next);
+      const eventMs = chileLocalToUtcMs(next.fecha, effHora);
+      if (!eventMs || eventMs <= nowMs) continue;
+
+      const prevEntries = prev && prev.estado === 'programada' ? extractor(prev, userLookup) : [];
+      const prevSet = new Set(prevEntries.map((e) => `${e.userId}::${e.roleKey}`));
+      const nextEntries = extractor(next, userLookup);
+
+      const newByUser = new Map();
+      for (const e of nextEntries) {
+        if (prevSet.has(`${e.userId}::${e.roleKey}`)) continue;
+        if (!newByUser.has(e.userId)) newByUser.set(e.userId, []);
+        newByUser.get(e.userId).push(e);
+      }
+
+      for (const [uid, added] of newByUser.entries()) {
+        const sortedKeys = added.map((a) => a.roleKey).sort();
+        const roleLabels = added.map((a) => a.roleLabel);
+        const content = buildAssignmentNotificationContent({
+          momento: 'assigned',
+          sourceType,
+          item: next,
+          roles: roleLabels,
+        });
+        await recordAndQueueNotification(env, pushJobs, {
+          usuarioId: uid,
+          dedupeKey: `assigned:${sourceType}:${next.id}:u${uid}:${sortedKeys.join('+')}`,
+          momento: 'assigned',
+          sourceType,
+          sourceId: String(next.id),
+          titulo: content.titulo,
+          cuerpo: content.cuerpo,
+          fechaEvento: String(next.fecha || ''),
+          horaEvento: String(next.hora || effHora),
+          route: content.route,
+          ttl: content.ttl,
+          urgency: content.urgency,
+        });
+      }
+    }
+  };
+
+  await processPairs('reunion', reuniones, extractReunionAssignments);
+  await processPairs('salida', salidas, extractSalidaAssignments);
+  return pushJobs;
+}
+
+async function runScheduledNotifications(env, nowMs = Date.now()) {
+  await ensureNotificationTables(env);
+
+  // 1. Auto-marcar reuniones pasadas en horario de Chile
+  const todayCl = todayChileIsoDate();
+  const { results: rawReuniones } = await env.DB.prepare(
+    "SELECT id, fecha, estado, data_json FROM reuniones WHERE estado = 'programada'"
+  ).all();
+  const autoCompleteStmts = [];
+  const activeReuniones = [];
+  const autoNowIso = new Date(nowMs).toISOString();
+
+  for (const row of rawReuniones || []) {
+    let obj;
+    try {
+      obj = JSON.parse(row.data_json);
+    } catch {
+      continue;
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(String(obj.fecha || '')) && obj.fecha < todayCl) {
+      obj.estado = 'realizada';
+      obj.fecha_actualizacion = autoNowIso;
+      autoCompleteStmts.push(
+        env.DB.prepare('UPDATE reuniones SET estado = ?, data_json = ?, updated_at = ? WHERE id = ?').bind(
+          'realizada',
+          JSON.stringify(obj),
+          autoNowIso,
+          String(obj.id)
+        )
+      );
+    } else {
+      activeReuniones.push(obj);
+    }
+  }
+  if (autoCompleteStmts.length) {
+    await runBatchedStatements(env.DB, autoCompleteStmts, 40);
+    await bumpDatasetRevision(env);
+  }
+
+  // 2. Cargar salidas programadas y directorio de usuarios activos
+  const [{ results: rawSalidas }, userLookup] = await Promise.all([
+    env.DB.prepare("SELECT id, fecha, estado, data_json FROM salidas WHERE estado = 'programada'").all(),
+    loadActiveUsersLookup(env),
+  ]);
+  const activeSalidas = [];
+  for (const row of rawSalidas || []) {
+    try {
+      const obj = JSON.parse(row.data_json);
+      if (obj && obj.estado === 'programada') activeSalidas.push(obj);
+    } catch {}
+  }
+
+  // 3. Cargar avisos 'assigned' recientes (últimas 8h) para evitar doble aviso inmediato
+  const eightHoursAgoIso = new Date(nowMs - 8 * 3600 * 1000).toISOString();
+  const { results: recentAssignedRows } = await env.DB.prepare(
+    "SELECT usuario_id, source_type, source_id, created_at FROM notificaciones_usuario WHERE momento = 'assigned' AND created_at >= ?"
+  )
+    .bind(eightHoursAgoIso)
+    .all();
+  const recentAssignedMap = new Map();
+  for (const r of recentAssignedRows || []) {
+    const key = `${r.source_type}:${r.source_id}:u${r.usuario_id}`;
+    const ts = Date.parse(r.created_at) || 0;
+    if (!recentAssignedMap.has(key) || ts > recentAssignedMap.get(key)) {
+      recentAssignedMap.set(key, ts);
+    }
+  }
+
+  const pushJobs = [];
+  const HOUR_MS = 3600 * 1000;
+  const DAY_MS = 24 * HOUR_MS;
+  const WEEK_MS = 7 * DAY_MS;
+
+  const evaluateEvents = async (sourceType, list, extractor) => {
+    for (const item of list) {
+      const effHora = effectiveEventHora(sourceType, item);
+      const eventMs = chileLocalToUtcMs(item.fecha, effHora);
+      if (!eventMs || eventMs <= nowMs) continue;
+
+      const momentDefs = [
+        {
+          momento: 'week_before',
+          startMs: eventMs - WEEK_MS,
+          endMs: eventMs - WEEK_MS + 6 * HOUR_MS,
+          minGapAfterAssignedMs: 6 * HOUR_MS,
+        },
+        {
+          momento: 'day_before',
+          startMs: eventMs - DAY_MS,
+          endMs: Math.min(eventMs - DAY_MS + 6 * HOUR_MS, eventMs - 2 * HOUR_MS),
+          minGapAfterAssignedMs: 3 * HOUR_MS,
+        },
+        {
+          momento: 'hour_before',
+          startMs: eventMs - 65 * 60 * 1000,
+          endMs: eventMs - 15 * 60 * 1000,
+          minGapAfterAssignedMs: 45 * 60 * 1000,
+        },
+      ];
+
+      const activeMoments = momentDefs.filter((m) => nowMs >= m.startMs && nowMs <= m.endMs);
+      if (!activeMoments.length) continue;
+
+      const entries = extractor(item, userLookup);
+      const rolesByUser = new Map();
+      for (const e of entries) {
+        if (!rolesByUser.has(e.userId)) rolesByUser.set(e.userId, []);
+        rolesByUser.get(e.userId).push(e.roleLabel);
+      }
+
+      for (const m of activeMoments) {
+        for (const [uid, roles] of rolesByUser.entries()) {
+          const assignedTs = recentAssignedMap.get(`${sourceType}:${item.id}:u${uid}`) || 0;
+          if (assignedTs && nowMs - assignedTs < m.minGapAfterAssignedMs) {
+            continue;
+          }
+          const content = buildAssignmentNotificationContent({
+            momento: m.momento,
+            sourceType,
+            item,
+            roles,
+          });
+          await recordAndQueueNotification(env, pushJobs, {
+            usuarioId: uid,
+            dedupeKey: `${m.momento}:${sourceType}:${item.id}:${item.fecha}T${effHora}:u${uid}`,
+            momento: m.momento,
+            sourceType,
+            sourceId: String(item.id),
+            titulo: content.titulo,
+            cuerpo: content.cuerpo,
+            fechaEvento: String(item.fecha || ''),
+            horaEvento: String(item.hora || effHora),
+            route: content.route,
+            ttl: content.ttl,
+            urgency: content.urgency,
+          });
+        }
+      }
+    }
+  };
+
+  await evaluateEvents('reunion', activeReuniones, extractReunionAssignments);
+  await evaluateEvents('salida', activeSalidas, extractSalidaAssignments);
+
+  const delivery = await deliverPushJobs(env, pushJobs);
+
+  // 4. Limpieza de notificaciones con más de 90 días
+  const cutoffIso = new Date(nowMs - 90 * DAY_MS).toISOString();
+  await env.DB.prepare('DELETE FROM notificaciones_usuario WHERE created_at < ?').bind(cutoffIso).run();
+
+  return {
+    checkedReuniones: activeReuniones.length,
+    checkedSalidas: activeSalidas.length,
+    autoCompletedReuniones: autoCompleteStmts.length,
+    queued: pushJobs.length,
+    delivery,
+  };
+}
+
+async function handleGetVapidPublicKey(env, origin) {
+  await ensureNotificationTables(env);
+  const vapid = await getOrCreateVapidKeys(env);
+  return jsonResponse({ publicKey: vapid.publicKeyB64 }, 200, origin);
+}
+
+async function handleSubscribePush(request, env, session, origin) {
+  await ensureNotificationTables(env);
+  const body = await readJsonBody(request);
+  const sub = body.subscription && typeof body.subscription === 'object' ? body.subscription : body;
+  const endpoint = String(sub.endpoint ?? '').trim();
+  const p256dh = String(sub.keys?.p256dh ?? sub.p256dh ?? '').trim();
+  const auth = String(sub.keys?.auth ?? sub.auth ?? '').trim();
+  const deviceLabel = String(body.deviceLabel ?? '').trim().slice(0, 120);
+  const userAgent = String(request.headers.get('User-Agent') || '').slice(0, 240);
+
+  if (!/^https:\/\/\S+$/i.test(endpoint) || endpoint.length > 1500) {
+    return jsonResponse({ error: 'Endpoint de notificación push inválido.' }, 400, origin);
+  }
+  try {
+    const pubBytes = fromBase64Url(p256dh);
+    const authBytes = fromBase64Url(auth);
+    if (pubBytes.length !== 65 || pubBytes[0] !== 0x04 || authBytes.length !== 16) {
+      throw new Error('Claves inválidas');
+    }
+  } catch {
+    return jsonResponse({ error: 'Claves de cifrado Web Push inválidas.' }, 400, origin);
+  }
+
+  const now = new Date().toISOString();
+  await env.DB.prepare(
+    `INSERT OR REPLACE INTO push_subscriptions
+      (usuario_id, endpoint, p256dh, auth, device_label, user_agent, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, COALESCE((SELECT created_at FROM push_subscriptions WHERE endpoint = ?), ?), ?)`
+  )
+    .bind(Number(session.uid), endpoint, p256dh, auth, deviceLabel, userAgent, endpoint, now, now)
+    .run();
+
+  const countRow = await env.DB.prepare('SELECT COUNT(*) AS cnt FROM push_subscriptions WHERE usuario_id = ?')
+    .bind(Number(session.uid))
+    .first();
+
+  return jsonResponse(
+    { ok: true, subscriptionCount: Number(countRow?.cnt || 1) },
+    200,
+    origin
+  );
+}
+
+async function handleUnsubscribePush(request, env, session, origin) {
+  await ensureNotificationTables(env);
+  const body = await readJsonBody(request);
+  const endpoint = String(body.endpoint ?? '').trim();
+  if (endpoint) {
+    await env.DB.prepare('DELETE FROM push_subscriptions WHERE endpoint = ? AND usuario_id = ?')
+      .bind(endpoint, Number(session.uid))
+      .run();
+  } else {
+    await env.DB.prepare('DELETE FROM push_subscriptions WHERE usuario_id = ?').bind(Number(session.uid)).run();
+  }
+  const countRow = await env.DB.prepare('SELECT COUNT(*) AS cnt FROM push_subscriptions WHERE usuario_id = ?')
+    .bind(Number(session.uid))
+    .first();
+  return jsonResponse({ ok: true, subscriptionCount: Number(countRow?.cnt || 0) }, 200, origin);
+}
+
+async function handleListNotifications(env, session, origin) {
+  await ensureNotificationTables(env);
+  const uid = Number(session.uid);
+  const [listRes, subCountRow, vapid] = await Promise.all([
+    env.DB.prepare(
+      `SELECT id, momento, source_type, source_id, titulo, cuerpo, fecha_evento, hora_evento, route, leida, push_enviado, created_at, read_at
+       FROM notificaciones_usuario
+       WHERE usuario_id = ?
+       ORDER BY id DESC
+       LIMIT 50`
+    )
+      .bind(uid)
+      .all(),
+    env.DB.prepare('SELECT COUNT(*) AS cnt FROM push_subscriptions WHERE usuario_id = ?').bind(uid).first(),
+    getOrCreateVapidKeys(env),
+  ]);
+
+  const items = (listRes.results || []).map((r) => ({
+    id: Number(r.id),
+    momento: r.momento,
+    source_type: r.source_type,
+    source_id: r.source_id,
+    titulo: r.titulo,
+    cuerpo: r.cuerpo,
+    fecha_evento: r.fecha_evento || '',
+    hora_evento: r.hora_evento || '',
+    route: r.route || 'predicacion',
+    leida: Boolean(Number(r.leida)),
+    push_enviado: Boolean(Number(r.push_enviado)),
+    created_at: r.created_at,
+    read_at: r.read_at || '',
+  }));
+  const unreadCount = items.filter((it) => !it.leida).length;
+  return jsonResponse(
+    {
+      items,
+      unreadCount,
+      subscriptionCount: Number(subCountRow?.cnt || 0),
+      vapidPublicKey: vapid.publicKeyB64,
+    },
+    200,
+    origin
+  );
+}
+
+async function handleMarkNotificationsRead(request, env, session, origin) {
+  await ensureNotificationTables(env);
+  const body = await readJsonBody(request);
+  const uid = Number(session.uid);
+  const now = new Date().toISOString();
+
+  if (body.all) {
+    await env.DB.prepare('UPDATE notificaciones_usuario SET leida = 1, read_at = ? WHERE usuario_id = ? AND leida = 0')
+      .bind(now, uid)
+      .run();
+  } else if (body.id) {
+    await env.DB.prepare('UPDATE notificaciones_usuario SET leida = 1, read_at = ? WHERE id = ? AND usuario_id = ?')
+      .bind(now, Number(body.id), uid)
+      .run();
+  } else {
+    return jsonResponse({ error: 'Indica un id o all: true.' }, 400, origin);
+  }
+
+  const unreadRow = await env.DB.prepare(
+    'SELECT COUNT(*) AS cnt FROM notificaciones_usuario WHERE usuario_id = ? AND leida = 0'
+  )
+    .bind(uid)
+    .first();
+  return jsonResponse({ ok: true, unreadCount: Number(unreadRow?.cnt || 0) }, 200, origin);
+}
+
+async function handleSendTestNotification(env, session, origin) {
+  await ensureNotificationTables(env);
+  const uid = Number(session.uid);
+  const testJob = [];
+  const testId = `test-${Date.now()}`;
+  await recordAndQueueNotification(env, testJob, {
+    usuarioId: uid,
+    dedupeKey: `test:u${uid}:${testId}`,
+    momento: 'test',
+    sourceType: 'reunion',
+    sourceId: testId,
+    titulo: 'Notificaciones activas · Señas Osorno',
+    cuerpo: 'Recibirás avisos al asignarte una parte, 1 semana antes, el día antes y 1 hora antes.',
+    fechaEvento: todayChileIsoDate(),
+    horaEvento: '',
+    route: 'predicacion:reuniones',
+    ttl: 3600,
+    urgency: 'high',
+  });
+  const delivery = await deliverPushJobs(env, testJob);
+  return jsonResponse({ ok: true, ...delivery }, 200, origin);
+}
+
 export default {
-  async fetch(request, env) {
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(
+      runScheduledNotifications(env, Date.now()).catch((err) => {
+        console.error(
+          JSON.stringify({
+            message: 'worker_scheduled_error',
+            cron: controller?.cron || '',
+            error: err instanceof Error ? err.message : String(err),
+          })
+        );
+      })
+    );
+  },
+
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const origin = request.headers.get('Origin') || '';
 
@@ -2368,6 +3368,54 @@ export default {
         return jsonResponse(dataset, 200, origin, { ETag: etag });
       }
 
+      if (request.method === 'GET' && path === '/api/notifications/vapid-public-key') {
+        const session = await getAuthenticatedSession(request, env);
+        if (!session || !session.uid) {
+          return jsonResponse({ error: 'Inicia sesión con tu cuenta personal para activar notificaciones.' }, 401, origin);
+        }
+        return await handleGetVapidPublicKey(env, origin);
+      }
+
+      if (request.method === 'POST' && path === '/api/notifications/subscribe') {
+        const session = await getAuthenticatedSession(request, env);
+        if (!session || !session.uid) {
+          return jsonResponse({ error: 'Inicia sesión con tu cuenta personal para activar notificaciones.' }, 401, origin);
+        }
+        return await handleSubscribePush(request, env, session, origin);
+      }
+
+      if (request.method === 'POST' && path === '/api/notifications/unsubscribe') {
+        const session = await getAuthenticatedSession(request, env);
+        if (!session || !session.uid) {
+          return jsonResponse({ error: 'Inicia sesión con tu cuenta personal.' }, 401, origin);
+        }
+        return await handleUnsubscribePush(request, env, session, origin);
+      }
+
+      if (request.method === 'GET' && path === '/api/notifications') {
+        const session = await getAuthenticatedSession(request, env);
+        if (!session || !session.uid) {
+          return jsonResponse({ error: 'Inicia sesión con tu cuenta personal para ver notificaciones.' }, 401, origin);
+        }
+        return await handleListNotifications(env, session, origin);
+      }
+
+      if (request.method === 'POST' && path === '/api/notifications/read') {
+        const session = await getAuthenticatedSession(request, env);
+        if (!session || !session.uid) {
+          return jsonResponse({ error: 'Inicia sesión con tu cuenta personal.' }, 401, origin);
+        }
+        return await handleMarkNotificationsRead(request, env, session, origin);
+      }
+
+      if (request.method === 'POST' && path === '/api/notifications/test') {
+        const session = await getAuthenticatedSession(request, env);
+        if (!session || !session.uid) {
+          return jsonResponse({ error: 'Inicia sesión con tu cuenta personal.' }, 401, origin);
+        }
+        return await handleSendTestNotification(env, session, origin);
+      }
+
       if (request.method === 'GET' && path === '/api/proposals') {
         const session = await getAuthenticatedSession(request, env);
         if (!session || !session.uid) {
@@ -2391,7 +3439,7 @@ export default {
         if (session.role !== 'admin') {
           return jsonResponse({ error: 'Solo el administrador puede confirmar cambios pendientes.' }, 403, origin);
         }
-        return await handleApproveProposal(approveProposalMatch[1], request, env, session, origin);
+        return await handleApproveProposal(approveProposalMatch[1], request, env, session, origin, ctx);
       }
 
       const rejectProposalMatch = /^\/api\/admin\/proposals\/(\d+)\/reject$/.exec(path);
@@ -2410,7 +3458,7 @@ export default {
         if (session.role !== 'admin') {
           return jsonResponse({ error: 'Solo los administradores pueden modificar los datos.' }, 403, origin);
         }
-        return await handleSaveDataset(request, env, session, origin);
+        return await handleSaveDataset(request, env, session, origin, ctx);
       }
 
       if (request.method === 'POST' && path === '/api/admin/group-code') {

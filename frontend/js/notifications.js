@@ -1,0 +1,921 @@
+/**
+ * Sistema de notificaciones de asignaciones (Señas Osorno):
+ * - 4 momentos automáticos por asignación: al ingresarse, 1 semana antes (si aplica),
+ *   el día antes y 1 hora antes.
+ * - Web Push real en segundo plano (Android APK/TWA, Chrome, Edge, Firefox, Safari)
+ *   mediante ./push-sw.js (sin caché PWA) + VAPID + cifrado RFC 8291.
+ * - Respaldo de notificación nativa de escritorio (Notification API) y bandeja interna
+ *   en D1 para cualquier dispositivo (Windows .exe, Linux Flatpak, navegador).
+ */
+
+import { getUiMode, renderVisualScheduleStrip } from './accessibility.js';
+import {
+  fetchUserNotifications,
+  fetchVapidPublicKey,
+  isCloudBackendEnabled,
+  markUserNotificationsRead,
+  sendTestPushNotification,
+  subscribePushDevice,
+  unsubscribePushDevice,
+} from './cloudApi.js';
+import { closeModal, openModal, showToast } from './components.js';
+import { icon } from './icons.js';
+import { state } from './state.js';
+import { clearNode, el } from './utils.js';
+
+const OPTIN_DISMISSED_KEY = 'senas_osorno_notif_optin_dismissed_v1';
+const SEEN_LOCAL_IDS_KEY = 'senas_osorno_notif_seen_ids_v1';
+const PUSH_SW_PATH = './push-sw.js';
+const POLL_INTERVAL_MS = 4 * 60 * 1000; // 4 minutos mientras la app está abierta
+
+const MOMENTO_META = {
+  assigned: {
+    label: 'Nueva asignación',
+    shortLabel: 'Al asignar',
+    badgeClass: 'badge-info',
+    iconName: 'bell',
+    symbol: '!',
+  },
+  week_before: {
+    label: 'En 1 semana',
+    shortLabel: '1 semana',
+    badgeClass: 'badge-neutral',
+    iconName: 'calendar',
+    symbol: '7D',
+  },
+  day_before: {
+    label: 'Mañana',
+    shortLabel: '1 día',
+    badgeClass: 'badge-warning',
+    iconName: 'calendar',
+    symbol: '1D',
+  },
+  hour_before: {
+    label: 'En 1 hora',
+    shortLabel: '1 hora',
+    badgeClass: 'badge-success',
+    iconName: 'clock',
+    symbol: '1H',
+  },
+  test: {
+    label: 'Prueba',
+    shortLabel: 'Prueba',
+    badgeClass: 'badge-success',
+    iconName: 'checkCircle',
+    symbol: '✓',
+  },
+};
+
+const listeners = new Set();
+let pollTimer = null;
+let focusBound = false;
+let swMessageBound = false;
+let lastPollAt = 0;
+
+const notifState = {
+  items: [],
+  unreadCount: 0,
+  subscriptionCount: 0,
+  vapidPublicKey: '',
+  deviceSubscribed: false,
+  permission: 'default',
+  loading: false,
+  initialized: false,
+};
+
+function emitChange() {
+  const snap = getNotificationsSnapshot();
+  for (const fn of Array.from(listeners)) {
+    try {
+      fn(snap);
+    } catch {
+      // Ignorar errores de suscriptores
+    }
+  }
+}
+
+export function getNotificationsSnapshot() {
+  return {
+    ...notifState,
+    items: [...notifState.items],
+  };
+}
+
+export function subscribeNotificationsState(fn) {
+  if (typeof fn !== 'function') return () => {};
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
+
+function hasPersonalCloudAccount() {
+  return Boolean(
+    isCloudBackendEnabled() &&
+      state.auth?.token &&
+      state.auth?.user?.id &&
+      !state.auth?.isGuest
+  );
+}
+
+function urlBase64ToUint8Array(base64String) {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = atob(base64);
+  const out = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; i += 1) {
+    out[i] = rawData.charCodeAt(i);
+  }
+  return out;
+}
+
+function detectDeviceLabel() {
+  const ua = typeof navigator !== 'undefined' ? String(navigator.userAgent || '') : '';
+  if (/Android/i.test(ua)) return 'Android';
+  if (/iPhone|iPad|iPod/i.test(ua)) return 'iOS';
+  if (/SenasOsornoDesktop/i.test(ua) && /Windows/i.test(ua)) return 'App Windows';
+  if (/SenasOsornoDesktop/i.test(ua)) return 'App Linux';
+  if (/Windows/i.test(ua)) return 'Windows';
+  if (/Mac OS X|Macintosh/i.test(ua)) return 'Mac';
+  if (/Linux/i.test(ua)) return 'Linux';
+  return 'Navegador';
+}
+
+export function getPushSupportInfo() {
+  const hasWindow = typeof window !== 'undefined';
+  const hasNotification = hasWindow && 'Notification' in window;
+  const hasServiceWorker = typeof navigator !== 'undefined' && 'serviceWorker' in navigator;
+  const hasPushManager = hasWindow && 'PushManager' in window;
+  const isSecure =
+    hasWindow &&
+    (window.isSecureContext ||
+      window.location?.protocol === 'https:' ||
+      window.location?.hostname === 'localhost' ||
+      window.location?.hostname === '127.0.0.1');
+  const permission = hasNotification ? window.Notification.permission : 'unsupported';
+  return {
+    hasNotification,
+    hasServiceWorker,
+    hasPushManager,
+    canWebPush: Boolean(hasNotification && hasServiceWorker && hasPushManager && isSecure),
+    canLocalNotify: Boolean(hasNotification && isSecure),
+    permission,
+  };
+}
+
+async function getPushServiceWorkerRegistration({ registerIfMissing = false } = {}) {
+  const info = getPushSupportInfo();
+  if (!info.canWebPush) return null;
+
+  const regs = await navigator.serviceWorker.getRegistrations().catch(() => []);
+  const existing = regs.find((r) => {
+    const scriptUrl = r.active?.scriptURL || r.waiting?.scriptURL || r.installing?.scriptURL || '';
+    return /\/push-sw\.js(?:\?.*)?$/i.test(scriptUrl);
+  });
+  if (existing) {
+    existing.update().catch(() => {});
+    return existing;
+  }
+  if (!registerIfMissing) return null;
+  const reg = await navigator.serviceWorker.register(PUSH_SW_PATH, { scope: './' });
+  await navigator.serviceWorker.ready.catch(() => {});
+  return reg;
+}
+
+export async function getLocalPushSubscription() {
+  try {
+    const reg = await getPushServiceWorkerRegistration({ registerIfMissing: false });
+    if (!reg || !reg.pushManager) return null;
+    return await reg.pushManager.getSubscription();
+  } catch {
+    return null;
+  }
+}
+
+function loadSeenLocalIds() {
+  try {
+    const raw = localStorage.getItem(SEEN_LOCAL_IDS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(parsed) ? parsed.map(Number).filter(Boolean) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveSeenLocalIds(set) {
+  try {
+    const list = Array.from(set).slice(-120);
+    localStorage.setItem(SEEN_LOCAL_IDS_KEY, JSON.stringify(list));
+  } catch {
+    // Ignorar cuota de almacenamiento
+  }
+}
+
+function maybeNotifyLocallyForNewUnread(items, hadPreviousSnapshot) {
+  const info = getPushSupportInfo();
+  const seen = loadSeenLocalIds();
+  const unread = (items || []).filter((it) => !it.leida);
+
+  // En la primera carga del dispositivo, registrar existentes para no inundar con historial
+  if (!hadPreviousSnapshot && seen.size === 0) {
+    for (const it of items || []) seen.add(Number(it.id));
+    saveSeenLocalIds(seen);
+    return;
+  }
+
+  const fresh = unread.filter((it) => !seen.has(Number(it.id)));
+  if (!fresh.length) return;
+
+  for (const it of items || []) seen.add(Number(it.id));
+  saveSeenLocalIds(seen);
+
+  // Si este dispositivo NO usa Web Push (p. ej. Windows .exe / Linux Flatpak), disparar Notification API nativa
+  const latest = fresh[0];
+  if (!notifState.deviceSubscribed && info.canLocalNotify && info.permission === 'granted') {
+    try {
+      const n = new window.Notification(latest.titulo || 'Señas Osorno', {
+        body: latest.cuerpo || '',
+        icon: './assets/icon-192.png',
+        tag: `so-local-${latest.id}`,
+      });
+      n.onclick = () => {
+        try {
+          window.focus();
+          navigateFromNotificationItem(latest);
+        } catch {}
+      };
+    } catch {
+      // Algunos webviews restringen new Notification directamente
+    }
+  } else if (hadPreviousSnapshot) {
+    // Aviso discreto en pantalla si llega una asignación mientras está usando la app
+    showToast(`${latest.titulo}: ${latest.cuerpo}`, 'info', 5200);
+  }
+}
+
+let activeNavigateFn = null;
+
+function navigateFromNotificationItem(item) {
+  const isReunion = item?.route === 'predicacion:reuniones' || item?.source_type === 'reunion';
+  state.predicacionPreset = { section: isReunion ? 'reuniones' : 'predicacion' };
+  if (typeof activeNavigateFn === 'function') {
+    activeNavigateFn('predicacion', true);
+  } else if (typeof window !== 'undefined') {
+    window.location.hash = '#predicacion';
+  }
+}
+
+export async function refreshNotificationsInbox({ silent = true } = {}) {
+  const info = getPushSupportInfo();
+  notifState.permission = info.permission;
+
+  if (!hasPersonalCloudAccount()) {
+    notifState.items = [];
+    notifState.unreadCount = 0;
+    notifState.subscriptionCount = 0;
+    notifState.deviceSubscribed = false;
+    notifState.initialized = false;
+    emitChange();
+    return getNotificationsSnapshot();
+  }
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return getNotificationsSnapshot();
+  }
+
+  const hadPrevious = notifState.initialized;
+  notifState.loading = true;
+  if (!silent) emitChange();
+
+  try {
+    const [res, localSub] = await Promise.all([
+      fetchUserNotifications(state.auth.token),
+      getLocalPushSubscription(),
+    ]);
+    notifState.items = res.items || [];
+    notifState.unreadCount = Number(res.unreadCount || 0);
+    notifState.subscriptionCount = Number(res.subscriptionCount || 0);
+    if (res.vapidPublicKey) notifState.vapidPublicKey = res.vapidPublicKey;
+    notifState.deviceSubscribed = Boolean(localSub && info.permission === 'granted');
+    notifState.initialized = true;
+    lastPollAt = Date.now();
+
+    maybeNotifyLocallyForNewUnread(notifState.items, hadPrevious);
+  } catch (err) {
+    if (!silent) {
+      showToast(err.message || 'No se pudieron cargar las notificaciones.', 'error');
+    }
+  } finally {
+    notifState.loading = false;
+    emitChange();
+  }
+  return getNotificationsSnapshot();
+}
+
+export async function syncPushSubscriptionIfGranted() {
+  if (!hasPersonalCloudAccount()) return false;
+  const info = getPushSupportInfo();
+  notifState.permission = info.permission;
+  if (!info.canWebPush || info.permission !== 'granted') return false;
+
+  try {
+    const reg = await getPushServiceWorkerRegistration({ registerIfMissing: true });
+    if (!reg || !reg.pushManager) return false;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      const publicKey = notifState.vapidPublicKey || (await fetchVapidPublicKey(state.auth.token));
+      if (!publicKey) return false;
+      notifState.vapidPublicKey = publicKey;
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(publicKey),
+      });
+    }
+    const subJson = typeof sub.toJSON === 'function' ? sub.toJSON() : null;
+    if (!subJson?.endpoint || !subJson?.keys?.p256dh || !subJson?.keys?.auth) return false;
+    const res = await subscribePushDevice({
+      token: state.auth.token,
+      subscription: subJson,
+      deviceLabel: detectDeviceLabel(),
+    });
+    notifState.deviceSubscribed = true;
+    notifState.subscriptionCount = Number(res?.subscriptionCount || notifState.subscriptionCount || 1);
+    emitChange();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function enablePushNotifications() {
+  if (!hasPersonalCloudAccount()) {
+    throw new Error('Inicia sesión con tu cuenta personal para activar notificaciones.');
+  }
+  const info = getPushSupportInfo();
+  if (!info.canLocalNotify) {
+    throw new Error('Este navegador no admite notificaciones del sistema. Igual podrás ver tus avisos aquí en la campana.');
+  }
+
+  let permission = window.Notification.permission;
+  if (permission === 'default') {
+    permission = await window.Notification.requestPermission();
+  }
+  notifState.permission = permission;
+  emitChange();
+
+  if (permission !== 'granted') {
+    throw new Error(
+      'El navegador bloqueó las notificaciones. Actívalas en los permisos del sitio para senasosorno.cl y vuelve a intentarlo.'
+    );
+  }
+
+  try {
+    localStorage.removeItem(OPTIN_DISMISSED_KEY);
+  } catch {}
+
+  if (!info.canWebPush) {
+    // Dispositivo con Notification API pero sin PushManager (ej. app de escritorio WebKit/WebView)
+    emitChange();
+    return { mode: 'local', subscribed: false };
+  }
+
+  const publicKey = notifState.vapidPublicKey || (await fetchVapidPublicKey(state.auth.token));
+  if (!publicKey) {
+    throw new Error('El servidor no entregó la clave pública de notificaciones.');
+  }
+  notifState.vapidPublicKey = publicKey;
+
+  const reg = await getPushServiceWorkerRegistration({ registerIfMissing: true });
+  if (!reg || !reg.pushManager) {
+    return { mode: 'local', subscribed: false };
+  }
+
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) {
+    sub = await reg.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(publicKey),
+    });
+  }
+  const subJson = typeof sub.toJSON === 'function' ? sub.toJSON() : null;
+  if (!subJson?.endpoint || !subJson?.keys?.p256dh || !subJson?.keys?.auth) {
+    throw new Error('No se pudieron obtener las claves de suscripción push del dispositivo.');
+  }
+
+  const res = await subscribePushDevice({
+    token: state.auth.token,
+    subscription: subJson,
+    deviceLabel: detectDeviceLabel(),
+  });
+  notifState.deviceSubscribed = true;
+  notifState.subscriptionCount = Number(res?.subscriptionCount || 1);
+  emitChange();
+  return { mode: 'push', subscribed: true, subscriptionCount: notifState.subscriptionCount };
+}
+
+export async function disablePushNotifications() {
+  const sub = await getLocalPushSubscription();
+  const endpoint = sub?.endpoint || '';
+  if (sub) {
+    await sub.unsubscribe().catch(() => {});
+  }
+  if (hasPersonalCloudAccount() && endpoint) {
+    const res = await unsubscribePushDevice({ token: state.auth.token, endpoint }).catch(() => null);
+    if (res) notifState.subscriptionCount = Number(res.subscriptionCount || 0);
+  }
+  notifState.deviceSubscribed = false;
+  emitChange();
+  return true;
+}
+
+export async function unsubscribePushOnLogout(tokenOverride = '') {
+  try {
+    const sub = await getLocalPushSubscription();
+    const endpoint = sub?.endpoint || '';
+    const tok = tokenOverride || state.auth?.token || '';
+    if (endpoint && tok && isCloudBackendEnabled()) {
+      await unsubscribePushDevice({ token: tok, endpoint }).catch(() => {});
+    }
+    if (sub) {
+      await sub.unsubscribe().catch(() => {});
+    }
+  } catch {
+    // Ignorar al cerrar sesión
+  } finally {
+    notifState.items = [];
+    notifState.unreadCount = 0;
+    notifState.subscriptionCount = 0;
+    notifState.deviceSubscribed = false;
+    notifState.initialized = false;
+    emitChange();
+  }
+}
+
+export function stopNotificationsPolling() {
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
+
+export function startNotificationsPolling({ navigateTo } = {}) {
+  if (typeof navigateTo === 'function') {
+    activeNavigateFn = navigateTo;
+  }
+  stopNotificationsPolling();
+
+  if (!swMessageBound && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    swMessageBound = true;
+    navigator.serviceWorker.addEventListener('message', (event) => {
+      const msg = event.data;
+      if (msg && msg.type === 'SENAS_NOTIFICATION_CLICK') {
+        navigateFromNotificationItem({
+          route: msg.route,
+          source_type: msg.sourceType,
+          source_id: msg.sourceId,
+        });
+      }
+    });
+  }
+
+  if (!focusBound && typeof window !== 'undefined' && typeof document !== 'undefined') {
+    focusBound = true;
+    const onResume = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (!hasPersonalCloudAccount()) return;
+      if (Date.now() - lastPollAt < 45000) return;
+      refreshNotificationsInbox({ silent: true }).catch(() => {});
+    };
+    document.addEventListener('visibilitychange', onResume);
+    window.addEventListener('focus', onResume);
+  }
+
+  if (!hasPersonalCloudAccount()) {
+    notifState.items = [];
+    notifState.unreadCount = 0;
+    notifState.deviceSubscribed = false;
+    notifState.initialized = false;
+    emitChange();
+    return;
+  }
+
+  // Sincronizar suscripción si el permiso ya fue concedido y cargar bandeja
+  syncPushSubscriptionIfGranted().catch(() => {});
+  refreshNotificationsInbox({ silent: true }).catch(() => {});
+
+  pollTimer = setInterval(() => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    if (!hasPersonalCloudAccount()) return;
+    refreshNotificationsInbox({ silent: true }).catch(() => {});
+  }, POLL_INTERVAL_MS);
+}
+
+function formatRelativeTimeEs(iso) {
+  const ts = Date.parse(iso || '');
+  if (!Number.isFinite(ts)) return '';
+  const diffMin = Math.round((Date.now() - ts) / 60000);
+  if (diffMin < 1) return 'Ahora';
+  if (diffMin < 60) return `Hace ${diffMin} min`;
+  const diffHrs = Math.round(diffMin / 60);
+  if (diffHrs < 24) return `Hace ${diffHrs} h`;
+  const diffDays = Math.round(diffHrs / 24);
+  if (diffDays === 1) return 'Ayer';
+  if (diffDays < 14) return `Hace ${diffDays} días`;
+  return String(iso || '').slice(0, 10);
+}
+
+// ============================================================================
+// Tarjeta reutilizable de estado/activación (para Modal, Mi cuenta e Inicio)
+// ============================================================================
+
+export function createNotificationsControlCard({ compact = false, onChanged } = {}) {
+  const wrap = el('div', { className: `notif-control-card ${compact ? 'is-compact' : ''}`.trim() });
+
+  function renderCard() {
+    clearNode(wrap);
+    const info = getPushSupportInfo();
+    const isPushActive = notifState.deviceSubscribed && info.permission === 'granted';
+    const isLocalActive = !info.canWebPush && info.canLocalNotify && info.permission === 'granted';
+    const isDenied = info.permission === 'denied';
+    const isVisual = getUiMode() === 'visual';
+
+    const statusBadge = isPushActive
+      ? el('span', { className: 'status-chip badge-success' }, icon('checkCircle', { size: 12 }), el('span', { text: isVisual ? '✓' : 'Activas en este dispositivo' }))
+      : isLocalActive
+        ? el('span', { className: 'status-chip badge-success' }, icon('checkCircle', { size: 12 }), el('span', { text: isVisual ? '✓' : 'Avisos activos al abrir la app' }))
+        : isDenied
+          ? el('span', { className: 'status-chip badge-warning' }, icon('bellOff', { size: 12 }), el('span', { text: isVisual ? '✕' : 'Bloqueadas en el navegador' }))
+          : el('span', { className: 'status-chip badge-info' }, icon('bell', { size: 12 }), el('span', { text: isVisual ? '!' : 'Desactivadas en este dispositivo' }));
+
+    const head = el(
+      'div',
+      { className: 'notif-control-head' },
+      el(
+        'div',
+        { className: 'notif-control-title' },
+        icon(isPushActive || isLocalActive ? 'bell' : 'bellOff', { size: 18 }),
+        el('strong', { text: isVisual ? '🔔' : 'Alertas de asignaciones' })
+      ),
+      statusBadge
+    );
+
+    const momentsRow = el(
+      'div',
+      { className: 'notif-moments-strip', ariaLabel: 'Momentos de aviso' },
+      el('span', { className: 'notif-moment-pill' }, icon('bell', { size: 12 }), el('span', { text: isVisual ? '!' : 'Al asignar' })),
+      el('span', { className: 'notif-moment-pill' }, icon('calendar', { size: 12 }), el('span', { text: isVisual ? '7D' : '1 semana antes' })),
+      el('span', { className: 'notif-moment-pill' }, icon('calendar', { size: 12 }), el('span', { text: isVisual ? '1D' : '1 día antes' })),
+      el('span', { className: 'notif-moment-pill' }, icon('clock', { size: 12 }), el('span', { text: isVisual ? '1H' : '1 hora antes' }))
+    );
+
+    let descText =
+      'Actívalas para recibir avisos automáticos en tu teléfono o PC incluso cuando la app esté cerrada.';
+    if (isPushActive) {
+      descText =
+        notifState.subscriptionCount > 1
+          ? `Recibirás avisos automáticos aquí y en tus ${notifState.subscriptionCount} dispositivos conectados.`
+          : 'Este dispositivo recibirá avisos automáticos para tus partes de reunión y salidas de predicación.';
+    } else if (isLocalActive) {
+      descText =
+        'Este entorno no admite push en segundo plano, pero verás avisos nativos al abrir la app y en la campana.';
+    } else if (isDenied) {
+      descText =
+        'Tienes las notificaciones bloqueadas para senasosorno.cl. Habilítalas en Ajustes del navegador o de Android y vuelve a pulsar activar.';
+    } else if (!info.canLocalNotify) {
+      descText =
+        'Este navegador no admite alertas del sistema, pero todas tus notificaciones aparecerán en esta campana.';
+    }
+
+    const actions = el('div', { className: 'notif-control-actions' });
+
+    if (!isPushActive && info.canLocalNotify) {
+      const enableSpan = el('span', { text: isVisual ? '✓' : 'Activar notificaciones' });
+      const btnEnable = el(
+        'button',
+        {
+          type: 'button',
+          className: 'btn btn-primary btn-sm',
+          onClick: async () => {
+            btnEnable.disabled = true;
+            enableSpan.textContent = 'Activando…';
+            try {
+              const res = await enablePushNotifications();
+              showToast(
+                res.mode === 'push'
+                  ? 'Notificaciones activadas en este dispositivo.'
+                  : 'Avisos activados cuando la app esté abierta.',
+                'success'
+              );
+              renderCard();
+              if (onChanged) onChanged();
+            } catch (err) {
+              showToast(err.message || 'No se pudieron activar las notificaciones.', 'error', 5200);
+              renderCard();
+            }
+          },
+        },
+        icon('bell', { size: 15 }),
+        enableSpan
+      );
+      actions.appendChild(btnEnable);
+    }
+
+    if (isPushActive || isLocalActive) {
+      const testSpan = el('span', { text: isVisual ? '🔔' : 'Probar aviso' });
+      const btnTest = el(
+        'button',
+        {
+          type: 'button',
+          className: 'btn btn-secondary btn-sm',
+          onClick: async () => {
+            btnTest.disabled = true;
+            const prevLabel = testSpan.textContent;
+            testSpan.textContent = 'Enviando…';
+            try {
+              const res = await sendTestPushNotification(state.auth.token);
+              await refreshNotificationsInbox({ silent: true });
+              if (res?.sent > 0) {
+                showToast('Notificación de prueba enviada a tu dispositivo.', 'success');
+              } else {
+                showToast('Aviso de prueba guardado en tu campana.', 'info');
+              }
+              if (onChanged) onChanged();
+            } catch (err) {
+              showToast(err.message || 'No se pudo enviar la notificación de prueba.', 'error');
+            } finally {
+              btnTest.disabled = false;
+              testSpan.textContent = prevLabel;
+            }
+          },
+        },
+        icon('checkCircle', { size: 14 }),
+        testSpan
+      );
+      actions.appendChild(btnTest);
+    }
+
+    if (isPushActive) {
+      const btnDisable = el(
+        'button',
+        {
+          type: 'button',
+          className: 'btn btn-outline btn-sm',
+          onClick: async () => {
+            btnDisable.disabled = true;
+            try {
+              await disablePushNotifications();
+              showToast('Notificaciones desactivadas en este dispositivo.', 'info');
+              renderCard();
+              if (onChanged) onChanged();
+            } catch (err) {
+              showToast(err.message || 'No se pudo desactivar.', 'error');
+              btnDisable.disabled = false;
+            }
+          },
+        },
+        el('span', { text: isVisual ? '✕' : 'Desactivar aquí' })
+      );
+      actions.appendChild(btnDisable);
+    }
+
+    wrap.appendChild(head);
+    wrap.appendChild(momentsRow);
+    if (!isVisual) {
+      wrap.appendChild(el('p', { className: 'notif-control-desc', text: descText }));
+    }
+    if (actions.childNodes.length) {
+      wrap.appendChild(actions);
+    }
+  }
+
+  renderCard();
+  return { node: wrap, refresh: renderCard };
+}
+
+export function renderNotificationsOptInBanner({ onActivated } = {}) {
+  if (!hasPersonalCloudAccount()) return null;
+  const info = getPushSupportInfo();
+  if (!info.canWebPush) return null;
+  if (info.permission === 'granted' && notifState.deviceSubscribed) return null;
+  if (info.permission === 'denied') return null;
+
+  try {
+    if (localStorage.getItem(OPTIN_DISMISSED_KEY) === '1') return null;
+  } catch {}
+
+  const isVisual = getUiMode() === 'visual';
+  const banner = el('section', {
+    className: 'card notif-optin-banner',
+    ariaLabel: 'Activar notificaciones de asignaciones',
+  });
+
+  const activateSpan = el('span', { text: isVisual ? '✓' : 'Activar avisos' });
+  const btnActivate = el(
+    'button',
+    {
+      type: 'button',
+      className: 'btn btn-primary btn-sm',
+      onClick: async () => {
+        btnActivate.disabled = true;
+        activateSpan.textContent = 'Activando…';
+        try {
+          await enablePushNotifications();
+          showToast('Listo. Recibirás avisos automáticos para tus asignaciones.', 'success');
+          banner.remove();
+          if (onActivated) onActivated();
+        } catch (err) {
+          showToast(err.message || 'No se pudieron activar las notificaciones.', 'error', 5200);
+          btnActivate.disabled = false;
+          activateSpan.textContent = isVisual ? '✓' : 'Activar avisos';
+        }
+      },
+    },
+    icon('bell', { size: 15 }),
+    activateSpan
+  );
+
+  const btnDismiss = el('button', {
+    type: 'button',
+    className: 'btn btn-outline btn-sm',
+    text: isVisual ? '✕' : 'Ahora no',
+    onClick: () => {
+      try {
+        localStorage.setItem(OPTIN_DISMISSED_KEY, '1');
+      } catch {}
+      banner.remove();
+    },
+  });
+
+  banner.appendChild(
+    el(
+      'div',
+      { className: 'notif-optin-body' },
+      el('span', { className: 'notif-optin-icon' }, icon('bell', { size: 20 })),
+      isVisual
+        ? el(
+            'div',
+            { className: 'notif-optin-copy' },
+            el(
+              'div',
+              { className: 'notif-moments-strip' },
+              el('span', { className: 'notif-moment-pill' }, icon('bell', { size: 12 }), el('span', { text: '!' })),
+              el('span', { className: 'notif-moment-pill' }, icon('calendar', { size: 12 }), el('span', { text: '7D' })),
+              el('span', { className: 'notif-moment-pill' }, icon('calendar', { size: 12 }), el('span', { text: '1D' })),
+              el('span', { className: 'notif-moment-pill' }, icon('clock', { size: 12 }), el('span', { text: '1H' }))
+            )
+          )
+        : el(
+            'div',
+            { className: 'notif-optin-copy' },
+            el('strong', { text: 'Recibe avisos de tus asignaciones' }),
+            el('p', {
+              text: 'Te avisamos al instante al asignarte una parte, 1 semana antes, el día antes y 1 hora antes.',
+            })
+          ),
+      el('div', { className: 'notif-optin-actions' }, btnActivate, btnDismiss)
+    )
+  );
+
+  return banner;
+}
+
+// ============================================================================
+// Modal Centro de Notificaciones (al pulsar la campana del encabezado)
+// ============================================================================
+
+export async function openNotificationsModal({ navigateTo } = {}) {
+  if (!hasPersonalCloudAccount()) {
+    showToast('Inicia sesión con tu cuenta personal para ver tus notificaciones.', 'info');
+    return;
+  }
+  if (typeof navigateTo === 'function') {
+    activeNavigateFn = navigateTo;
+  }
+
+  const isVisual = getUiMode() === 'visual';
+  const body = el('div', { className: 'notif-modal-body' });
+  const listWrap = el('div', { className: 'notif-list-wrap' });
+  const headerBar = el('div', { className: 'notif-list-head' });
+
+  const controlCard = createNotificationsControlCard({
+    onChanged: () => renderList(),
+  });
+
+  function renderList() {
+    clearNode(headerBar);
+    clearNode(listWrap);
+
+    const items = notifState.items || [];
+    const unread = items.filter((it) => !it.leida).length;
+
+    headerBar.appendChild(
+      el(
+        'div',
+        { className: 'notif-list-title' },
+        el('strong', { text: isVisual ? `🔔 ${items.length}` : 'Tus avisos recientes' }),
+        unread > 0
+          ? el('span', { className: 'status-chip badge-info', text: isVisual ? String(unread) : `${unread} sin leer` })
+          : null
+      )
+    );
+
+    if (unread > 0) {
+      const btnReadAll = el(
+        'button',
+        {
+          type: 'button',
+          className: 'btn btn-outline btn-xs',
+          text: isVisual ? '✓' : 'Marcar todas como leídas',
+          onClick: async () => {
+            btnReadAll.disabled = true;
+            try {
+              await markUserNotificationsRead({ token: state.auth.token, all: true });
+              notifState.items = notifState.items.map((it) => ({ ...it, leida: true }));
+              notifState.unreadCount = 0;
+              emitChange();
+              renderList();
+            } catch (err) {
+              showToast(err.message || 'No se pudieron marcar como leídas.', 'error');
+              btnReadAll.disabled = false;
+            }
+          },
+        }
+      );
+      headerBar.appendChild(btnReadAll);
+    }
+
+    if (notifState.loading && !items.length) {
+      listWrap.appendChild(el('p', { className: 'text-muted', text: isVisual ? '…' : 'Cargando notificaciones…' }));
+      return;
+    }
+
+    if (!items.length) {
+      listWrap.appendChild(
+        el(
+          'div',
+          { className: 'notif-empty-box' },
+          icon('bell', { size: 28 }),
+          el('p', {
+            text: isVisual
+              ? '—'
+              : 'Todavía no tienes notificaciones. Cuando te asignen una parte o salida aparecerán aquí automáticamente.',
+          })
+        )
+      );
+      return;
+    }
+
+    for (const item of items) {
+      const meta = MOMENTO_META[item.momento] || MOMENTO_META.assigned;
+      const card = el(
+        'button',
+        {
+          type: 'button',
+          className: `notif-item-card ${item.leida ? 'is-read' : 'is-unread'}`.trim(),
+          onClick: async () => {
+            if (!item.leida) {
+              item.leida = true;
+              notifState.unreadCount = Math.max(0, notifState.unreadCount - 1);
+              emitChange();
+              markUserNotificationsRead({ token: state.auth.token, id: item.id }).catch(() => {});
+            }
+            closeModal();
+            navigateFromNotificationItem(item);
+          },
+        },
+        el(
+          'div',
+          { className: 'notif-item-top' },
+          el(
+            'span',
+            { className: `status-chip ${meta.badgeClass}` },
+            icon(meta.iconName, { size: 12 }),
+            el('span', { text: isVisual ? meta.symbol : meta.label })
+          ),
+          el('span', { className: 'notif-item-time', text: formatRelativeTimeEs(item.created_at) })
+        ),
+        isVisual && item.fecha_evento
+          ? renderVisualScheduleStrip(item.fecha_evento, item.hora_evento || '', { pureVisual: true })
+          : el('strong', { className: 'notif-item-title', text: item.titulo }),
+        !isVisual ? el('p', { className: 'notif-item-body', text: item.cuerpo }) : null
+      );
+      listWrap.appendChild(card);
+    }
+  }
+
+  body.appendChild(controlCard.node);
+  body.appendChild(headerBar);
+  body.appendChild(listWrap);
+
+  openModal({
+    title: isVisual ? '🔔' : 'Notificaciones',
+    size: 'md',
+    body,
+    footer: [
+      el('button', { type: 'button', className: 'btn btn-primary', text: isVisual ? '✓' : 'Cerrar', onClick: closeModal }),
+    ],
+  });
+
+  renderList();
+  await refreshNotificationsInbox({ silent: true });
+  controlCard.refresh();
+  renderList();
+}

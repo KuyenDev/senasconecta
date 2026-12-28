@@ -621,3 +621,69 @@ export async function rejectProposal({ token, proposalId, comentario = '' } = {}
   });
   return data;
 }
+
+export async function fetchVapidPublicKey(token) {
+  const sessionToken = token || loadCloudSession()?.token;
+  const { data } = await cloudFetch('/api/notifications/vapid-public-key', {
+    method: 'GET',
+    token: sessionToken,
+  });
+  return String(data?.publicKey || '');
+}
+
+export async function subscribePushDevice({ token, subscription, deviceLabel = '' } = {}) {
+  const sessionToken = token || loadCloudSession()?.token;
+  const { data } = await cloudFetch('/api/notifications/subscribe', {
+    method: 'POST',
+    token: sessionToken,
+    body: {
+      subscription,
+      deviceLabel: String(deviceLabel || '').slice(0, 120),
+    },
+  });
+  return data;
+}
+
+export async function unsubscribePushDevice({ token, endpoint = '' } = {}) {
+  const sessionToken = token || loadCloudSession()?.token;
+  const { data } = await cloudFetch('/api/notifications/unsubscribe', {
+    method: 'POST',
+    token: sessionToken,
+    body: { endpoint: String(endpoint || '') },
+  });
+  return data;
+}
+
+export async function fetchUserNotifications(token) {
+  const sessionToken = token || loadCloudSession()?.token;
+  const { data } = await cloudFetch('/api/notifications', {
+    method: 'GET',
+    token: sessionToken,
+  });
+  return {
+    items: Array.isArray(data?.items) ? data.items : [],
+    unreadCount: Number(data?.unreadCount || 0),
+    subscriptionCount: Number(data?.subscriptionCount || 0),
+    vapidPublicKey: String(data?.vapidPublicKey || ''),
+  };
+}
+
+export async function markUserNotificationsRead({ token, id = null, all = false } = {}) {
+  const sessionToken = token || loadCloudSession()?.token;
+  const { data } = await cloudFetch('/api/notifications/read', {
+    method: 'POST',
+    token: sessionToken,
+    body: all ? { all: true } : { id: Number(id) },
+  });
+  return data;
+}
+
+export async function sendTestPushNotification(token) {
+  const sessionToken = token || loadCloudSession()?.token;
+  const { data } = await cloudFetch('/api/notifications/test', {
+    method: 'POST',
+    token: sessionToken,
+    body: {},
+  });
+  return data;
+}

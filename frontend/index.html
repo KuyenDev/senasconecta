@@ -292,6 +292,15 @@
         <div class="topbar-actions">
           <span id="offline-pill" class="offline-pill hidden" role="status">Sin conexión</span>
           <span id="dataset-pill" class="readonly-pill hide-xs hidden">Consulta</span>
+          <button id="btn-notifications" type="button" class="btn btn-outline btn-sm notif-topbar-btn hidden"
+            title="Notificaciones de tus asignaciones" aria-label="Notificaciones de asignaciones">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"
+              stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+              <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+            </svg>
+            <span id="notifications-badge" class="notif-badge hidden" aria-live="polite">0</span>
+          </button>
           <button id="admin-user-pill" type="button" class="admin-user-pill hidden" title="Abrir Mi cuenta y opciones">
             <img id="topbar-admin-avatar" class="admin-avatar-xs hidden" src="./assets/icon-192.png" alt="" width="22"
               height="22" draggable="false">

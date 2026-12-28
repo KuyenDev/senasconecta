@@ -42,6 +42,7 @@ import {
 } from './dataStore.js';
 import { icon } from './icons.js';
 import { loadLeafletAssets } from './leafletLoader.js';
+import { createNotificationsControlCard } from './notifications.js';
 import { state } from './state.js';
 import { syncUserInDirectory } from './userDirectory.js';
 import {
@@ -698,6 +699,14 @@ export function openAccountSettingsModal({ onUpdated, onOpenSecurity, onOpenVisu
         )
       )
     ),
+    isCloudBackendEnabled()
+      ? el(
+          'div',
+          { className: 'form-section', style: { margin: 0 } },
+          el('h3', { className: 'form-section-title', text: 'Notificaciones de asignaciones' }),
+          createNotificationsControlCard({ compact: true }).node
+        )
+      : null,
     typeof onOpenVisualSettings === 'function'
       ? el(
           'div',

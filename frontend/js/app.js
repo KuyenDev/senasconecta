@@ -44,6 +44,14 @@ import {
   subscribeDraftChanges,
   undoDraftChange,
 } from './dataStore.js';
+import {
+  openNotificationsModal,
+  refreshNotificationsInbox,
+  startNotificationsPolling,
+  stopNotificationsPolling,
+  subscribeNotificationsState,
+  unsubscribePushOnLogout,
+} from './notifications.js';
 import { state } from './state.js';
 import {
   canCurrentUserManageTerritorios,
@@ -178,6 +186,8 @@ const navRegistroTerritorios = document.getElementById('nav-registro-territorios
 const dataUpdatedHint = document.getElementById('data-updated-hint');
 const datasetPill = document.getElementById('dataset-pill');
 const offlinePill = document.getElementById('offline-pill');
+const btnNotifications = document.getElementById('btn-notifications');
+const notificationsBadge = document.getElementById('notifications-badge');
 const adminUserPill = document.getElementById('admin-user-pill');
 const topbarAdminAvatar = document.getElementById('topbar-admin-avatar');
 const topbarAvatarInitials = document.getElementById('topbar-avatar-initials');
@@ -249,6 +259,7 @@ export function updateAuthAndDraftUi() {
 
   document.body?.classList?.toggle('is-admin-mode', isAdmin);
 
+  btnNotifications?.classList?.toggle('hidden', !(hasAccount && isCloud));
   adminUserPill?.classList?.toggle('hidden', !hasAccount);
   btnAccountLogin?.classList?.toggle('hidden', hasAccount);
   btnAccountLogout?.classList?.toggle('hidden', !hasAccount);
@@ -375,8 +386,21 @@ function setSidebarOpen(isOpen) {
 }
 
 function getRouteFromHash() {
-  const raw = window.location.hash.replace(/^#\/?/, '').trim().toLowerCase();
-  return ROUTES[raw] ? raw : 'dashboard';
+  const full = window.location.hash.replace(/^#\/?/, '').trim();
+  const [rawPath, queryStr = ''] = full.split('?');
+  const key = rawPath.trim().toLowerCase();
+  if (key === 'predicacion' && queryStr) {
+    try {
+      const params = new URLSearchParams(queryStr);
+      const sec = params.get('section');
+      if (sec === 'reuniones' || sec === 'predicacion') {
+        state.predicacionPreset = { ...(state.predicacionPreset || {}), section: sec };
+      }
+    } catch {
+      // Ignorar parámetros malformados
+    }
+  }
+  return ROUTES[key] ? key : 'dashboard';
 }
 
 function applyRouteShellState(routeName, pushHash = true) {
@@ -600,6 +624,9 @@ function showAccessGate(errorMessage = '', tab = 'account') {
 }
 
 function lockToAccessGate(reasonMessage = '', tab = 'account') {
+  const prevToken = state.auth?.token || '';
+  stopNotificationsPolling();
+  unsubscribePushOnLogout(prevToken).catch(() => {});
   clearCloudSession({ keepCachedDataset: false });
   clearLoadedDataset();
   dataLoaded = false;
@@ -712,7 +739,16 @@ function cleanupLegacyPwaServiceWorker() {
   if (nav && 'serviceWorker' in nav && window.location?.protocol !== 'file:') {
     nav.serviceWorker
       .getRegistrations()
-      .then((registrations) => Promise.all(registrations.map((reg) => reg.unregister())))
+      .then((registrations) =>
+        Promise.all(
+          registrations
+            .filter((reg) => {
+              const url = reg.active?.scriptURL || reg.waiting?.scriptURL || reg.installing?.scriptURL || '';
+              return !/\/push-sw\.js(?:\?.*)?$/i.test(url);
+            })
+            .map((reg) => reg.unregister())
+        )
+      )
       .catch(() => {});
   }
   if (typeof caches !== 'undefined' && typeof caches.keys === 'function') {
@@ -873,6 +909,7 @@ function bindEvents() {
       openAccountLoginModal({
         onSuccess: async () => {
           updateDatasetMetaUi();
+          startNotificationsPolling({ navigateTo });
           await navigateTo(state.currentRoute, false);
         },
       });
@@ -880,6 +917,22 @@ function bindEvents() {
       showToast('No se pudo cargar el acceso de cuenta. Revisa tu conexión.', 'error');
     }
   };
+
+  btnNotifications?.addEventListener('click', () => {
+    openNotificationsModal({ navigateTo }).catch(() => {});
+  });
+
+  subscribeNotificationsState((snap) => {
+    if (!notificationsBadge || !btnNotifications) return;
+    const count = Number(snap?.unreadCount || 0);
+    notificationsBadge.textContent = count > 99 ? '99+' : String(count);
+    notificationsBadge.classList.toggle('hidden', count <= 0);
+    btnNotifications.classList.toggle('has-unread', count > 0);
+    btnNotifications.setAttribute(
+      'aria-label',
+      count > 0 ? `Notificaciones (${count} sin leer)` : 'Notificaciones de asignaciones'
+    );
+  });
 
   const openVisualSettingsFlow = () => {
     setSidebarOpen(false);
@@ -1030,6 +1083,7 @@ function bindEvents() {
             scheduleCloudAutoSync(400);
           }
         }
+        startNotificationsPolling({ navigateTo });
         showToast(`Bienvenido ${session.user.fullName}.`, 'success');
       }
     } catch (err) {
@@ -1118,6 +1172,7 @@ function bindEvents() {
   btnRefreshView.addEventListener('click', async () => {
     const ok = await syncDataAndRender(state.currentRoute, false, !state.previewMode);
     if (ok) {
+      refreshNotificationsInbox({ silent: true }).catch(() => {});
       showToast('Información actualizada.', 'success');
     }
   });
@@ -1266,6 +1321,8 @@ async function bootstrap() {
     showAppShell();
     const loaded = await syncDataAndRender(getRouteFromHash(), false, false);
     if (!loaded) return;
+
+    startNotificationsPolling({ navigateTo });
 
     if (state.auth.isAdmin) {
       const restored = restoreSavedLocalDraftIfAny();

@@ -18,6 +18,11 @@
       "database_id": "bca14a36-1672-43c1-9b56-a0d1deef3961"
     }
   ],
+  "triggers": {
+    "crons": [
+      "*/10 * * * *"
+    ]
+  },
   "observability": {
     "enabled": true,
     "logs": {
