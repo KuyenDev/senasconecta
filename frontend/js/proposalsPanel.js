@@ -14,6 +14,7 @@ import {
 } from './cloudApi.js';
 import { closeModal, openModal, showToast } from './components.js';
 import { icon } from './icons.js';
+import { createNotifyAssignedToggle } from './notifications.js';
 import { state } from './state.js';
 import { renderUserChip } from './userDirectory.js';
 import { clearNode, createBadge, el, formatDate, formatDateTime } from './utils.js';
@@ -282,6 +283,18 @@ export async function openProposalsInboxModal({ onResolved = null } = {}) {
       } else {
         for (const prop of pending) {
           const meta = TIPO_META[prop.tipo] || { label: prop.tipo, badgeClass: 'badge-neutral' };
+          const supportsNotifyToggle =
+            ['reunion_crear', 'reunion_editar', 'reuniones_lote', 'salida_crear', 'salida_editar'].includes(prop.tipo) &&
+            !prop.payload?.solo_foto;
+          const notifyToggle =
+            isAdmin && supportsNotifyToggle
+              ? createNotifyAssignedToggle({
+                  id: `prop-notify-${prop.id}`,
+                  checked: prop.payload?.notificar_asignados !== false,
+                  label: 'Informar ahora a los involucrados al confirmar',
+                  compact: true,
+                })
+              : null;
           const commentInput = isAdmin
             ? el('input', {
                 type: 'text',
@@ -299,13 +312,20 @@ export async function openProposalsInboxModal({ onResolved = null } = {}) {
                     btnApprove.disabled = true;
                     btnApprove.textContent = 'Aplicando…';
                     try {
+                      const notifyNow = notifyToggle ? notifyToggle.isChecked() : true;
                       await approveProposal({
                         token: state.auth.token,
                         proposalId: prop.id,
                         comentario: commentInput.value.trim(),
+                        notifyAssigned: notifyNow,
                       });
                       await syncRemoteDataFromCloud({ forceReload: true });
-                      showToast(`Confirmado y aplicado: ${prop.titulo}`, 'success');
+                      showToast(
+                        notifyNow
+                          ? `Confirmado y aplicado: ${prop.titulo}`
+                          : `Confirmado sin aviso inmediato: ${prop.titulo}`,
+                        'success'
+                      );
                       await renderList();
                       if (typeof onResolved === 'function') await onResolved();
                     } catch (err) {
@@ -372,6 +392,7 @@ export async function openProposalsInboxModal({ onResolved = null } = {}) {
                 ? el(
                     'div',
                     { style: { display: 'grid', gap: '8px', marginTop: '4px', paddingTop: '8px', borderTop: '1px solid var(--border-subtle)' } },
+                    notifyToggle ? notifyToggle.node : null,
                     commentInput,
                     el('div', { className: 'row-actions', style: { justifyContent: 'flex-end' } }, btnReject, btnApprove)
                   )

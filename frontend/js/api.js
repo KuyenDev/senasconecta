@@ -132,6 +132,7 @@ export async function syncDraftToCloudNow({ message = '' } = {}) {
         changedCollections: payload.changedCollections,
         congregacionesUpsert: payload.congregacionesUpsert,
         congregacionesDelete: payload.congregacionesDelete,
+        silentNotificationIds: payload.silentNotificationIds,
         message: message || summarizeChangedCollections(payload.summary),
       });
 

@@ -6616,4 +6616,87 @@ html[data-ui-mode="visual"] .person-avatar {
   color: #dcecf5;
 }
 
+.notify-toggle-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--brand-sky-mid);
+  background: var(--brand-sky);
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+
+.notify-toggle-card.is-compact {
+  padding: 9px 11px;
+}
+
+.notify-toggle-card input[type="checkbox"] {
+  margin-top: 3px;
+  width: 18px;
+  height: 18px;
+  accent-color: var(--brand-blue);
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.notify-toggle-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--brand-navy);
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.notify-toggle-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.notify-toggle-copy strong {
+  font-size: 0.9rem;
+  color: var(--brand-navy);
+  line-height: 1.3;
+}
+
+.notify-toggle-hint {
+  font-size: 0.8rem;
+  line-height: 1.38;
+  color: var(--text-secondary);
+}
+
+.notify-toggle-card.is-muted {
+  border-color: var(--border);
+  background: var(--bg-soft);
+}
+
+.notify-toggle-card.is-muted .notify-toggle-icon,
+.notify-toggle-card.is-muted .notify-toggle-copy strong {
+  color: var(--text-secondary);
+}
+
+[data-theme="dark"] .notify-toggle-card {
+  background: rgba(36, 90, 141, 0.24);
+  border-color: rgba(141, 195, 232, 0.3);
+}
+
+[data-theme="dark"] .notify-toggle-icon,
+[data-theme="dark"] .notify-toggle-copy strong {
+  color: #e6f0fa;
+}
+
+[data-theme="dark"] .notify-toggle-card.is-muted {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: var(--border);
+}
+
+[data-theme="dark"] .notify-toggle-card.is-muted .notify-toggle-icon,
+[data-theme="dark"] .notify-toggle-card.is-muted .notify-toggle-copy strong {
+  color: var(--text-secondary);
+}
+
+
 

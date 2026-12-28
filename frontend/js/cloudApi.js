@@ -525,6 +525,7 @@ export async function saveCloudDataset({
   changedCollections,
   congregacionesUpsert = null,
   congregacionesDelete = null,
+  silentNotificationIds = null,
   message = '',
 } = {}) {
   const sessionToken = token || loadCloudSession()?.token;
@@ -545,6 +546,9 @@ export async function saveCloudDataset({
   }
   if (Array.isArray(congregacionesDelete) && congregacionesDelete.length) {
     payload.congregacionesDelete = congregacionesDelete;
+  }
+  if (silentNotificationIds && typeof silentNotificationIds === 'object') {
+    payload.silentNotificationIds = silentNotificationIds;
   }
 
   const { data: res } = await cloudFetch('/api/dataset', {
@@ -601,12 +605,15 @@ export async function submitProposal({ token, tipo, payload } = {}) {
   return data.proposal;
 }
 
-export async function approveProposal({ token, proposalId, comentario = '' } = {}) {
+export async function approveProposal({ token, proposalId, comentario = '', notifyAssigned = true } = {}) {
   const sessionToken = token || loadCloudSession()?.token;
   const { data } = await cloudFetch(`/api/admin/proposals/${Number(proposalId)}/approve`, {
     method: 'POST',
     token: sessionToken,
-    body: { comentario: String(comentario ?? '').trim() },
+    body: {
+      comentario: String(comentario ?? '').trim(),
+      notifyAssigned: Boolean(notifyAssigned),
+    },
     timeoutMs: 20000,
   });
   return data;

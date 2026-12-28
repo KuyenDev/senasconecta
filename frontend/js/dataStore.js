@@ -988,10 +988,27 @@ export function redoDraftChange() {
   return true;
 }
 
+const silentNotifyReunionIds = new Set();
+const silentNotifySalidaIds = new Set();
+
+export function setItemImmediateNotify(collection, itemId, shouldNotify = true) {
+  const idStr = String(itemId || '').trim();
+  if (!idStr) return;
+  const target = collection === 'reuniones' ? silentNotifyReunionIds : collection === 'salidas' ? silentNotifySalidaIds : null;
+  if (!target) return;
+  if (shouldNotify === false) {
+    target.add(idStr);
+  } else {
+    target.delete(idStr);
+  }
+}
+
 export function discardDraftChanges() {
   workingSnapshot = null;
   undoStack = [];
   redoStack = [];
+  silentNotifyReunionIds.clear();
+  silentNotifySalidaIds.clear();
   bumpWorkingRev();
   clearSavedLocalDraft();
   notifyDraftChanged();
@@ -1116,12 +1133,21 @@ export function buildCloudSyncPayload() {
     data.meta = metaOut;
   }
 
+  const silentNotificationIds =
+    silentNotifyReunionIds.size || silentNotifySalidaIds.size
+      ? {
+          reuniones: Array.from(silentNotifyReunionIds),
+          salidas: Array.from(silentNotifySalidaIds),
+        }
+      : null;
+
   return {
     summary,
     changedCollections,
     data,
     congregacionesUpsert,
     congregacionesDelete,
+    silentNotificationIds,
   };
 }
 
@@ -1132,6 +1158,8 @@ export function clearLoadedDataset() {
   loadPromise = null;
   undoStack = [];
   redoStack = [];
+  silentNotifyReunionIds.clear();
+  silentNotifySalidaIds.clear();
   publishedRev += 1;
   workingRev += 1;
   previewRev += 1;
@@ -1146,6 +1174,8 @@ export function markWorkingSnapshotPublished(metaOut, { keepHistory = false } = 
   publishedSnapshot = normalizeSnapshot(deepClone(workingSnapshot));
   publishedRev += 1;
   workingSnapshot = null;
+  silentNotifyReunionIds.clear();
+  silentNotifySalidaIds.clear();
   if (!keepHistory) {
     undoStack = [];
     redoStack = [];

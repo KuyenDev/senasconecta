@@ -193,6 +193,9 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
         notif_text = notif_mod.read_text(encoding='utf-8')
         self.assertIn('openNotificationsModal', notif_text)
         self.assertIn('enablePushNotifications', notif_text)
+        self.assertIn('createNotifyAssignedToggle', notif_text)
+        self.assertIn('silentNotificationIds', w_text)
+        self.assertIn('notificar_asignados', w_text)
 
     def test_security_and_static_hygiene_invariants(self):
         forbidden_tokens = [

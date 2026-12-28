@@ -29,9 +29,11 @@ import {
 import {
   createReunion,
   deleteReunion,
+  setItemImmediateNotify,
   updateReunion,
 } from '../dataStore.js';
 import { icon } from '../icons.js';
+import { createNotifyAssignedToggle } from '../notifications.js';
 import { openProposalsInboxModal } from '../proposalsPanel.js';
 import { downloadReunionesExcelTemplate, parseReunionesSpreadsheetFile } from '../reunionesExcel.js';
 import { state } from '../state.js';
@@ -1137,6 +1139,12 @@ export function renderReunionesSection(host, {
         )
       : null;
 
+    const notifyToggle = createNotifyAssignedToggle({
+      id: 'reu-notify-assigned',
+      checked: true,
+      label: 'Informar ahora a los asignados',
+    });
+
     const btnSave = el('button', {
       type: 'button',
       className: 'btn btn-primary',
@@ -1158,6 +1166,7 @@ export function renderReunionesSection(host, {
           const oradorVal = discursoOradorPicker.getValue();
           const videoZoomVal = videoZoomPicker.getValue();
           const acomVal = acomodadorPicker.getValue();
+          const shouldNotifyNow = notifyToggle.isChecked();
           const payload = {
             fecha: inFecha.value,
             hora: inHora.value,
@@ -1189,7 +1198,9 @@ export function renderReunionesSection(host, {
             btnSave.disabled = true;
             await submitProposal({
               tipo: isEdit ? 'reunion_editar' : 'reunion_crear',
-              payload: isEdit ? { reunion_id: existing.id, reunion: payload } : { reunion: payload },
+              payload: isEdit
+                ? { reunion_id: existing.id, reunion: payload, notificar_asignados: shouldNotifyNow }
+                : { reunion: payload, notificar_asignados: shouldNotifyNow },
             });
             await syncRemoteDataFromCloud({ forceReload: true }).catch(() => {
               state.meta = {
@@ -1200,11 +1211,23 @@ export function renderReunionesSection(host, {
             showToast('Propuesta enviada. Se publicará cuando el administrador la confirme.', 'success');
           } else {
             if (isEdit) {
-              updateReunion(existing.id, payload);
-              showToast('Reunión actualizada en el borrador.', 'success');
+              const updated = updateReunion(existing.id, payload);
+              setItemImmediateNotify('reuniones', updated?.id || existing.id, shouldNotifyNow);
+              showToast(
+                shouldNotifyNow
+                  ? 'Reunión actualizada.'
+                  : 'Reunión actualizada (sin aviso inmediato; se mantienen los 3 recordatorios).',
+                'success'
+              );
             } else {
-              createReunion(payload);
-              showToast('Reunión agregada al borrador.', 'success');
+              const created = createReunion(payload);
+              setItemImmediateNotify('reuniones', created?.id, shouldNotifyNow);
+              showToast(
+                shouldNotifyNow
+                  ? 'Reunión agregada.'
+                  : 'Reunión agregada (sin aviso inmediato; se mantienen los 3 recordatorios).',
+                'success'
+              );
             }
             await refreshReferenceData(false);
           }
@@ -1302,7 +1325,8 @@ export function renderReunionesSection(host, {
             ),
             el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'reu-notas', text: 'Notas' }), inNotas)
           )
-        )
+        ),
+        notifyToggle.node
       ),
       footer: [
         isEdit && canManageReuniones
@@ -1333,6 +1357,11 @@ export function renderReunionesSection(host, {
 
     const errBox = el('div', { className: 'alert alert-error hidden' });
     const previewHost = el('div', { style: { display: 'grid', gap: '10px' } });
+    const excelNotifyToggle = createNotifyAssignedToggle({
+      id: 'reu-excel-notify-assigned',
+      checked: true,
+      label: 'Informar ahora a los asignados de esta planilla',
+    });
     const inFile = el('input', {
       id: 'reu-excel-file',
       type: 'file',
@@ -1350,6 +1379,7 @@ export function renderReunionesSection(host, {
           if (!parsedResult || !parsedResult.reuniones.length) return;
           errBox.classList.add('hidden');
           btnImport.disabled = true;
+          const shouldNotifyNow = excelNotifyToggle.isChecked();
           try {
             if (requiresApproval) {
               await submitProposal({
@@ -1357,6 +1387,7 @@ export function renderReunionesSection(host, {
                 payload: {
                   archivo: parsedResult.archivo,
                   reuniones: parsedResult.reuniones,
+                  notificar_asignados: shouldNotifyNow,
                 },
               });
               await syncRemoteDataFromCloud({ forceReload: true }).catch(() => {
@@ -1381,17 +1412,21 @@ export function renderReunionesSection(host, {
                 const match = existingMap.get(key);
                 if (match) {
                   const updated = updateReunion(match.id, reu);
+                  setItemImmediateNotify('reuniones', updated?.id || match.id, shouldNotifyNow);
                   existingMap.set(key, updated);
                   updatedCount += 1;
                 } else {
                   const created = createReunion(reu);
+                  setItemImmediateNotify('reuniones', created?.id, shouldNotifyNow);
                   existingMap.set(key, created);
                   createdCount += 1;
                 }
               }
               await refreshReferenceData(false);
               showToast(
-                `Planilla aplicada: ${createdCount} nueva(s) y ${updatedCount} actualizada(s).`,
+                shouldNotifyNow
+                  ? `Planilla aplicada: ${createdCount} nueva(s) y ${updatedCount} actualizada(s).`
+                  : `Planilla aplicada (${createdCount} nueva(s), ${updatedCount} actualizada(s)) sin aviso inmediato.`,
                 'success'
               );
             }
@@ -1549,7 +1584,8 @@ export function renderReunionesSection(host, {
           inFile
         ),
         errBox,
-        previewHost
+        previewHost,
+        excelNotifyToggle.node
       ),
       footer: [
         el('button', { type: 'button', className: 'btn btn-outline btn-sm', text: 'Cancelar', onClick: closeModal }),

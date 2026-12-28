@@ -1496,7 +1496,7 @@ async function handleCreateProposal(request, env, session, origin) {
 
     if (tipo === 'reunion_crear') {
       const reu = sanitizeReunionPayload(payload.reunion || payload, '', now);
-      cleanPayload = { reunion: reu };
+      cleanPayload = { reunion: reu, notificar_asignados: payload.notificar_asignados !== false };
       titulo = `Nueva reunión · ${reu.fecha}${reu.hora ? ` (${reu.hora})` : ''}`;
       resumen = `${reu.modalidad === 'completa_senas' ? '100% en Señas' : 'Interpretada · Los Notros'} · ${reu.lugar}`;
     } else if (tipo === 'reunion_editar') {
@@ -1509,7 +1509,11 @@ async function handleCreateProposal(request, env, session, origin) {
         return jsonResponse({ error: 'La reunión indicada no existe.' }, 404, origin);
       }
       const reu = sanitizeReunionPayload(payload.reunion || payload, targetId, now);
-      cleanPayload = { reunion_id: targetId, reunion: reu };
+      cleanPayload = {
+        reunion_id: targetId,
+        reunion: reu,
+        notificar_asignados: payload.notificar_asignados !== false,
+      };
       titulo = `Editar reunión · ${reu.fecha}${reu.hora ? ` (${reu.hora})` : ''}`;
       resumen = `${reu.modalidad === 'completa_senas' ? '100% en Señas' : 'Interpretada · Los Notros'} · ${reu.lugar}`;
     } else if (tipo === 'reunion_eliminar') {
@@ -1537,7 +1541,11 @@ async function handleCreateProposal(request, env, session, origin) {
       }
       const reuniones = rawList.map((item) => sanitizeReunionPayload(item, '', now));
       const fileName = String(payload.archivo || 'Planilla Excel').trim().slice(0, 120);
-      cleanPayload = { archivo: fileName, reuniones };
+      cleanPayload = {
+        archivo: fileName,
+        reuniones,
+        notificar_asignados: payload.notificar_asignados !== false,
+      };
       const fechas = reuniones.map((r) => r.fecha).sort();
       titulo = `Planilla de reuniones (${reuniones.length})`;
       resumen = `${fileName} · Del ${fechas[0]} al ${fechas[fechas.length - 1]}`;
@@ -1551,7 +1559,7 @@ async function handleCreateProposal(request, env, session, origin) {
         return jsonResponse({ error: 'No tienes privilegio habilitado para organizar predicaciones.' }, 403, origin);
       }
       const sal = sanitizeSalidaPayload(payload.salida || payload, '', now);
-      cleanPayload = { salida: sal };
+      cleanPayload = { salida: sal, notificar_asignados: payload.notificar_asignados !== false };
       titulo = `Nueva predicación · ${sal.fecha} (${sal.hora})`;
       resumen = [modeLabel(sal.tipo), sal.punto_encuentro, sal.encargado].filter(Boolean).join(' · ');
     } else if (tipo === 'salida_editar') {
@@ -1608,6 +1616,7 @@ async function handleCreateProposal(request, env, session, origin) {
       cleanPayload = {
         salida_id: targetId,
         salida: sal,
+        notificar_asignados: payload.notificar_asignados !== false,
         ...(reportNote ? { notas_reporte: reportNote } : {}),
         ...(isSoloFoto ? { solo_foto: true } : {}),
       };
@@ -2061,7 +2070,11 @@ async function handleApproveProposal(proposalId, request, env, session, origin, 
     .run();
 
   const rev = await bumpDatasetRevision(env);
-  if (assignmentDiffs.reuniones.length || assignmentDiffs.salidas.length) {
+  const shouldNotifyImmediate =
+    body.notifyAssigned !== undefined
+      ? Boolean(body.notifyAssigned)
+      : payload.notificar_asignados !== false;
+  if (shouldNotifyImmediate && (assignmentDiffs.reuniones.length || assignmentDiffs.salidas.length)) {
     try {
       const pushJobs = await notifyNewAssignmentsDiff(env, assignmentDiffs);
       schedulePushJobsDelivery(env, pushJobs, ctx);
@@ -2073,9 +2086,9 @@ async function handleApproveProposal(proposalId, request, env, session, origin, 
     env,
     session.user?.fullName || 'Administrador',
     'approve_proposal',
-    `Confirmó propuesta #${pid} de ${row.autor_nombre}: ${row.titulo}`
+    `Confirmó propuesta #${pid} de ${row.autor_nombre}: ${row.titulo}${shouldNotifyImmediate ? '' : ' (sin aviso inmediato)'}`
   );
-  return jsonResponse({ ok: true, id: pid, estado: 'aprobada', revision: rev }, 200, origin);
+  return jsonResponse({ ok: true, id: pid, estado: 'aprobada', revision: rev, notifiedImmediate: shouldNotifyImmediate }, 200, origin);
 }
 
 async function handleRejectProposal(proposalId, request, env, session, origin) {
@@ -2270,9 +2283,27 @@ async function handleSaveDataset(request, env, session, origin, ctx) {
     .bind(JSON.stringify(nextMeta), now)
     .run();
 
-  if (assignmentDiffs.reuniones.length || assignmentDiffs.salidas.length) {
+  const notifyAllImmediate = body.notifyAssigned !== false;
+  const silentReuIds = new Set(
+    Array.isArray(body.silentNotificationIds?.reuniones)
+      ? body.silentNotificationIds.reuniones.map((id) => String(id))
+      : []
+  );
+  const silentSalIds = new Set(
+    Array.isArray(body.silentNotificationIds?.salidas)
+      ? body.silentNotificationIds.salidas.map((id) => String(id))
+      : []
+  );
+  const filteredDiffs = notifyAllImmediate
+    ? {
+        reuniones: assignmentDiffs.reuniones.filter((pair) => !silentReuIds.has(String(pair.next?.id || ''))),
+        salidas: assignmentDiffs.salidas.filter((pair) => !silentSalIds.has(String(pair.next?.id || ''))),
+      }
+    : { reuniones: [], salidas: [] };
+
+  if (filteredDiffs.reuniones.length || filteredDiffs.salidas.length) {
     try {
-      const pushJobs = await notifyNewAssignmentsDiff(env, assignmentDiffs);
+      const pushJobs = await notifyNewAssignmentsDiff(env, filteredDiffs);
       schedulePushJobsDelivery(env, pushJobs, ctx);
     } catch (notifErr) {
       console.error('notifyNewAssignmentsDiff(dataset) error:', notifErr);

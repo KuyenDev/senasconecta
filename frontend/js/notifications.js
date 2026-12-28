@@ -919,3 +919,61 @@ export async function openNotificationsModal({ navigateTo } = {}) {
   controlCard.refresh();
   renderList();
 }
+
+// ============================================================================
+// Control reutilizable "Informar ahora a los asignados / involucrados"
+// ============================================================================
+
+export function createNotifyAssignedToggle({
+  id = `chk-notify-assigned-${Date.now()}`,
+  checked = true,
+  label = 'Informar ahora a los asignados',
+  compact = false,
+} = {}) {
+  const chk = el('input', {
+    id,
+    type: 'checkbox',
+    checked: Boolean(checked),
+  });
+  const iconHost = el('span', { className: 'notify-toggle-icon', ariaHidden: 'true' });
+  const hintNode = el('span', { className: 'notify-toggle-hint' });
+  const wrap = el(
+    'label',
+    {
+      className: `notify-toggle-card ${compact ? 'is-compact' : ''}`.trim(),
+      for: id,
+    },
+    chk,
+    iconHost,
+    el(
+      'span',
+      { className: 'notify-toggle-copy' },
+      el('strong', { text: label }),
+      hintNode
+    )
+  );
+
+  function syncUi() {
+    const on = Boolean(chk.checked);
+    wrap.classList.toggle('is-muted', !on);
+    clearNode(iconHost);
+    iconHost.appendChild(icon(on ? 'bell' : 'bellOff', { size: compact ? 15 : 17 }));
+    hintNode.textContent = on
+      ? 'Enviará el aviso inmediato al guardar, además de los recordatorios de 1 semana, 1 día y 1 hora antes.'
+      : 'Sin aviso inmediato (ideal si editas tarde). Igual llegarán los recordatorios de 1 semana, 1 día y 1 hora antes.';
+  }
+
+  chk.addEventListener('change', syncUi);
+  syncUi();
+
+  return {
+    node: wrap,
+    input: chk,
+    isChecked: () => Boolean(chk.checked),
+    setChecked: (v) => {
+      chk.checked = Boolean(v);
+      syncUi();
+    },
+  };
+}
+

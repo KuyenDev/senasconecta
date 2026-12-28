@@ -33,6 +33,7 @@ import {
   markTerritorioCompletado,
   normalizeText,
   reopenTerritorio,
+  setItemImmediateNotify,
   setTerritorioManzanas,
   toggleTerritorioManzana,
   updateSalida,
@@ -40,6 +41,7 @@ import {
 import { getCurrentPositionResilient, watchLivePosition } from '../geolocation.js';
 import { icon } from '../icons.js';
 import { loadLeafletAssets } from '../leafletLoader.js';
+import { createNotifyAssignedToggle } from '../notifications.js';
 import { renderPendingProposalsBanner } from '../proposalsPanel.js';
 import { state } from '../state.js';
 import {
@@ -1937,6 +1939,12 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
       existing?.estado || 'programada'
     );
 
+    const notifyToggle = createNotifyAssignedToggle({
+      id: 'sal-notify-assigned',
+      checked: true,
+      label: 'Informar ahora a los involucrados',
+    });
+
     const btnSave = el('button', {
       type: 'button',
       className: 'btn btn-primary',
@@ -1953,6 +1961,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
           if (!inFecha.value) throw new Error('Selecciona la fecha de la salida.');
           const tipo = tipoChips.getValue();
           const chosenEncargado = encargadoPicker.getValue();
+          const shouldNotifyNow = notifyToggle.isChecked();
           const payload = {
             fecha: inFecha.value,
             hora: inHora.value,
@@ -1974,7 +1983,9 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
             btnSave.disabled = true;
             await submitProposal({
               tipo: isEdit ? 'salida_editar' : 'salida_crear',
-              payload: isEdit ? { salida_id: existing.id, salida: payload } : { salida: payload },
+              payload: isEdit
+                ? { salida_id: existing.id, salida: payload, notificar_asignados: shouldNotifyNow }
+                : { salida: payload, notificar_asignados: shouldNotifyNow },
             });
             await syncRemoteDataFromCloud({ forceReload: true }).catch(() => {
               state.meta = {
@@ -1985,11 +1996,23 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
             showToast('Propuesta enviada. Se publicará cuando el administrador la confirme.', 'success');
           } else {
             if (isEdit) {
-              updateSalida(existing.id, payload);
-              showToast('Salida actualizada en el borrador.', 'success');
+              const updated = updateSalida(existing.id, payload);
+              setItemImmediateNotify('salidas', updated?.id || existing.id, shouldNotifyNow);
+              showToast(
+                shouldNotifyNow
+                  ? 'Salida actualizada.'
+                  : 'Salida actualizada (sin aviso inmediato; se mantienen los 3 recordatorios).',
+                'success'
+              );
             } else {
-              createSalida(payload);
-              showToast('Salida programada en el borrador.', 'success');
+              const created = createSalida(payload);
+              setItemImmediateNotify('salidas', created?.id, shouldNotifyNow);
+              showToast(
+                shouldNotifyNow
+                  ? 'Salida programada.'
+                  : 'Salida programada (sin aviso inmediato; se mantienen los 3 recordatorios).',
+                'success'
+              );
             }
             await refreshReferenceData(false);
           }
@@ -2076,7 +2099,8 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
             el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-encargado', text: 'Encargado / Capitán (hermanos)' }), encargadoPicker.node),
             el('div', { className: 'field' }, el('label', { className: 'field-label', for: 'sal-notas', text: 'Notas' }), inNotas)
           )
-        )
+        ),
+        notifyToggle.node
       ),
       footer: [
         isEdit && canManagePredicacion
