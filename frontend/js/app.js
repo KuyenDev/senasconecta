@@ -197,6 +197,8 @@ const btnAccountLogout = document.getElementById('btn-account-logout');
 
 const btnInstallApp = document.getElementById('btn-install-app');
 const btnInstallTopbar = document.getElementById('btn-install-topbar');
+const accessGateInstallWrap = document.getElementById('access-gate-install-wrap');
+const btnInstallGate = document.getElementById('btn-install-gate');
 
 const draftPublishBanner = document.getElementById('draft-publish-banner');
 const draftBannerText = document.getElementById('draft-banner-text');
@@ -696,6 +698,7 @@ function setInstallButtonsVisible(visible) {
   const show = Boolean(visible) && !isRunningInsideInstalledApp();
   btnInstallApp?.classList?.toggle('hidden', !show);
   btnInstallTopbar?.classList?.toggle('hidden', !show);
+  accessGateInstallWrap?.classList?.toggle('hidden', !show);
 }
 
 function setupConnectivityListeners() {
@@ -768,6 +771,12 @@ function cleanupLegacyPwaServiceWorker() {
 function setupAppDownloadFeatures() {
   cleanupLegacyPwaServiceWorker();
 
+  // Evitar el banner genérico PWA de Chrome/Android para priorizar los instaladores nativos (.apk, .exe, .flatpak)
+  // manteniendo el manifiesto únicamente para modo pantalla completa y Web Push en iPhone/iPad.
+  window.addEventListener('beforeinstallprompt', (ev) => {
+    ev.preventDefault?.();
+  });
+
   if (isRunningInsideInstalledApp()) {
     setInstallButtonsVisible(false);
     return;
@@ -784,15 +793,25 @@ function setupAppDownloadFeatures() {
       btnInstallTopbar.title = downloadSpec.hint;
       btnInstallTopbar.setAttribute('aria-label', downloadSpec.buttonLabel);
     }
+    if (btnInstallGate) {
+      btnInstallGate.textContent = downloadSpec.buttonLabel;
+      btnInstallGate.title = downloadSpec.hint;
+      btnInstallGate.setAttribute('aria-label', downloadSpec.buttonLabel);
+    }
   } else {
     if (btnInstallApp) {
       btnInstallApp.textContent = 'Descargar app';
-      btnInstallApp.title = 'Ver instaladores para Android, Windows y Linux';
+      btnInstallApp.title = 'Ver instalación para Android, iPhone, Windows y Linux';
     }
     if (btnInstallTopbar) {
       btnInstallTopbar.textContent = 'Descargar app';
-      btnInstallTopbar.title = 'Ver instaladores para Android, Windows y Linux';
+      btnInstallTopbar.title = 'Ver instalación para Android, iPhone, Windows y Linux';
       btnInstallTopbar.setAttribute('aria-label', 'Descargar aplicación');
+    }
+    if (btnInstallGate) {
+      btnInstallGate.textContent = 'Instalar o descargar app';
+      btnInstallGate.title = 'Ver instalación para Android, iPhone, Windows y Linux';
+      btnInstallGate.setAttribute('aria-label', 'Instalar o descargar aplicación');
     }
   }
 
@@ -809,6 +828,7 @@ function setupAppDownloadFeatures() {
 
   btnInstallApp?.addEventListener('click', handleDownloadClick);
   btnInstallTopbar?.addEventListener('click', handleDownloadClick);
+  btnInstallGate?.addEventListener('click', handleDownloadClick);
 }
 
 function isEditableElement(target) {

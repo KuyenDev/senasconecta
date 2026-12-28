@@ -10,6 +10,12 @@
 
 import { getUiMode, renderVisualScheduleStrip } from './accessibility.js';
 import {
+  detectClientPlatform,
+  isIpadDevice,
+  isRunningInsideInstalledApp,
+  openIosInstallModal,
+} from './appDownloads.js';
+import {
   fetchUserNotifications,
   fetchVapidPublicKey,
   isCloudBackendEnabled,
@@ -535,6 +541,9 @@ export function createNotificationsControlCard({ compact = false, onChanged } = 
     const isPushActive = notifState.deviceSubscribed && info.permission === 'granted';
     const isLocalActive = !info.canWebPush && info.canLocalNotify && info.permission === 'granted';
     const isDenied = info.permission === 'denied';
+    const iosNeedsHomeScreen =
+      detectClientPlatform() === 'ios' && !isRunningInsideInstalledApp() && !info.canWebPush;
+    const iosDeviceName = isIpadDevice() ? 'iPad' : 'iPhone';
     const isVisual = getUiMode() === 'visual';
 
     const statusBadge = isPushActive
@@ -543,7 +552,9 @@ export function createNotificationsControlCard({ compact = false, onChanged } = 
         ? el('span', { className: 'status-chip badge-success' }, icon('checkCircle', { size: 12 }), el('span', { text: isVisual ? '✓' : 'Avisos activos al abrir la app' }))
         : isDenied
           ? el('span', { className: 'status-chip badge-warning' }, icon('bellOff', { size: 12 }), el('span', { text: isVisual ? '✕' : 'Bloqueadas en el navegador' }))
-          : el('span', { className: 'status-chip badge-info' }, icon('bell', { size: 12 }), el('span', { text: isVisual ? '!' : 'Desactivadas en este dispositivo' }));
+          : iosNeedsHomeScreen
+            ? el('span', { className: 'status-chip badge-info' }, icon('smartphone', { size: 12 }), el('span', { text: isVisual ? 'iOS' : `Instalar en ${iosDeviceName}` }))
+            : el('span', { className: 'status-chip badge-info' }, icon('bell', { size: 12 }), el('span', { text: isVisual ? '!' : 'Desactivadas en este dispositivo' }));
 
     const head = el(
       'div',
@@ -578,7 +589,9 @@ export function createNotificationsControlCard({ compact = false, onChanged } = 
         'Este entorno no admite push en segundo plano, pero verás avisos nativos al abrir la app y en la campana.';
     } else if (isDenied) {
       descText =
-        'Tienes las notificaciones bloqueadas para senasosorno.cl. Habilítalas en Ajustes del navegador o de Android y vuelve a pulsar activar.';
+        'Tienes las notificaciones bloqueadas para senasosorno.cl. Habilítalas en Ajustes del navegador o del teléfono y vuelve a pulsar activar.';
+    } else if (iosNeedsHomeScreen) {
+      descText = `En ${iosDeviceName}, Apple solo permite notificaciones push cuando agregas Señas Osorno a tu pantalla de inicio y la abres desde ese ícono.`;
     } else if (!info.canLocalNotify) {
       descText =
         'Este navegador no admite alertas del sistema, pero todas tus notificaciones aparecerán en esta campana.';
@@ -586,7 +599,20 @@ export function createNotificationsControlCard({ compact = false, onChanged } = 
 
     const actions = el('div', { className: 'notif-control-actions' });
 
-    if (!isPushActive && info.canLocalNotify) {
+    if (iosNeedsHomeScreen) {
+      actions.appendChild(
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-primary btn-sm',
+            onClick: () => openIosInstallModal({ fromNotifications: true }),
+          },
+          icon('smartphone', { size: 15 }),
+          el('span', { text: isVisual ? 'iOS' : `Instalar en ${iosDeviceName}` })
+        )
+      );
+    } else if (!isPushActive && info.canLocalNotify) {
       const enableSpan = el('span', { text: isVisual ? '✓' : 'Activar notificaciones' });
       const btnEnable = el(
         'button',
@@ -693,7 +719,9 @@ export function createNotificationsControlCard({ compact = false, onChanged } = 
 export function renderNotificationsOptInBanner({ onActivated } = {}) {
   if (!hasPersonalCloudAccount()) return null;
   const info = getPushSupportInfo();
-  if (!info.canWebPush) return null;
+  const iosNeedsHomeScreen =
+    detectClientPlatform() === 'ios' && !isRunningInsideInstalledApp() && !info.canWebPush;
+  if (!info.canWebPush && !iosNeedsHomeScreen) return null;
   if (info.permission === 'granted' && notifState.deviceSubscribed) return null;
   if (info.permission === 'denied') return null;
 
@@ -702,18 +730,27 @@ export function renderNotificationsOptInBanner({ onActivated } = {}) {
   } catch {}
 
   const isVisual = getUiMode() === 'visual';
+  const iosDeviceName = isIpadDevice() ? 'iPad' : 'iPhone';
   const banner = el('section', {
     className: 'card notif-optin-banner',
-    ariaLabel: 'Activar notificaciones de asignaciones',
+    ariaLabel: iosNeedsHomeScreen
+      ? `Instalar en ${iosDeviceName} para activar notificaciones`
+      : 'Activar notificaciones de asignaciones',
   });
 
-  const activateSpan = el('span', { text: isVisual ? '✓' : 'Activar avisos' });
+  const activateSpan = el('span', {
+    text: isVisual ? (iosNeedsHomeScreen ? 'iOS' : '✓') : iosNeedsHomeScreen ? `Instalar en ${iosDeviceName}` : 'Activar avisos',
+  });
   const btnActivate = el(
     'button',
     {
       type: 'button',
       className: 'btn btn-primary btn-sm',
       onClick: async () => {
+        if (iosNeedsHomeScreen) {
+          openIosInstallModal({ fromNotifications: true });
+          return;
+        }
         btnActivate.disabled = true;
         activateSpan.textContent = 'Activando…';
         try {
@@ -728,7 +765,7 @@ export function renderNotificationsOptInBanner({ onActivated } = {}) {
         }
       },
     },
-    icon('bell', { size: 15 }),
+    icon(iosNeedsHomeScreen ? 'smartphone' : 'bell', { size: 15 }),
     activateSpan
   );
 
@@ -765,9 +802,15 @@ export function renderNotificationsOptInBanner({ onActivated } = {}) {
         : el(
             'div',
             { className: 'notif-optin-copy' },
-            el('strong', { text: 'Recibe avisos de tus asignaciones' }),
+            el('strong', {
+              text: iosNeedsHomeScreen
+                ? `Instala Señas Osorno en tu ${iosDeviceName} para recibir avisos`
+                : 'Recibe avisos de tus asignaciones',
+            }),
             el('p', {
-              text: 'Te avisamos al instante al asignarte una parte, 1 semana antes, el día antes y 1 hora antes.',
+              text: iosNeedsHomeScreen
+                ? `Agrégala en 3 toques a tu pantalla de inicio para abrirla en pantalla completa y activar los avisos de tus asignaciones.`
+                : 'Te avisamos al instante al asignarte una parte, 1 semana antes, el día antes y 1 hora antes.',
             })
           ),
       el('div', { className: 'notif-optin-actions' }, btnActivate, btnDismiss)

@@ -64,7 +64,9 @@ class FrontendStaticE2ETests(unittest.TestCase):
             url = f'http://127.0.0.1:{port}'
             for rel in (
                 'index.html',
+                'ios-app.webmanifest',
                 'sw.js',
+                'push-sw.js',
                 'css/styles.css',
                 'js/app.js',
                 'js/appDownloads.js',

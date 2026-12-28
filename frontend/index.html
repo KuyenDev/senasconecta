@@ -7,7 +7,12 @@
   <meta name="description"
     content="Señas Osorno — Territorio · Comunicación · Predicación: plataforma territorial para acompañar y comunicarse en Lengua de Señas Chilena (LSCh).">
   <meta name="theme-color" content="#123A69">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Señas Osorno">
   <title>Señas Osorno</title>
+  <link rel="manifest" href="./ios-app.webmanifest">
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
   <link rel="icon" type="image/png" sizes="192x192" href="./assets/icon-192.png">
   <link rel="apple-touch-icon" sizes="180x180" href="./assets/apple-touch-icon.png">
@@ -100,6 +105,11 @@
         Solo el inicio de sesión con usuario queda guardado en el dispositivo. El acceso de invitado es solo por esta
         visita.
       </p>
+      <div id="access-gate-install-wrap" class="access-gate-install-wrap hidden">
+        <button id="btn-install-gate" type="button" class="btn btn-outline btn-sm access-gate-install-btn">
+          Descargar app
+        </button>
+      </div>
     </div>
   </div>
 

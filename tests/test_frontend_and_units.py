@@ -232,7 +232,11 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
 
         html_text = (FRONTEND_DIR / 'index.html').read_text(encoding='utf-8')
         self.assertIsNone(re.search(r'\son[a-z]+\s*=', html_text, re.IGNORECASE), 'Inline HTML event handlers forbidden')
-        self.assertNotIn('manifest.webmanifest', html_text, 'PWA manifest must not be linked anymore')
+        self.assertNotIn('manifest.webmanifest', html_text, 'Legacy PWA manifest must not be linked')
+        self.assertIn('href="./ios-app.webmanifest"', html_text)
+        self.assertIn('name="apple-mobile-web-app-capable"', html_text)
+        self.assertIn('name="apple-mobile-web-app-title"', html_text)
+        self.assertIn('id="btn-install-gate"', html_text)
         self.assertIn('href="./assets/apple-touch-icon.png"', html_text)
         self.assertIn('href="./assets/favicon.svg"', html_text)
         self.assertIn('href="./css/styles.css"', html_text)
@@ -253,6 +257,13 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
     def test_native_app_downloads_desktop_projects_and_pwa_cleanup(self):
         self.assertFalse((FRONTEND_DIR / 'manifest.webmanifest').exists())
 
+        ios_manifest_path = FRONTEND_DIR / 'ios-app.webmanifest'
+        self.assertTrue(ios_manifest_path.exists(), 'Falta frontend/ios-app.webmanifest para iPhone/iPad')
+        ios_manifest = json.loads(ios_manifest_path.read_text(encoding='utf-8'))
+        self.assertEqual(ios_manifest.get('display'), 'standalone')
+        self.assertEqual(ios_manifest.get('short_name'), 'Señas Osorno')
+        self.assertGreaterEqual(len(ios_manifest.get('icons', [])), 2)
+
         sw_path = FRONTEND_DIR / 'sw.js'
         self.assertTrue(sw_path.exists())
         sw_text = sw_path.read_text(encoding='utf-8')
@@ -265,6 +276,8 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
         self.assertIn('SenasOsorno.apk', dl_text)
         self.assertIn('SenasOsorno-Setup.exe', dl_text)
         self.assertIn('SenasOsorno.flatpak', dl_text)
+        self.assertIn('openIosInstallModal', dl_text)
+        self.assertIn('ios-guide', dl_text)
 
         # Iconos del sitio y proyectos de escritorio (Linux Flatpak y Windows EXE)
         for rel_path, dims in (

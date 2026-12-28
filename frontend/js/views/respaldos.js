@@ -1364,10 +1364,10 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
       el(
         'div',
         {},
-        el('h2', { className: 'card-title', text: 'Descargar aplicación' }),
+        el('h2', { className: 'card-title', text: 'Instalar o descargar aplicación' }),
         el('p', {
           className: 'card-subtitle',
-          text: 'Instaladores nativos conectados en vivo a senasosorno.cl para teléfono y computador.',
+          text: 'Instaladores nativos y acceso directo en pantalla completa conectados en vivo a senasosorno.cl.',
         })
       )
     ),
@@ -1383,7 +1383,7 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
             title: item.hint,
             onClick: () => triggerAppDownload(item),
           },
-          icon('download', { size: 15 }),
+          icon(item.installMode === 'ios-guide' ? 'smartphone' : 'download', { size: 15 }),
           el('span', { text: `${item.osLabel} (${item.ext})` })
         )
       )
