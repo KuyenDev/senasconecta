@@ -973,7 +973,8 @@ export function renderReunionesSection(host, {
       initialName: initialVz.name,
       emptyLabel: 'Sin asignar',
       placeholder: 'Quién maneja Video y Zoom',
-      genderFilter: 'M',
+      genderFilter: null,
+      groupByGender: true,
     });
     const acomodadorPicker = createUserPicker({
       id: 'reu-acomodador',
@@ -1293,7 +1294,7 @@ export function renderReunionesSection(host, {
         el(
           'div',
           { className: 'form-section' },
-          el('h3', { className: 'form-section-title', style: { display: 'flex', alignItems: 'center', gap: '7px' } }, icon('video', { size: 15 }), el('span', { text: 'Video / Zoom y apoyo técnico (hermanos)' })),
+          el('h3', { className: 'form-section-title', style: { display: 'flex', alignItems: 'center', gap: '7px' } }, icon('video', { size: 15 }), el('span', { text: 'Video / Zoom y apoyo técnico' })),
           el(
             'div',
             { className: 'reunion-tech-grid' },

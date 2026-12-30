@@ -34,7 +34,7 @@ const OPEN_TO_SISTERS_PART_RE =
   /\b(interpret\w*|comentar\w*|demostracion\w*|conversacion\w*|revisita\w*|discipul\w*|explica\w*|ayudante|senas|lsch)\b/i;
 
 const BROTHER_ONLY_MEETING_RE =
-  /\b(presiden\w*|oracion\w*|discurs\w*|orador\w*|conductor\w*|lector\w*|acomodador\w*|video|audio|zoom|capitan\w*|superintendente|anuncios|necesidades)\b/i;
+  /\b(presiden\w*|oracion\w*|discurs\w*|orador\w*|conductor\w*|lector\w*|acomodador\w*|capitan\w*|superintendente|anuncios|necesidades)\b/i;
 
 export function isBrotherOnlyMeetingPart(partText) {
   const clean = normalizeLookupName(partText);

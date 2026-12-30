@@ -501,7 +501,7 @@ export async function parseReunionesSpreadsheetFile(file) {
         : linkUserName(oradorRaw, { brothersOnly: true });
 
     const videoRaw = cell(cols.video) || cell(cols.audio_zoom);
-    const videoLinked = linkUserName(videoRaw, { brothersOnly: true });
+    const videoLinked = linkUserName(videoRaw, { brothersOnly: false });
     const acomLinked = linkUserName(cell(cols.acomodador), { brothersOnly: true });
 
     const interpretes = [];
