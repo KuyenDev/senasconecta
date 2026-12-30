@@ -169,6 +169,9 @@ let pollTimer = null;
 let focusBound = false;
 let swMessageBound = false;
 let lastPollAt = 0;
+let lastSwUpdateCheckAt = 0;
+let syncPushInFlight = false;
+const SW_UPDATE_THROTTLE_MS = 10 * 60 * 1000;
 
 const notifState = {
   items: [],
@@ -273,7 +276,11 @@ async function getPushServiceWorkerRegistration({ registerIfMissing = false } = 
     return /\/push-sw\.js(?:\?.*)?$/i.test(scriptUrl);
   });
   if (existing) {
-    existing.update().catch(() => {});
+    const now = Date.now();
+    if (now - lastSwUpdateCheckAt > SW_UPDATE_THROTTLE_MS) {
+      lastSwUpdateCheckAt = now;
+      existing.update().catch(() => {});
+    }
     if (existing.active) return existing;
     if (registerIfMissing) {
       try {
@@ -412,7 +419,15 @@ export async function refreshNotificationsInbox({ silent = true } = {}) {
     notifState.unreadCount = Number(res.unreadCount || 0);
     notifState.subscriptionCount = Number(res.subscriptionCount || 0);
     if (res.vapidPublicKey) notifState.vapidPublicKey = res.vapidPublicKey;
-    notifState.deviceSubscribed = Boolean(localSub && info.permission === 'granted');
+    const subscribedNow = Boolean(localSub && info.permission === 'granted');
+    if (subscribedNow || !syncPushInFlight) {
+      notifState.deviceSubscribed = subscribedNow;
+    }
+    if (subscribedNow) {
+      try {
+        localStorage.setItem(OPTIN_DISMISSED_KEY, '1');
+      } catch {}
+    }
     notifState.initialized = true;
     lastPollAt = Date.now();
 
@@ -434,6 +449,7 @@ export async function syncPushSubscriptionIfGranted() {
   notifState.permission = info.permission;
   if (!info.canWebPush || info.permission !== 'granted') return false;
 
+  syncPushInFlight = true;
   try {
     const reg = await getPushServiceWorkerRegistration({ registerIfMissing: true });
     if (!reg || !reg.pushManager) return false;
@@ -456,10 +472,15 @@ export async function syncPushSubscriptionIfGranted() {
     });
     notifState.deviceSubscribed = true;
     notifState.subscriptionCount = Number(res?.subscriptionCount || notifState.subscriptionCount || 1);
+    try {
+      localStorage.setItem(OPTIN_DISMISSED_KEY, '1');
+    } catch {}
     emitChange();
     return true;
   } catch {
     return false;
+  } finally {
+    syncPushInFlight = false;
   }
 }
 
@@ -511,7 +532,7 @@ export async function enablePushNotifications({ onStage } = {}) {
   }
 
   try {
-    localStorage.removeItem(OPTIN_DISMISSED_KEY);
+    localStorage.setItem(OPTIN_DISMISSED_KEY, '1');
   } catch {}
 
   if (!info.canWebPush) {
@@ -922,7 +943,7 @@ export function renderNotificationsOptInBanner({ onActivated } = {}) {
   const iosNeedsHomeScreen =
     detectClientPlatform() === 'ios' && !isRunningInsideInstalledApp() && !info.canWebPush;
   if (!info.canWebPush && !iosNeedsHomeScreen) return null;
-  if (info.permission === 'granted' && notifState.deviceSubscribed) return null;
+  if (info.permission === 'granted' || notifState.deviceSubscribed) return null;
   if (info.permission === 'denied') return null;
 
   try {
@@ -936,6 +957,38 @@ export function renderNotificationsOptInBanner({ onActivated } = {}) {
     ariaLabel: iosNeedsHomeScreen
       ? `Instalar en ${iosDeviceName} para activar notificaciones`
       : 'Activar notificaciones de asignaciones',
+  });
+
+  let unsubscribeBanner = null;
+  let everConnected = false;
+  const cleanupBannerListener = () => {
+    if (typeof unsubscribeBanner === 'function') {
+      const fn = unsubscribeBanner;
+      unsubscribeBanner = null;
+      fn();
+    }
+  };
+  const removeBanner = () => {
+    cleanupBannerListener();
+    banner.remove();
+  };
+
+  unsubscribeBanner = subscribeNotificationsState((snap) => {
+    if (banner.isConnected) {
+      everConnected = true;
+    } else if (everConnected) {
+      cleanupBannerListener();
+      return;
+    }
+    const liveInfo = getPushSupportInfo();
+    if (
+      liveInfo.permission === 'granted' ||
+      liveInfo.permission === 'denied' ||
+      snap?.permission === 'granted' ||
+      snap?.deviceSubscribed
+    ) {
+      removeBanner();
+    }
   });
 
   const activateSpan = el('span', {
@@ -968,7 +1021,10 @@ export function renderNotificationsOptInBanner({ onActivated } = {}) {
               6000
             );
           }
-          banner.remove();
+          try {
+            localStorage.setItem(OPTIN_DISMISSED_KEY, '1');
+          } catch {}
+          removeBanner();
           if (onActivated) onActivated();
         } catch (err) {
           showToast(err.message || 'No se pudieron activar las notificaciones.', 'error', 6500);
@@ -989,7 +1045,7 @@ export function renderNotificationsOptInBanner({ onActivated } = {}) {
       try {
         localStorage.setItem(OPTIN_DISMISSED_KEY, '1');
       } catch {}
-      banner.remove();
+      removeBanner();
     },
   });
 

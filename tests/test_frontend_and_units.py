@@ -228,6 +228,7 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
         self.assertIn('createNotifyAssignedToggle', notif_text)
         self.assertIn('withTimeout', notif_text)
         self.assertIn('waitForServiceWorkerActive', notif_text)
+        self.assertIn("if (info.permission === 'granted' || notifState.deviceSubscribed) return null;", notif_text)
         self.assertIn('silentNotificationIds', w_text)
         self.assertIn('notificar_asignados', w_text)
 
