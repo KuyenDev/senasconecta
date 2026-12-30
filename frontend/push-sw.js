@@ -36,7 +36,7 @@ if (typeof self !== 'undefined' && typeof self.addEventListener === 'function') 
     const options = {
       body,
       icon: './assets/icon-192.png',
-      badge: './assets/icon-192.png',
+      badge: './assets/badge-96.png',
       tag: String(payload.tag || `senas-osorno-${Date.now()}`),
       renotify: true,
       vibrate: [160, 80, 160],

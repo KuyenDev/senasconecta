@@ -91,6 +91,7 @@ class FrontendStaticE2ETests(unittest.TestCase):
                 'data/reuniones.json',
                 'data/eventos.json',
                 'data/meta.json',
+                'assets/badge-96.png',
                 'assets/tarjetas/mirasur/t001.png',
                 'assets/tarjetas/francke/t018.png',
                 'assets/tarjetas/francke/sector_d.jpg',

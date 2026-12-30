@@ -289,7 +289,7 @@ async function getPushServiceWorkerRegistration({ registerIfMissing = false } = 
   }
   if (!registerIfMissing) return null;
   const reg = await withTimeout(
-    navigator.serviceWorker.register(PUSH_SW_PATH, { scope: './' }),
+    navigator.serviceWorker.register(PUSH_SW_PATH, { scope: './', updateViaCache: 'none' }),
     SW_ACTIVATE_TIMEOUT_MS,
     'No se pudo registrar el servicio de notificaciones (push-sw.js).'
   );
@@ -351,6 +351,7 @@ function maybeNotifyLocallyForNewUnread(items, hadPreviousSnapshot) {
       const n = new window.Notification(latest.titulo || 'Señas Osorno', {
         body: latest.cuerpo || '',
         icon: './assets/icon-192.png',
+        badge: './assets/badge-96.png',
         tag: `so-local-${latest.id}`,
       });
       n.onclick = () => {

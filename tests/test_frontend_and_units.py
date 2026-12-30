@@ -209,7 +209,16 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
         push_sw_text = push_sw.read_text(encoding='utf-8')
         self.assertIn("addEventListener('push'", push_sw_text)
         self.assertIn("addEventListener('notificationclick'", push_sw_text)
+        self.assertIn("badge: './assets/badge-96.png'", push_sw_text)
         self.assertNotIn("addEventListener('fetch'", push_sw_text)
+
+        badge_file = FRONTEND_DIR / 'assets' / 'badge-96.png'
+        self.assertTrue(badge_file.exists(), 'Falta frontend/assets/badge-96.png para el badge monocromático de Android')
+        badge_raw = badge_file.read_bytes()
+        self.assertTrue(badge_raw.startswith(b'\x89PNG\r\n\x1a\n'))
+        bw, bh, _bdepth, bcolor_type = struct.unpack('>IIBB', badge_raw[16:26])
+        self.assertEqual((bw, bh), (96, 96))
+        self.assertEqual(bcolor_type, 6, 'badge-96.png debe ser PNG RGBA con transparencia para Android')
 
         notif_mod = FRONTEND_DIR / 'js' / 'notifications.js'
         self.assertTrue(notif_mod.exists(), 'Falta frontend/js/notifications.js')
