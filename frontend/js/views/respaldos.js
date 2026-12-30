@@ -12,6 +12,7 @@
 import {
   APP_DOWNLOAD_LIST,
   detectClientPlatform,
+  isRunningInsideInstalledApp,
   triggerAppDownload,
 } from '../appDownloads.js';
 import { openAccountSettingsModal, openConfirmModal, openPrintTerritorySheet } from '../adminModals.js';
@@ -1355,6 +1356,7 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
   );
 
   const currentPlatform = detectClientPlatform();
+  const isInstalledNow = isRunningInsideInstalledApp();
   const appsDownloadCard = el(
     'section',
     { className: 'card', style: { marginTop: '20px' } },
@@ -1364,29 +1366,37 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
       el(
         'div',
         {},
-        el('h2', { className: 'card-title', text: 'Instalar o descargar aplicación' }),
+        el('h2', {
+          className: 'card-title',
+          text: isInstalledNow ? 'Actualizar o descargar aplicación' : 'Instalar o descargar aplicación',
+        }),
         el('p', {
           className: 'card-subtitle',
-          text: 'Instaladores nativos y acceso directo en pantalla completa conectados en vivo a senasosorno.cl.',
+          text: isInstalledNow
+            ? 'Descarga la versión más reciente para tu dispositivo o instala Señas Osorno en otros equipos.'
+            : 'Instaladores nativos y acceso directo en pantalla completa conectados en vivo a senasosorno.cl.',
         })
       )
     ),
     el(
       'div',
       { className: 'card-body', style: { display: 'flex', gap: '10px', flexWrap: 'wrap' } },
-      ...APP_DOWNLOAD_LIST.map((item) =>
-        el(
+      ...APP_DOWNLOAD_LIST.map((item) => {
+        const isUpdateHere = Boolean(isInstalledNow && item.id === currentPlatform && item.installMode === 'download');
+        return el(
           'button',
           {
             type: 'button',
             className: item.id === currentPlatform ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm',
-            title: item.hint,
-            onClick: () => triggerAppDownload(item),
+            title: isUpdateHere && item.updateHint ? item.updateHint : item.hint,
+            onClick: () => triggerAppDownload(item, { isUpdate: isUpdateHere }),
           },
           icon(item.installMode === 'ios-guide' ? 'smartphone' : 'download', { size: 15 }),
-          el('span', { text: `${item.osLabel} (${item.ext})` })
-        )
-      )
+          el('span', {
+            text: isUpdateHere ? `Actualizar ${item.osLabel} (${item.ext})` : `${item.osLabel} (${item.ext})`,
+          })
+        );
+      })
     )
   );
 

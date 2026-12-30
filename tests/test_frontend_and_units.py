@@ -298,6 +298,8 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
         self.assertIn('SenasOsorno.flatpak', dl_text)
         self.assertIn('openIosInstallModal', dl_text)
         self.assertIn('ios-guide', dl_text)
+        self.assertIn('updateButtonLabel', dl_text)
+        self.assertIn('Actualizar app (.apk)', dl_text)
 
         # Iconos del sitio y proyectos de escritorio (Linux Flatpak y Windows EXE)
         for rel_path, dims in (

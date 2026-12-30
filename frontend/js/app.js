@@ -695,7 +695,7 @@ function performLogout() {
 }
 
 function setInstallButtonsVisible(visible) {
-  const show = Boolean(visible) && !isRunningInsideInstalledApp();
+  const show = Boolean(visible);
   btnInstallApp?.classList?.toggle('hidden', !show);
   btnInstallTopbar?.classList?.toggle('hidden', !show);
   accessGateInstallWrap?.classList?.toggle('hidden', !show);
@@ -777,26 +777,43 @@ function setupAppDownloadFeatures() {
     ev.preventDefault?.();
   });
 
-  if (isRunningInsideInstalledApp()) {
+  const installed = isRunningInsideInstalledApp();
+  const downloadSpec = getDownloadForCurrentPlatform();
+
+  // Quienes ya están dentro de la app instalada en iPhone/iPad se actualizan automáticamente desde la web
+  if (installed && (!downloadSpec || downloadSpec.installMode !== 'download')) {
     setInstallButtonsVisible(false);
     return;
   }
 
-  const downloadSpec = getDownloadForCurrentPlatform();
+  const isUpdateMode = Boolean(installed && downloadSpec?.installMode === 'download');
+  if (btnInstallTopbar) {
+    btnInstallTopbar.classList.toggle('btn-primary', !isUpdateMode);
+    btnInstallTopbar.classList.toggle('btn-outline', isUpdateMode);
+  }
+  if (btnInstallApp) {
+    btnInstallApp.classList.toggle('btn-primary', !isUpdateMode);
+    btnInstallApp.classList.toggle('btn-outline', isUpdateMode);
+  }
+
   if (downloadSpec) {
+    const fullLabel = isUpdateMode ? downloadSpec.updateButtonLabel || `Actualizar app (${downloadSpec.ext})` : downloadSpec.buttonLabel;
+    const topLabel = isUpdateMode ? downloadSpec.updateTopbarLabel || 'Actualizar' : downloadSpec.topbarLabel;
+    const hintText = isUpdateMode ? downloadSpec.updateHint || downloadSpec.hint : downloadSpec.hint;
+
     if (btnInstallApp) {
-      btnInstallApp.textContent = downloadSpec.buttonLabel;
-      btnInstallApp.title = downloadSpec.hint;
+      btnInstallApp.textContent = fullLabel;
+      btnInstallApp.title = hintText;
     }
     if (btnInstallTopbar) {
-      btnInstallTopbar.textContent = downloadSpec.topbarLabel;
-      btnInstallTopbar.title = downloadSpec.hint;
-      btnInstallTopbar.setAttribute('aria-label', downloadSpec.buttonLabel);
+      btnInstallTopbar.textContent = topLabel;
+      btnInstallTopbar.title = hintText;
+      btnInstallTopbar.setAttribute('aria-label', fullLabel);
     }
     if (btnInstallGate) {
-      btnInstallGate.textContent = downloadSpec.buttonLabel;
-      btnInstallGate.title = downloadSpec.hint;
-      btnInstallGate.setAttribute('aria-label', downloadSpec.buttonLabel);
+      btnInstallGate.textContent = fullLabel;
+      btnInstallGate.title = hintText;
+      btnInstallGate.setAttribute('aria-label', fullLabel);
     }
   } else {
     if (btnInstallApp) {
@@ -820,7 +837,7 @@ function setupAppDownloadFeatures() {
   const handleDownloadClick = () => {
     const target = getDownloadForCurrentPlatform();
     if (target) {
-      triggerAppDownload(target);
+      triggerAppDownload(target, { isUpdate: isUpdateMode });
       return;
     }
     openAppDownloadsModal();

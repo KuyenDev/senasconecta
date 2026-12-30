@@ -22,8 +22,11 @@ export const APP_DOWNLOADS = {
     installMode: 'download',
     buttonLabel: 'Descargar app (.apk)',
     topbarLabel: 'Instalar (.apk)',
+    updateButtonLabel: 'Actualizar app (.apk)',
+    updateTopbarLabel: 'Actualizar',
     url: 'https://github.com/KuyenDev/senasconecta/releases/download/android-latest/SenasOsorno.apk',
     hint: 'App Android en pantalla completa para teléfonos y tablets.',
+    updateHint: 'Descarga la versión más reciente del .apk para actualizar la app Android.',
   },
   ios: {
     id: 'ios',
@@ -33,8 +36,11 @@ export const APP_DOWNLOADS = {
     installMode: 'ios-guide',
     buttonLabel: 'Instalar en iPhone',
     topbarLabel: 'Instalar (iPhone)',
+    updateButtonLabel: '',
+    updateTopbarLabel: '',
     url: APP_PUBLIC_URL,
     hint: 'Agrega el ícono oficial en pantalla completa (sin App Store) y habilita notificaciones.',
+    updateHint: '',
   },
   windows: {
     id: 'windows',
@@ -44,8 +50,11 @@ export const APP_DOWNLOADS = {
     installMode: 'download',
     buttonLabel: 'Descargar app (.exe)',
     topbarLabel: 'Instalar (.exe)',
+    updateButtonLabel: 'Actualizar app (.exe)',
+    updateTopbarLabel: 'Actualizar',
     url: 'https://github.com/KuyenDev/senasconecta/releases/download/desktop-latest/SenasOsorno-Setup.exe',
     hint: 'Instalador liviano para Windows 10 y Windows 11 (64 bits).',
+    updateHint: 'Descarga la versión más reciente del instalador .exe para actualizar la app.',
   },
   linux: {
     id: 'linux',
@@ -55,8 +64,11 @@ export const APP_DOWNLOADS = {
     installMode: 'download',
     buttonLabel: 'Descargar app (.flatpak)',
     topbarLabel: 'Instalar (.flatpak)',
+    updateButtonLabel: 'Actualizar app (.flatpak)',
+    updateTopbarLabel: 'Actualizar',
     url: 'https://github.com/KuyenDev/senasconecta/releases/download/desktop-latest/SenasOsorno.flatpak',
     hint: 'Paquete Flatpak nativo (x86_64) para instalar con Discover, Software o flatpak install.',
+    updateHint: 'Descarga el paquete .flatpak más reciente para actualizar la app.',
   },
 };
 
@@ -367,7 +379,7 @@ export function openIosInstallModal({ fromNotifications = false } = {}) {
   });
 }
 
-export function triggerAppDownload(downloadSpec) {
+export function triggerAppDownload(downloadSpec, { isUpdate = null } = {}) {
   if (!downloadSpec) return;
   if (downloadSpec.installMode === 'ios-guide' || downloadSpec.id === 'ios') {
     openIosInstallModal();
@@ -382,23 +394,36 @@ export function triggerAppDownload(downloadSpec) {
   document.body.appendChild(link);
   link.click();
   link.remove();
-  showToast(`Descargando ${downloadSpec.filename} (${downloadSpec.osLabel})…`, 'info');
+  const updating =
+    isUpdate !== null
+      ? Boolean(isUpdate)
+      : Boolean(isRunningInsideInstalledApp() && downloadSpec.id === detectClientPlatform());
+  showToast(
+    updating
+      ? `Descargando actualización ${downloadSpec.filename} (${downloadSpec.osLabel})…`
+      : `Descargando ${downloadSpec.filename} (${downloadSpec.osLabel})…`,
+    'info'
+  );
 }
 
 export function openAppDownloadsModal() {
   const platform = detectClientPlatform();
+  const installed = isRunningInsideInstalledApp();
   const body = el('div', { style: { display: 'grid', gap: '12px' } });
 
   body.appendChild(
     el('p', {
       className: 'text-muted',
-      text: 'Elige tu dispositivo para instalar o descargar Señas Osorno:',
+      text: installed
+        ? 'Actualiza tu app actual o descarga Señas Osorno para otros dispositivos:'
+        : 'Elige tu dispositivo para instalar o descargar Señas Osorno:',
     })
   );
 
   for (const item of APP_DOWNLOAD_LIST) {
     const isCurrent = item.id === platform;
     const isIosItem = item.installMode === 'ios-guide';
+    const showUpdate = Boolean(installed && isCurrent && !isIosItem);
     body.appendChild(
       el(
         'div',
@@ -419,17 +444,27 @@ export function openAppDownloadsModal() {
           'div',
           { style: { minWidth: '180px', flex: '1 1 200px' } },
           el('strong', { text: `${item.osLabel} (${item.ext})` }),
-          el('p', { className: 'text-muted', style: { margin: '2px 0 0', fontSize: '0.85rem' }, text: item.hint })
+          el('p', {
+            className: 'text-muted',
+            style: { margin: '2px 0 0', fontSize: '0.85rem' },
+            text: showUpdate && item.updateHint ? item.updateHint : item.hint,
+          })
         ),
         el(
           'button',
           {
             type: 'button',
             className: isCurrent ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm',
-            onClick: () => triggerAppDownload(item),
+            onClick: () => triggerAppDownload(item, { isUpdate: showUpdate }),
           },
           icon(isIosItem ? 'smartphone' : 'download', { size: 15 }),
-          el('span', { text: isIosItem ? 'Instalar en iOS' : `Descargar ${item.ext}` })
+          el('span', {
+            text: isIosItem
+              ? 'Instalar en iOS'
+              : showUpdate
+                ? `Actualizar ${item.ext}`
+                : `Descargar ${item.ext}`,
+          })
         )
       )
     );
@@ -442,7 +477,7 @@ export function openAppDownloadsModal() {
   );
 
   openModal({
-    title: 'Instalar o descargar aplicación',
+    title: installed ? 'Actualizar o descargar aplicación' : 'Instalar o descargar aplicación',
     size: 'sm',
     body,
     footer,
