@@ -5,6 +5,7 @@
  * - Provee un selector inteligente de usuarios con vista previa del avatar y opción de nombre manual.
  */
 
+import { getUiMode } from './accessibility.js';
 import { icon } from './icons.js';
 import { state } from './state.js';
 import { el } from './utils.js';
@@ -257,15 +258,145 @@ function computeFallbackInitials(name) {
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 }
 
-export function createUserAvatarNode(resolved, size = 'sm') {
+let activeAvatarZoomOverlay = null;
+
+function isDeafVisualModeActive() {
+  const mode = getUiMode();
+  return mode === 'easy' || mode === 'visual';
+}
+
+export function closeUserAvatarZoomModal() {
+  if (!activeAvatarZoomOverlay) return;
+  const { overlay, onKeyDown } = activeAvatarZoomOverlay;
+  activeAvatarZoomOverlay = null;
+  document.removeEventListener('keydown', onKeyDown, true);
+  overlay.remove();
+}
+
+export function openUserAvatarZoomModal(resolved, { prefix = '' } = {}) {
+  if (!resolved?.avatarData || typeof document === 'undefined') return;
+  closeUserAvatarZoomModal();
+
+  const pureVisual = getUiMode() === 'visual';
+  const displayName = String(resolved.displayName || '').trim();
+  const cleanPrefix = String(prefix || '').replace(/[:·\s]+$/g, '').trim();
+
+  const closeBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'avatar-zoom-close',
+      ariaLabel: 'Cerrar foto ampliada',
+      onClick: (ev) => {
+        ev.stopPropagation();
+        closeUserAvatarZoomModal();
+      },
+    },
+    el('span', { ariaHidden: 'true', text: '✕' })
+  );
+
+  const img = el('img', {
+    className: 'avatar-zoom-img',
+    src: resolved.avatarData,
+    alt: pureVisual ? 'Foto de perfil ampliada' : displayName || 'Foto de perfil ampliada',
+    draggable: 'false',
+  });
+
+  const caption = !pureVisual && displayName
+    ? el(
+        'div',
+        { className: 'avatar-zoom-caption' },
+        cleanPrefix ? el('span', { className: 'avatar-zoom-prefix', text: cleanPrefix }) : null,
+        el('strong', { className: 'avatar-zoom-name', text: displayName })
+      )
+    : null;
+
+  const card = el(
+    'div',
+    {
+      className: `avatar-zoom-card ${pureVisual ? 'is-pure-visual' : ''}`.trim(),
+      onClick: (ev) => ev.stopPropagation(),
+    },
+    closeBtn,
+    img,
+    caption
+  );
+
+  const overlay = el(
+    'div',
+    {
+      id: 'avatar-zoom-overlay',
+      className: 'avatar-zoom-backdrop',
+      role: 'dialog',
+      ariaModal: 'true',
+      ariaLabel: pureVisual ? 'Foto ampliada' : `Foto de ${displayName || 'perfil'}`,
+      onClick: () => closeUserAvatarZoomModal(),
+    },
+    card
+  );
+
+  const onKeyDown = (ev) => {
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeUserAvatarZoomModal();
+    }
+  };
+
+  document.addEventListener('keydown', onKeyDown, true);
+  document.body.appendChild(overlay);
+  activeAvatarZoomOverlay = { overlay, onKeyDown };
+  closeBtn.focus?.();
+}
+
+function attachAvatarDoubleTapZoom(node, resolved, { prefix = '' } = {}) {
+  if (!node || !resolved?.avatarData) return;
+  let lastTapAt = 0;
+  let lastOpenedAt = 0;
+
+  const triggerOpen = (ev) => {
+    if (!isDeafVisualModeActive()) return false;
+    const now = Date.now();
+    if (now - lastOpenedAt < 450) return true;
+    lastOpenedAt = now;
+    lastTapAt = 0;
+    ev?.preventDefault?.();
+    ev?.stopPropagation?.();
+    openUserAvatarZoomModal(resolved, { prefix });
+    return true;
+  };
+
+  node.addEventListener('click', (ev) => {
+    if (!isDeafVisualModeActive()) {
+      lastTapAt = 0;
+      return;
+    }
+    const now = Date.now();
+    if (lastTapAt && now - lastTapAt <= 420) {
+      triggerOpen(ev);
+    } else {
+      lastTapAt = now;
+    }
+  });
+
+  node.addEventListener('dblclick', (ev) => {
+    triggerOpen(ev);
+  });
+}
+
+export function createUserAvatarNode(resolved, size = 'sm', { enableDoubleTapZoom = true } = {}) {
   const sizeClass = size === 'xs' ? 'is-xs' : size === 'md' ? 'is-md' : 'is-sm';
   if (resolved?.avatarData) {
-    return el('img', {
-      className: `user-chip-avatar ${sizeClass}`,
+    const img = el('img', {
+      className: `user-chip-avatar ${sizeClass} has-avatar-photo`,
       src: resolved.avatarData,
       alt: '',
       draggable: 'false',
     });
+    if (enableDoubleTapZoom) {
+      attachAvatarDoubleTapZoom(img, resolved);
+    }
+    return img;
   }
   if (resolved?.isLinked || resolved?.displayName) {
     return el('span', {
@@ -289,17 +420,27 @@ export function renderUserChip({
   const text = resolved.displayName || fallbackText;
   if (!text) return null;
 
+  const hasPhoto = Boolean(resolved.avatarData);
   const sizeClass = size === 'xs' ? 'is-xs' : size === 'md' ? 'is-md' : 'is-sm';
-  return el(
+  const chip = el(
     'span',
     {
-      className: `user-assign-chip ${sizeClass} ${resolved.isLinked ? 'is-linked' : ''} ${inline ? 'is-inline' : ''}`.trim(),
-      title: resolved.isLinked ? `Cuenta: ${resolved.displayName}` : resolved.displayName,
+      className: `user-assign-chip ${sizeClass} ${resolved.isLinked ? 'is-linked' : ''} ${inline ? 'is-inline' : ''} ${hasPhoto ? 'has-avatar-photo' : ''}`.trim(),
+      title: hasPhoto && isDeafVisualModeActive()
+        ? `${resolved.displayName} (toca 2 veces la foto para ampliar)`
+        : resolved.isLinked
+          ? `Cuenta: ${resolved.displayName}`
+          : resolved.displayName,
     },
     prefix ? el('span', { className: 'user-chip-prefix', text: prefix }) : null,
-    createUserAvatarNode(resolved, size),
+    createUserAvatarNode(resolved, size, { enableDoubleTapZoom: false }),
     el('span', { className: 'user-chip-name', text })
   );
+
+  if (hasPhoto) {
+    attachAvatarDoubleTapZoom(chip, resolved, { prefix });
+  }
+  return chip;
 }
 
 export function createUserPicker({

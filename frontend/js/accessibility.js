@@ -594,14 +594,14 @@ const MODE_OPTIONS = [
   {
     value: 'easy',
     title: 'Visual · Lectura simple',
-    subtitle: 'Más dibujos, reloj y textos cortos y directos',
+    subtitle: 'Dibujos, textos cortos y doble toque en fotos para ampliar caras',
     iconName: 'lsch',
     badge: 'Modo Sordo',
   },
   {
     value: 'visual',
     title: '100% Visual (Sin lectura)',
-    subtitle: 'Dibujos grandes, reloj, días y caras en foto',
+    subtitle: 'Dibujos grandes, reloj, días y doble toque en fotos para ver caras',
     iconName: 'eye',
     badge: 'No lector',
   },

@@ -137,6 +137,7 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
         ud_text = (FRONTEND_DIR / 'js' / 'userDirectory.js').read_text(encoding='utf-8')
         self.assertIn('genderFilter', ud_text)
         self.assertIn('isBrotherOnlyMeetingPart', ud_text)
+        self.assertIn('openUserAvatarZoomModal', ud_text)
         self.assertIn('canCurrentUserManageReuniones', ud_text)
         self.assertIn('canCurrentUserManageTerritorios', ud_text)
         self.assertIn('canCurrentUserManagePredicacion', ud_text)
