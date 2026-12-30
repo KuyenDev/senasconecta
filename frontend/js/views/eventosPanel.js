@@ -297,11 +297,12 @@ export function renderEventosSection(
 
     const anfitrionPicker = createUserPicker({
       id: 'evt-anfitrion',
-      usuarioId: existing?.anfitrion_usuario_id || null,
-      name: existing?.anfitrion_nombre || '',
-      allowManual: true,
-      placeholder: 'Sin anfitrión (ej. Salón) o elegir hermano/a',
-      manualPlaceholder: 'Ej. Familia Cares / Casa de Gladys…',
+      initialUsuarioId: existing?.anfitrion_usuario_id || null,
+      initialName: existing?.anfitrion_nombre || '',
+      allowCustom: true,
+      groupByGender: true,
+      emptyLabel: 'Sin anfitrión (ej. Salón)',
+      placeholder: 'Ej. Familia Cares / Casa de Gladys…',
     });
 
     const inLugar = el('input', {
@@ -340,11 +341,12 @@ export function renderEventosSection(
 
     const encargadoPicker = createUserPicker({
       id: 'evt-encargado',
-      usuarioId: existing?.encargado_usuario_id || null,
-      name: existing?.encargado || '',
-      allowManual: true,
-      placeholder: 'Opcional — elegir organizador',
-      manualPlaceholder: 'Nombre del hermano encargado…',
+      initialUsuarioId: existing?.encargado_usuario_id || null,
+      initialName: existing?.encargado || '',
+      allowCustom: true,
+      groupByGender: true,
+      emptyLabel: 'Sin encargado',
+      placeholder: 'Nombre del hermano encargado…',
     });
 
     const inNotas = el('textarea', {
@@ -473,14 +475,14 @@ export function renderEventosSection(
           hora: inHora.value || '',
           hora_fin: inHoraFin.value || '',
           modalidad,
-          anfitrion_usuario_id: modalidad === 'zoom' ? null : anf.usuarioId,
-          anfitrion_nombre: modalidad === 'zoom' ? '' : anf.name,
+          anfitrion_usuario_id: modalidad === 'zoom' ? null : anf.usuario_id,
+          anfitrion_nombre: modalidad === 'zoom' ? '' : anf.nombre,
           lugar: modalidad === 'zoom' ? '' : inLugar.value.trim(),
           direccion: modalidad === 'zoom' ? '' : inDireccion.value.trim(),
           mapa_url: modalidad === 'zoom' ? '' : inMapaUrl.value.trim(),
           enlace_zoom: modalidad === 'presencial' ? '' : inZoomUrl.value.trim(),
-          encargado_usuario_id: enc.usuarioId,
-          encargado: enc.name,
+          encargado_usuario_id: enc.usuario_id,
+          encargado: enc.nombre,
           notas: inNotas.value.trim(),
           estado: selEstado.value || 'programado',
         };

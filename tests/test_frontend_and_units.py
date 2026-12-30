@@ -192,6 +192,9 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
         evt_panel_text = evt_panel.read_text(encoding='utf-8')
         self.assertIn('renderEventosSection', evt_panel_text)
         self.assertIn('nombre_asamblea', evt_panel_text)
+        self.assertIn('initialUsuarioId: existing?.anfitrion_usuario_id', evt_panel_text)
+        self.assertIn('anf.usuario_id', evt_panel_text)
+        self.assertIn('anf.nombre', evt_panel_text)
 
         cal_text = (FRONTEND_DIR / 'js' / 'calendarExport.js').read_text(encoding='utf-8')
         self.assertIn('buildEventoCalendarEvent', cal_text)
