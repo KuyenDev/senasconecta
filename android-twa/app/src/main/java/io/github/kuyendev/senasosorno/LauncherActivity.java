@@ -1,6 +1,8 @@
 package io.github.kuyendev.senasosorno;
 
 import android.Manifest;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
@@ -19,8 +21,24 @@ public class LauncherActivity extends com.google.androidbrowserhelper.trusted.La
     private static final int REQ_RUNTIME_PERMISSIONS = 4012;
     private static final String PREFS_NAME = "senas_twa_prefs";
     private static final String KEY_PERMISSIONS_PROMPTED = "permissions_prompted_v3";
+    private static final String DEFAULT_NOTIF_CHANNEL_ID = "senas_osorno_avisos";
 
     private boolean mWaitingForPermissions = false;
+
+    private void ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            if (nm != null && nm.getNotificationChannel(DEFAULT_NOTIF_CHANNEL_ID) == null) {
+                NotificationChannel channel = new NotificationChannel(
+                        DEFAULT_NOTIF_CHANNEL_ID,
+                        "Asignaciones y avisos",
+                        NotificationManager.IMPORTANCE_HIGH
+                );
+                channel.setDescription("Recordatorios de reuniones, predicación y eventos de Señas Osorno.");
+                nm.createNotificationChannel(channel);
+            }
+        }
+    }
 
     private List<String> getMissingStartupPermissions() {
         List<String> missing = new ArrayList<>();
@@ -66,6 +84,7 @@ public class LauncherActivity extends com.google.androidbrowserhelper.trusted.La
         super.onCreate(savedInstanceState);
         // En Android 8.0+ una Activity translúcida no debe fijar orientación
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        ensureNotificationChannel();
 
         if (mWaitingForPermissions && !isFinishing()) {
             SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
