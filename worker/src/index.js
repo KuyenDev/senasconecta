@@ -498,7 +498,7 @@ function todayChileIsoDate() {
 }
 
 async function readFullDataset(env, session = null) {
-  const [kvRes, locRes, perRes, terRes, congRes, salRes, reuRes, anuRes, usrRes] = await env.DB.batch([
+  const [kvRes, locRes, perRes, terRes, congRes, salRes, reuRes, evtRes, anuRes, usrRes] = await env.DB.batch([
     env.DB.prepare("SELECT key, value_json FROM kv_store WHERE key IN ('categorias', 'meta')"),
     env.DB.prepare('SELECT data_json FROM localidades ORDER BY id ASC'),
     env.DB.prepare('SELECT data_json FROM personas ORDER BY id ASC'),
@@ -506,6 +506,7 @@ async function readFullDataset(env, session = null) {
     env.DB.prepare('SELECT data_json FROM congregaciones ORDER BY LOWER(nombre) ASC'),
     env.DB.prepare('SELECT data_json FROM salidas ORDER BY fecha ASC'),
     env.DB.prepare('SELECT data_json FROM reuniones ORDER BY fecha ASC'),
+    env.DB.prepare('SELECT data_json FROM eventos ORDER BY fecha ASC'),
     env.DB.prepare('SELECT data_json FROM anuncios ORDER BY fijado DESC, updated_at DESC'),
     env.DB.prepare(
       'SELECT id, nombre, apellido, role, genero, permisos_json, avatar_data FROM usuarios WHERE activo = 1 ORDER BY LOWER(nombre) ASC, LOWER(apellido) ASC'
@@ -540,10 +541,11 @@ async function readFullDataset(env, session = null) {
   const congregaciones = (congRes.results || []).map((r) => JSON.parse(r.data_json));
   const salidas = (salRes.results || []).map((r) => JSON.parse(r.data_json));
   const reuniones = (reuRes.results || []).map((r) => JSON.parse(r.data_json));
+  const eventos = (evtRes.results || []).map((r) => JSON.parse(r.data_json));
   const anuncios = (anuRes.results || []).map((r) => JSON.parse(r.data_json));
   const usuarios = (usrRes.results || []).map((r) => serializeUser(r));
 
-  // Auto-marcar reuniones pasadas (fecha < hoy en Chile) como realizadas en D1
+  // Auto-marcar reuniones y eventos especiales pasados (fecha < hoy en Chile) como realizados en D1
   const todayCl = todayChileIsoDate();
   const autoCompleteStmts = [];
   const autoNow = new Date().toISOString();
@@ -557,6 +559,21 @@ async function readFullDataset(env, session = null) {
           JSON.stringify(r),
           autoNow,
           String(r.id)
+        )
+      );
+    }
+  }
+  for (const ev of eventos) {
+    const endDate = /^\d{4}-\d{2}-\d{2}$/.test(String(ev?.fecha_fin || '')) ? ev.fecha_fin : String(ev?.fecha || '');
+    if (ev && ev.estado === 'programado' && /^\d{4}-\d{2}-\d{2}$/.test(endDate) && endDate < todayCl) {
+      ev.estado = 'realizado';
+      ev.fecha_actualizacion = autoNow;
+      autoCompleteStmts.push(
+        env.DB.prepare('UPDATE eventos SET estado = ?, data_json = ?, updated_at = ? WHERE id = ?').bind(
+          'realizado',
+          JSON.stringify(ev),
+          autoNow,
+          String(ev.id)
         )
       );
     }
@@ -576,6 +593,7 @@ async function readFullDataset(env, session = null) {
       congregaciones,
       salidas,
       reuniones,
+      eventos,
       anuncios,
       usuarios,
       meta: {
@@ -591,6 +609,7 @@ async function readFullDataset(env, session = null) {
           territorios_congregaciones: congregaciones.reduce((s, c) => s + (Array.isArray(c.territorios) ? c.territorios.length : 0), 0),
           salidas: salidas.length,
           reuniones: reuniones.length,
+          eventos: eventos.length,
           anuncios: anuncios.length,
           usuarios: usuarios.length,
         },
@@ -1244,6 +1263,73 @@ function sanitizeSalidaPayload(raw, fallbackId, nowIso) {
   };
 }
 
+function sanitizeEventoPayload(raw, fallbackId, nowIso) {
+  const e = raw && typeof raw === 'object' ? raw : {};
+  const fechaRaw = String(e.fecha ?? '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fechaRaw)) {
+    throw new Error('La fecha del evento es obligatoria (formato YYYY-MM-DD).');
+  }
+  const fechaFinRaw = String(e.fecha_fin ?? '').slice(0, 10);
+  const fecha_fin = /^\d{4}-\d{2}-\d{2}$/.test(fechaFinRaw) && fechaFinRaw >= fechaRaw ? fechaFinRaw : '';
+
+  const allowedTipos = ['asamblea', 'broadcasting', 'conmemoracion', 'reunion_especial', 'convivencia', 'otro'];
+  const rawTipo = String(e.tipo ?? 'asamblea').trim().toLowerCase();
+  const tipo = allowedTipos.includes(rawTipo) ? rawTipo : 'otro';
+
+  const hmStart = /^(\d{1,2}):(\d{2})/.exec(String(e.hora ?? '').trim());
+  const hora = hmStart ? `${String(Math.min(23, Number(hmStart[1]))).padStart(2, '0')}:${hmStart[2]}` : '';
+  const hmEnd = /^(\d{1,2}):(\d{2})/.exec(String(e.hora_fin ?? '').trim());
+  const hora_fin = hmEnd ? `${String(Math.min(23, Number(hmEnd[1]))).padStart(2, '0')}:${hmEnd[2]}` : '';
+
+  const rawMod = String(e.modalidad ?? 'presencial').trim().toLowerCase();
+  const modalidad = ['presencial', 'zoom', 'hibrido'].includes(rawMod) ? rawMod : 'presencial';
+
+  const rawEstado = String(e.estado ?? 'programado').trim().toLowerCase();
+  const estado = ['programado', 'realizado', 'cancelado'].includes(rawEstado) ? rawEstado : 'programado';
+
+  const mapRaw = String(e.mapa_url ?? '').trim();
+  const mapa_url = /^https?:\/\//i.test(mapRaw) ? mapRaw.slice(0, 500) : '';
+  const zoomRaw = String(e.enlace_zoom ?? '').trim();
+  const enlace_zoom = /^https?:\/\//i.test(zoomRaw) ? zoomRaw.slice(0, 500) : '';
+
+  const nombre_asamblea = String(e.nombre_asamblea ?? '').trim().slice(0, 180);
+  const defaultTitles = {
+    asamblea: nombre_asamblea || 'Asamblea',
+    broadcasting: 'Broadcasting',
+    conmemoracion: 'Conmemoración',
+    reunion_especial: 'Reunión especial',
+    convivencia: 'Actividad del grupo',
+    otro: 'Evento especial',
+  };
+  const titulo = String(e.titulo ?? '').trim().slice(0, 180) || defaultTitles[tipo];
+  const rand = crypto.randomUUID().slice(0, 6);
+  const id = String(fallbackId || e.id || `evt-${fechaRaw.replace(/-/g, '')}-${rand}`).trim();
+
+  return {
+    id,
+    tipo,
+    titulo,
+    nombre_asamblea,
+    fecha: fechaRaw,
+    fecha_fin,
+    hora,
+    hora_fin,
+    modalidad,
+    anfitrion_usuario_id: asPositiveIntOrNull(e.anfitrion_usuario_id),
+    anfitrion_nombre: String(e.anfitrion_nombre ?? '').trim().slice(0, 120),
+    lugar: String(e.lugar ?? '').trim().slice(0, 180),
+    direccion: String(e.direccion ?? '').trim().slice(0, 260),
+    mapa_url,
+    enlace_zoom,
+    encargado_usuario_id: asPositiveIntOrNull(e.encargado_usuario_id),
+    encargado: String(e.encargado ?? '').trim().slice(0, 120),
+    notas: String(e.notas ?? '').trim().slice(0, 1200),
+    estado,
+    fecha_creacion: String(e.fecha_creacion || nowIso),
+    fecha_actualizacion: nowIso,
+  };
+}
+
 function sanitizeAnuncioPayload(raw, fallbackId, autorUser, nowIso) {
   const a = raw && typeof raw === 'object' ? raw : {};
   const titulo = String(a.titulo ?? '').trim().slice(0, 140);
@@ -1651,6 +1737,43 @@ async function handleCreateProposal(request, env, session, origin) {
       titulo = `Eliminar predicación · ${prevSal.fecha} (${prevSal.hora})`;
       resumen = prevSal.punto_encuentro || 'Salida programada';
     }
+  } else if (['evento_crear', 'evento_editar', 'evento_eliminar'].includes(tipo)) {
+    const canManageEventos =
+      session.role === 'admin' ||
+      (user.genero === 'M' &&
+        (Boolean(user.permisos?.reuniones) || Boolean(user.permisos?.predicacion) || Boolean(user.permisos?.anuncios)));
+    if (!canManageEventos) {
+      return jsonResponse({ error: 'No tienes privilegio habilitado para proponer eventos especiales.' }, 403, origin);
+    }
+    if (tipo === 'evento_crear') {
+      const evt = sanitizeEventoPayload(payload.evento || payload, '', now);
+      cleanPayload = { evento: evt };
+      titulo = `Nuevo evento · ${evt.titulo}`;
+      resumen = [evt.fecha, evt.hora, evt.anfitrion_nombre ? `Casa de ${evt.anfitrion_nombre}` : '', evt.direccion || evt.lugar]
+        .filter(Boolean)
+        .join(' · ');
+    } else if (tipo === 'evento_editar') {
+      const targetId = String(payload.evento_id || payload.evento?.id || '').trim();
+      if (!targetId) return jsonResponse({ error: 'Falta el identificador del evento.' }, 400, origin);
+      const existingRow = await env.DB.prepare('SELECT id, data_json FROM eventos WHERE id = ?').bind(targetId).first();
+      if (!existingRow) return jsonResponse({ error: 'El evento indicado no existe.' }, 404, origin);
+      const prevEvt = JSON.parse(existingRow.data_json);
+      const evt = sanitizeEventoPayload({ ...prevEvt, ...(payload.evento || payload) }, targetId, now);
+      cleanPayload = { evento_id: targetId, evento: evt };
+      titulo = `Editar evento · ${evt.titulo}`;
+      resumen = [evt.fecha, evt.hora, evt.anfitrion_nombre ? `Casa de ${evt.anfitrion_nombre}` : '', evt.direccion || evt.lugar]
+        .filter(Boolean)
+        .join(' · ');
+    } else if (tipo === 'evento_eliminar') {
+      const targetId = String(payload.evento_id || '').trim();
+      if (!targetId) return jsonResponse({ error: 'Falta el identificador del evento.' }, 400, origin);
+      const existingRow = await env.DB.prepare('SELECT id, data_json FROM eventos WHERE id = ?').bind(targetId).first();
+      if (!existingRow) return jsonResponse({ error: 'El evento indicado no existe.' }, 404, origin);
+      const prevEvt = JSON.parse(existingRow.data_json);
+      cleanPayload = { evento_id: targetId, titulo: prevEvt.titulo || 'Evento', fecha: prevEvt.fecha || '' };
+      titulo = `Eliminar evento · ${prevEvt.titulo || prevEvt.fecha || 'Evento'}`;
+      resumen = [prevEvt.fecha, prevEvt.direccion || prevEvt.lugar].filter(Boolean).join(' · ');
+    }
   } else if (['anuncio_crear', 'anuncio_editar', 'anuncio_eliminar'].includes(tipo)) {
     const canManageAnuncios =
       session.role === 'admin' || (user.genero === 'M' && Boolean(user.permisos?.anuncios));
@@ -1939,6 +2062,21 @@ async function handleApproveProposal(proposalId, request, env, session, origin, 
     assignmentDiffs.salidas.push({ prev, next: sal });
   } else if (row.tipo === 'salida_eliminar') {
     await env.DB.prepare('DELETE FROM salidas WHERE id = ?').bind(String(payload.salida_id || '')).run();
+  } else if (row.tipo === 'evento_crear') {
+    const evt = sanitizeEventoPayload(payload.evento, '', now);
+    await env.DB.prepare('INSERT OR REPLACE INTO eventos (id, fecha, estado, data_json, updated_at) VALUES (?, ?, ?, ?, ?)')
+      .bind(evt.id, evt.fecha, evt.estado, JSON.stringify(evt), now)
+      .run();
+  } else if (row.tipo === 'evento_editar') {
+    const targetId = String(payload.evento_id || payload.evento?.id || '');
+    const existingRow = await env.DB.prepare('SELECT id, data_json FROM eventos WHERE id = ?').bind(targetId).first();
+    const prev = existingRow ? JSON.parse(existingRow.data_json) : {};
+    const evt = sanitizeEventoPayload({ ...prev, ...(payload.evento || {}), fecha_creacion: prev.fecha_creacion || now }, targetId, now);
+    await env.DB.prepare('INSERT OR REPLACE INTO eventos (id, fecha, estado, data_json, updated_at) VALUES (?, ?, ?, ?, ?)')
+      .bind(evt.id, evt.fecha, evt.estado, JSON.stringify(evt), now)
+      .run();
+  } else if (row.tipo === 'evento_eliminar') {
+    await env.DB.prepare('DELETE FROM eventos WHERE id = ?').bind(String(payload.evento_id || '')).run();
   } else if (row.tipo === 'anuncio_crear') {
     const anu = sanitizeAnuncioPayload(payload.anuncio, '', { id: row.autor_usuario_id, fullName: row.autor_nombre }, now);
     await env.DB.prepare('INSERT OR REPLACE INTO anuncios (id, fijado, activo, data_json, updated_at) VALUES (?, ?, ?, ?, ?)')
@@ -2146,7 +2284,7 @@ async function handleSaveDataset(request, env, session, origin, ctx) {
   const data = body.data && typeof body.data === 'object' ? body.data : body;
   const changed = Array.isArray(body.changedCollections) && body.changedCollections.length
     ? new Set(body.changedCollections)
-    : new Set(['categorias', 'localidades', 'personas', 'territorios', 'congregaciones', 'salidas', 'reuniones', 'anuncios', 'meta']);
+    : new Set(['categorias', 'localidades', 'personas', 'territorios', 'congregaciones', 'salidas', 'reuniones', 'eventos', 'anuncios', 'meta']);
 
   const now = new Date().toISOString();
   const assignmentDiffs = { reuniones: [], salidas: [] };
@@ -2251,6 +2389,15 @@ async function handleSaveDataset(request, env, session, origin, ctx) {
     for (const r of data.reuniones) {
       assignmentDiffs.reuniones.push({ prev: prevReuMap.get(String(r.id)) || null, next: r });
     }
+  }
+
+  if (changed.has('eventos') && Array.isArray(data.eventos)) {
+    const stmts = data.eventos.map((e) =>
+      env.DB.prepare('INSERT OR REPLACE INTO eventos (id, fecha, estado, data_json, updated_at) VALUES (?, ?, ?, ?, ?)')
+        .bind(String(e.id), String(e.fecha || ''), String(e.estado || 'programado'), JSON.stringify(e), now)
+    );
+    await runBatchedStatements(env.DB, stmts, 40);
+    await syncTableByIds(env.DB, 'eventos', 'id', data.eventos.map((e) => String(e.id)));
   }
 
   if (changed.has('anuncios') && Array.isArray(data.anuncios)) {

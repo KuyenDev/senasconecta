@@ -231,6 +231,92 @@ export function buildReunionCalendarEvent(reunion, orderedAssignments = []) {
   };
 }
 
+export function buildEventoCalendarEvent(evento) {
+  if (!evento?.fecha) return null;
+  const startParts = parseDateTimeParts(evento.fecha, evento.hora || '09:30');
+  if (!startParts) return null;
+
+  const endDateIso =
+    evento.fecha_fin && /^\d{4}-\d{2}-\d{2}$/.test(evento.fecha_fin) && evento.fecha_fin >= evento.fecha
+      ? evento.fecha_fin
+      : evento.fecha;
+  const startDt = new Date(startParts.year, startParts.month - 1, startParts.day, startParts.hour, startParts.minute, 0);
+
+  let endDt;
+  if (evento.hora_fin && /^\d{1,2}:\d{2}/.test(evento.hora_fin)) {
+    const endParts = parseDateTimeParts(endDateIso, evento.hora_fin);
+    endDt = new Date(endParts.year, endParts.month - 1, endParts.day, endParts.hour, endParts.minute, 0);
+    if (endDt.getTime() <= startDt.getTime()) {
+      endDt = new Date(startDt.getTime() + 120 * 60 * 1000);
+    }
+  } else if (endDateIso !== evento.fecha) {
+    const endParts = parseDateTimeParts(endDateIso, evento.tipo === 'asamblea' ? '16:30' : '18:00');
+    endDt = new Date(endParts.year, endParts.month - 1, endParts.day, endParts.hour, endParts.minute, 0);
+  } else {
+    const defaultMins = evento.tipo === 'asamblea' ? 390 : evento.tipo === 'broadcasting' ? 90 : 120;
+    endDt = new Date(startDt.getTime() + defaultMins * 60 * 1000);
+  }
+
+  const tipoLabels = {
+    asamblea: 'Asamblea',
+    broadcasting: 'Broadcasting',
+    conmemoracion: 'Conmemoración',
+    reunion_especial: 'Reunión especial',
+    convivencia: 'Actividad del grupo',
+    otro: 'Evento especial',
+  };
+  const tipoLabel = tipoLabels[evento.tipo] || 'Evento especial';
+  const titleBase =
+    evento.tipo === 'asamblea' && evento.nombre_asamblea
+      ? `Asamblea: ${evento.nombre_asamblea}`
+      : evento.titulo || tipoLabel;
+  const title = `${titleBase} — Señas Osorno`;
+
+  const locationParts = [];
+  if (evento.anfitrion_nombre) locationParts.push(`Casa de ${evento.anfitrion_nombre}`);
+  if (evento.lugar) locationParts.push(evento.lugar);
+  if (evento.direccion) locationParts.push(evento.direccion);
+  const location = locationParts.join(' · ') || (evento.enlace_zoom ? 'Zoom' : 'Osorno');
+
+  const lines = [`Tipo: ${tipoLabel}`];
+  if (evento.tipo === 'asamblea' && evento.nombre_asamblea) {
+    lines.push(`Nombre de la asamblea: ${evento.nombre_asamblea}`);
+  }
+  if (evento.fecha_fin && evento.fecha_fin !== evento.fecha) {
+    lines.push(`Fechas: ${formatDate(evento.fecha)} al ${formatDate(evento.fecha_fin)}`);
+  }
+  if (evento.anfitrion_nombre) lines.push(`Casa de / Anfitrión: ${evento.anfitrion_nombre}`);
+  if (evento.lugar) lines.push(`Lugar: ${evento.lugar}`);
+  if (evento.direccion) lines.push(`Dirección: ${evento.direccion}`);
+  if (evento.encargado) lines.push(`Organiza: ${evento.encargado}`);
+  if (evento.mapa_url) lines.push(`Mapa: ${evento.mapa_url}`);
+  if (evento.enlace_zoom) lines.push(`Zoom: ${evento.enlace_zoom}`);
+  if (evento.notas) {
+    lines.push('');
+    lines.push(`Notas: ${evento.notas}`);
+  }
+  lines.push('Más detalles: https://senasosorno.cl/#predicacion?section=eventos');
+
+  const startLabel = `${pad2(startDt.getHours())}:${pad2(startDt.getMinutes())}`;
+  const endLabel = `${pad2(endDt.getHours())}:${pad2(endDt.getMinutes())}`;
+
+  return {
+    uid: `${evento.id || `evt-${evento.fecha}`}@senasosorno.cl`,
+    title,
+    fecha: evento.fecha,
+    startStamp: formatLocalStamp(startDt),
+    endStamp: formatLocalStamp(endDt),
+    timeWindowLabel:
+      endDateIso !== evento.fecha
+        ? `${startLabel} (hasta ${formatDate(endDateIso)} ${endLabel})`
+        : `${startLabel} – ${endLabel}`,
+    location,
+    description: lines.join('\n'),
+    url: evento.enlace_zoom || evento.mapa_url || 'https://senasosorno.cl/#predicacion?section=eventos',
+    filename: `evento-${evento.fecha}-${slugFilePart(evento.titulo || evento.tipo || 'especial')}.ics`,
+  };
+}
+
 export function buildGoogleCalendarUrl(event) {
   const params = new URLSearchParams({
     action: 'TEMPLATE',

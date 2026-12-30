@@ -395,7 +395,7 @@ function getRouteFromHash() {
     try {
       const params = new URLSearchParams(queryStr);
       const sec = params.get('section');
-      if (sec === 'reuniones' || sec === 'predicacion') {
+      if (sec === 'reuniones' || sec === 'predicacion' || sec === 'eventos') {
         state.predicacionPreset = { ...(state.predicacionPreset || {}), section: sec };
       }
     } catch {

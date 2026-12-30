@@ -61,6 +61,15 @@ CREATE TABLE IF NOT EXISTS reuniones (
 );
 CREATE INDEX IF NOT EXISTS idx_reuniones_fecha ON reuniones(fecha);
 
+CREATE TABLE IF NOT EXISTS eventos (
+  id TEXT PRIMARY KEY,
+  fecha TEXT NOT NULL DEFAULT '',
+  estado TEXT NOT NULL DEFAULT 'programado',
+  data_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_eventos_fecha ON eventos(fecha);
+
 CREATE TABLE IF NOT EXISTS anuncios (
   id TEXT PRIMARY KEY,
   fijado INTEGER NOT NULL DEFAULT 0,

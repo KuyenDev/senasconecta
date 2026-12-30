@@ -81,6 +81,7 @@ function cloneSnapshotSelective(snap, touchedKeys = null) {
     congregaciones: snap.congregaciones,
     salidas: snap.salidas,
     reuniones: snap.reuniones,
+    eventos: snap.eventos || [],
     anuncios: snap.anuncios || [],
     usuarios: snap.usuarios || [],
     meta: deepClone(snap.meta),
@@ -457,6 +458,73 @@ export function normalizeAnuncio(a, idx) {
   };
 }
 
+const EVENTO_TIPOS_VALIDOS = new Set([
+  'asamblea',
+  'broadcasting',
+  'conmemoracion',
+  'reunion_especial',
+  'convivencia',
+  'otro',
+]);
+
+function normalizeEvento(e, idx = 0) {
+  const now = nowIso();
+  const fechaRaw = String(e?.fecha ?? '').slice(0, 10);
+  const fecha = /^\d{4}-\d{2}-\d{2}$/.test(fechaRaw) ? fechaRaw : '';
+  const fechaFinRaw = String(e?.fecha_fin ?? '').slice(0, 10);
+  const fecha_fin = /^\d{4}-\d{2}-\d{2}$/.test(fechaFinRaw) && (!fecha || fechaFinRaw >= fecha) ? fechaFinRaw : '';
+
+  const rawTipo = String(e?.tipo ?? 'asamblea').trim().toLowerCase();
+  const tipo = EVENTO_TIPOS_VALIDOS.has(rawTipo) ? rawTipo : 'otro';
+
+  const hmStart = /^(\d{1,2}):(\d{2})/.exec(String(e?.hora ?? '').trim());
+  const hora = hmStart ? `${String(Math.min(23, Number(hmStart[1]))).padStart(2, '0')}:${hmStart[2]}` : '';
+  const hmEnd = /^(\d{1,2}):(\d{2})/.exec(String(e?.hora_fin ?? '').trim());
+  const hora_fin = hmEnd ? `${String(Math.min(23, Number(hmEnd[1]))).padStart(2, '0')}:${hmEnd[2]}` : '';
+
+  const rawMod = String(e?.modalidad ?? 'presencial').trim().toLowerCase();
+  const modalidad = ['presencial', 'zoom', 'hibrido'].includes(rawMod) ? rawMod : 'presencial';
+
+  const rawEstado = String(e?.estado ?? 'programado').trim().toLowerCase();
+  const estado = ['programado', 'realizado', 'cancelado'].includes(rawEstado) ? rawEstado : 'programado';
+
+  const nombre_asamblea = String(e?.nombre_asamblea ?? '').trim();
+  const defaultTitles = {
+    asamblea: nombre_asamblea || 'Asamblea',
+    broadcasting: 'Broadcasting',
+    conmemoracion: 'Conmemoración',
+    reunion_especial: 'Reunión especial',
+    convivencia: 'Actividad del grupo',
+    otro: 'Evento especial',
+  };
+  const titulo = String(e?.titulo ?? '').trim() || defaultTitles[tipo];
+  const id = String(e?.id ?? '').trim() || `evt-${fecha ? fecha.replace(/-/g, '') : idx + 1}-${idx + 1}`;
+
+  return {
+    id,
+    tipo,
+    titulo,
+    nombre_asamblea,
+    fecha,
+    fecha_fin,
+    hora,
+    hora_fin,
+    modalidad,
+    anfitrion_usuario_id: asPositiveIntOrNull(e?.anfitrion_usuario_id),
+    anfitrion_nombre: String(e?.anfitrion_nombre ?? '').trim(),
+    lugar: String(e?.lugar ?? '').trim(),
+    direccion: String(e?.direccion ?? '').trim(),
+    mapa_url: asSafeHttpUrl(e?.mapa_url),
+    enlace_zoom: asSafeHttpUrl(e?.enlace_zoom),
+    encargado_usuario_id: asPositiveIntOrNull(e?.encargado_usuario_id),
+    encargado: String(e?.encargado ?? '').trim(),
+    notas: String(e?.notas ?? '').trim(),
+    estado,
+    fecha_creacion: String(e?.fecha_creacion ?? '').trim() || now,
+    fecha_actualizacion: String(e?.fecha_actualizacion ?? e?.fecha_creacion ?? '').trim() || now,
+  };
+}
+
 function normalizeSnapshot(raw) {
   const categorias = raw.categorias && typeof raw.categorias === 'object' ? deepClone(raw.categorias) : {};
   const localidades = asArray(raw.localidades).map((loc, idx) => ({
@@ -522,6 +590,9 @@ function normalizeSnapshot(raw) {
   const congregaciones = asArray(raw.congregaciones).map((c, idx) => normalizeCongregacion(c, idx));
   const salidas = asArray(raw.salidas).map((s, idx) => normalizeSalida(s, idx));
   const reuniones = asArray(raw.reuniones).map((r, idx) => normalizeReunion(r, idx));
+  const eventos = asArray(raw.eventos)
+    .filter((e) => e && typeof e === 'object')
+    .map((e, idx) => normalizeEvento(e, idx));
   const anuncios = asArray(raw.anuncios)
     .filter((a) => a && typeof a === 'object' && (String(a.titulo ?? '').trim() || String(a.mensaje ?? '').trim()))
     .map((a, idx) => normalizeAnuncio(a, idx));
@@ -571,11 +642,12 @@ function normalizeSnapshot(raw) {
       congregaciones: congregaciones.length,
       salidas: salidas.length,
       reuniones: reuniones.length,
+      eventos: eventos.length,
       anuncios: anuncios.length,
     },
   };
 
-  return { categorias, localidades, personas, territorios, congregaciones, salidas, reuniones, anuncios, usuarios, meta };
+  return { categorias, localidades, personas, territorios, congregaciones, salidas, reuniones, eventos, anuncios, usuarios, meta };
 }
 
 function getSafeLocalStorage() {
@@ -672,6 +744,7 @@ export function getPendingChangesSummary() {
       congregaciones: { added: [], updated: [], deleted: [] },
       salidas: { added: [], updated: [], deleted: [] },
       reuniones: { added: [], updated: [], deleted: [] },
+      eventos: { added: [], updated: [], deleted: [] },
       anuncios: { added: [], updated: [], deleted: [] },
       categoriasChanged: false,
       metaChanged: false,
@@ -696,6 +769,7 @@ export function getPendingChangesSummary() {
     congregaciones: { added: [], updated: [], deleted: [] },
     salidas: { added: [], updated: [], deleted: [] },
     reuniones: { added: [], updated: [], deleted: [] },
+    eventos: { added: [], updated: [], deleted: [] },
     anuncios: { added: [], updated: [], deleted: [] },
     categoriasChanged: false,
     metaChanged: false,
@@ -813,6 +887,25 @@ export function getPendingChangesSummary() {
     }
   }
 
+  if (workingSnapshot.eventos !== publishedSnapshot.eventos) {
+    const pubEvts = new Map(asArray(publishedSnapshot.eventos).map((e) => [e.id, e]));
+    const workEvts = new Map(asArray(workingSnapshot.eventos).map((e) => [e.id, e]));
+    for (const [id, e] of workEvts) {
+      const prev = pubEvts.get(id);
+      const label = `${e.fecha || 'Sin fecha'} · ${e.titulo || 'Evento especial'}`;
+      if (!prev) {
+        summary.eventos.added.push({ id, nombre: label });
+      } else if (prev !== e && canonicalForDiff(prev, ['fecha_actualizacion']) !== canonicalForDiff(e, ['fecha_actualizacion'])) {
+        summary.eventos.updated.push({ id, nombre: label });
+      }
+    }
+    for (const [id, e] of pubEvts) {
+      if (!workEvts.has(id)) {
+        summary.eventos.deleted.push({ id, nombre: `${e.fecha || 'Sin fecha'} · ${e.titulo || 'Evento especial'}` });
+      }
+    }
+  }
+
   if (workingSnapshot.anuncios !== publishedSnapshot.anuncios) {
     const pubAnus = new Map(asArray(publishedSnapshot.anuncios).map((a) => [a.id, a]));
     const workAnus = new Map(asArray(workingSnapshot.anuncios).map((a) => [a.id, a]));
@@ -850,11 +943,13 @@ export function getPendingChangesSummary() {
     summary.salidas.added.length + summary.salidas.updated.length + summary.salidas.deleted.length;
   const reunionesDiff =
     summary.reuniones.added.length + summary.reuniones.updated.length + summary.reuniones.deleted.length;
+  const eventosDiff =
+    summary.eventos.added.length + summary.eventos.updated.length + summary.eventos.deleted.length;
   const anunciosDiff =
     summary.anuncios.added.length + summary.anuncios.updated.length + summary.anuncios.deleted.length;
 
   summary.totalCount =
-    personasDiff + locsDiff + terrsDiff + congsDiff + salidasDiff + reunionesDiff + anunciosDiff + (summary.categoriasChanged ? 1 : 0) + (summary.metaChanged ? 1 : 0);
+    personasDiff + locsDiff + terrsDiff + congsDiff + salidasDiff + reunionesDiff + eventosDiff + anunciosDiff + (summary.categoriasChanged ? 1 : 0) + (summary.metaChanged ? 1 : 0);
   summary.hasChanges = summary.totalCount > 0;
 
   if (personasDiff > 0) summary.changedFiles.push('frontend/data/personas.json');
@@ -863,6 +958,7 @@ export function getPendingChangesSummary() {
   if (congsDiff > 0) summary.changedFiles.push('frontend/data/congregaciones_territorios.json');
   if (salidasDiff > 0) summary.changedFiles.push('frontend/data/salidas.json');
   if (reunionesDiff > 0) summary.changedFiles.push('frontend/data/reuniones.json');
+  if (eventosDiff > 0) summary.changedFiles.push('frontend/data/eventos.json');
   if (anunciosDiff > 0) summary.changedFiles.push('frontend/data/anuncios.json');
   if (summary.categoriasChanged) summary.changedFiles.push('frontend/data/categorias.json');
   if (summary.hasChanges) summary.changedFiles.push('frontend/data/meta.json');
@@ -920,6 +1016,7 @@ function applyDraftMutation(mutatorFn, touchedKeys = null) {
     congregaciones: asArray(current.congregaciones).length,
     salidas: asArray(current.salidas).length,
     reuniones: asArray(current.reuniones).length,
+    eventos: asArray(current.eventos).length,
     anuncios: asArray(current.anuncios).length,
   };
   current.meta.ultima_actualizacion = nowIso();
@@ -1027,6 +1124,7 @@ export function buildGitHubPublishFiles() {
       congregaciones: asArray(snap.congregaciones).length,
       salidas: asArray(snap.salidas).length,
       reuniones: asArray(snap.reuniones).length,
+      eventos: asArray(snap.eventos).length,
       anuncios: asArray(snap.anuncios).length,
     },
   };
@@ -1058,6 +1156,10 @@ export function buildGitHubPublishFiles() {
       {
         path: 'frontend/data/reuniones.json',
         content: `${JSON.stringify(asArray(snap.reuniones), null, 2)}\n`,
+      },
+      {
+        path: 'frontend/data/eventos.json',
+        content: `${JSON.stringify(asArray(snap.eventos), null, 2)}\n`,
       },
       {
         path: 'frontend/data/anuncios.json',
@@ -1114,6 +1216,10 @@ export function buildCloudSyncPayload() {
   if (summary.reuniones.added.length || summary.reuniones.updated.length || summary.reuniones.deleted.length) {
     changedCollections.push('reuniones');
     data.reuniones = asArray(snap.reuniones);
+  }
+  if (summary.eventos.added.length || summary.eventos.updated.length || summary.eventos.deleted.length) {
+    changedCollections.push('eventos');
+    data.eventos = asArray(snap.eventos);
   }
   if (summary.anuncios.added.length || summary.anuncios.updated.length || summary.anuncios.deleted.length) {
     changedCollections.push('anuncios');
@@ -1249,7 +1355,7 @@ export async function loadPublishedDataset(forceReload = false) {
       return publishedSnapshot;
     }
 
-    const [categorias, localidades, personas, territorios, congregaciones, salidas, reuniones, anuncios, meta] = await Promise.all([
+    const [categorias, localidades, personas, territorios, congregaciones, salidas, reuniones, eventos, anuncios, meta] = await Promise.all([
       fetchJson('./data/categorias.json', forceReload),
       fetchJson('./data/localidades.json', forceReload),
       fetchJson('./data/personas.json', forceReload),
@@ -1257,6 +1363,7 @@ export async function loadPublishedDataset(forceReload = false) {
       fetchJson('./data/congregaciones_territorios.json', forceReload).catch(() => []),
       fetchJson('./data/salidas.json', forceReload).catch(() => []),
       fetchJson('./data/reuniones.json', forceReload).catch(() => []),
+      fetchJson('./data/eventos.json', forceReload).catch(() => []),
       fetchJson('./data/anuncios.json', forceReload).catch(() => []),
       fetchJson('./data/meta.json', forceReload).catch(() => null),
     ]);
@@ -1268,6 +1375,7 @@ export async function loadPublishedDataset(forceReload = false) {
       congregaciones,
       salidas,
       reuniones,
+      eventos,
       anuncios,
       meta,
     });
@@ -1313,6 +1421,7 @@ export async function activatePreviewSnapshot(rawBackup, fileName = 'respaldo.js
     congregaciones: Array.isArray(rawBackup.congregaciones) ? rawBackup.congregaciones : base.congregaciones,
     salidas: Array.isArray(rawBackup.salidas) ? rawBackup.salidas : base.salidas,
     reuniones: Array.isArray(rawBackup.reuniones) ? rawBackup.reuniones : base.reuniones,
+    eventos: Array.isArray(rawBackup.eventos) ? rawBackup.eventos : base.eventos,
     anuncios: Array.isArray(rawBackup.anuncios) ? rawBackup.anuncios : base.anuncios,
     meta: {
       app: 'senasconecta',
@@ -2854,6 +2963,67 @@ export function deleteReunion(reunionId) {
   }, ['reuniones']);
 }
 
+export function createEvento(input = {}) {
+  const fecha = String(input.fecha ?? '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) {
+    throw new Error('Selecciona una fecha válida para el evento.');
+  }
+  return applyDraftMutation((snap) => {
+    if (!Array.isArray(snap.eventos)) snap.eventos = [];
+    const now = nowIso();
+    const rand = Math.random().toString(36).slice(2, 6);
+    const id = `evt-${fecha.replace(/-/g, '')}-${rand}`;
+    const created = normalizeEvento(
+      {
+        ...input,
+        id,
+        fecha,
+        estado: input.estado || 'programado',
+        fecha_creacion: now,
+        fecha_actualizacion: now,
+      },
+      snap.eventos.length
+    );
+    snap.eventos.push(created);
+    return deepClone(created);
+  }, ['eventos']);
+}
+
+export function updateEvento(eventoId, patch = {}) {
+  return applyDraftMutation((snap) => {
+    if (!Array.isArray(snap.eventos)) snap.eventos = [];
+    const idx = snap.eventos.findIndex((e) => e.id === eventoId);
+    if (idx === -1) throw new Error('Evento especial no encontrado.');
+    const prev = snap.eventos[idx];
+    const nextFecha = patch.fecha !== undefined ? String(patch.fecha).slice(0, 10) : prev.fecha;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(nextFecha)) {
+      throw new Error('Selecciona una fecha válida para el evento.');
+    }
+    const merged = normalizeEvento(
+      {
+        ...prev,
+        ...patch,
+        id: prev.id,
+        fecha: nextFecha,
+        fecha_creacion: prev.fecha_creacion,
+        fecha_actualizacion: nowIso(),
+      },
+      idx
+    );
+    snap.eventos[idx] = merged;
+    return deepClone(merged);
+  }, ['eventos']);
+}
+
+export function deleteEvento(eventoId) {
+  return applyDraftMutation((snap) => {
+    if (!Array.isArray(snap.eventos)) return false;
+    const before = snap.eventos.length;
+    snap.eventos = snap.eventos.filter((e) => e.id !== eventoId);
+    return snap.eventos.length < before;
+  }, ['eventos']);
+}
+
 export function createAnuncio(input = {}) {
   const titulo = String(input.titulo ?? '').trim();
   const mensaje = String(input.mensaje ?? '').trim();
@@ -3636,10 +3806,10 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
   const [rawPath, rawQuery = ''] = String(pathWithQuery).split('?');
   const path = rawPath.replace(/\/+$/, '') || '/';
   const params = new URLSearchParams(rawQuery);
-  const { categorias, localidades, personas, territorios, congregaciones, salidas, reuniones, anuncios, meta } = dataset;
+  const { categorias, localidades, personas, territorios, congregaciones, salidas, reuniones, eventos, anuncios, meta } = dataset;
 
   if (path === '/api/configuracion') {
-    return { categorias, localidades, territorios, congregaciones, salidas, reuniones, anuncios, meta };
+    return { categorias, localidades, territorios, congregaciones, salidas, reuniones, eventos, anuncios, meta };
   }
 
   if (path === '/api/dashboard') {
@@ -3924,6 +4094,40 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
     return payload;
   }
 
+  if (path === '/api/eventos') {
+    const today = todayIsoDate();
+    if (indexes.eventosCache && indexes.eventosDate === today) {
+      return indexes.eventosCache;
+    }
+
+    // Al pasar el día final de un evento programado, se marca automáticamente como realizado
+    const items = asArray(eventos).map((e) => {
+      const endDate = /^\d{4}-\d{2}-\d{2}$/.test(String(e.fecha_fin || '')) ? e.fecha_fin : String(e.fecha || '');
+      const isPastProgramado =
+        e.estado === 'programado' && /^\d{4}-\d{2}-\d{2}$/.test(endDate) && endDate < today;
+      return isPastProgramado ? { ...e, estado: 'realizado' } : { ...e };
+    });
+    const sortKey = (e) => `${e.fecha || '9999-99-99'}T${e.hora || '23:59'}`;
+    const programados = items
+      .filter((e) => e.estado === 'programado')
+      .sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
+    const historial = items
+      .filter((e) => e.estado !== 'programado')
+      .sort((a, b) => sortKey(b).localeCompare(sortKey(a)));
+
+    const upcoming =
+      programados.find((e) => (e.fecha_fin || e.fecha || '') >= today) || programados[0] || null;
+    const payload = {
+      items: [...programados, ...historial],
+      programados,
+      historial,
+      proximo: upcoming,
+    };
+    indexes.eventosCache = payload;
+    indexes.eventosDate = today;
+    return payload;
+  }
+
   if (path === '/api/anuncios') {
     const today = todayIsoDate();
     if (indexes.anunciosCache && indexes.anunciosDate === today) {
@@ -4089,6 +4293,7 @@ export async function queryDataEndpoint(pathWithQuery, options = {}) {
               congregaciones,
               salidas,
               reuniones,
+              eventos,
               anuncios,
               personas,
             },

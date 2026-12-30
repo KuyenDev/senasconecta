@@ -4,6 +4,7 @@ import android.Manifest;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Bundle;
 
 import androidx.annotation.NonNull;
@@ -11,32 +12,50 @@ import androidx.annotation.Nullable;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 
+import java.util.ArrayList;
+import java.util.List;
+
 public class LauncherActivity extends com.google.androidbrowserhelper.trusted.LauncherActivity {
-    private static final int REQ_LOCATION_PERMISSION = 4011;
+    private static final int REQ_RUNTIME_PERMISSIONS = 4012;
     private static final String PREFS_NAME = "senas_twa_prefs";
-    private static final String KEY_LOCATION_PROMPTED = "location_prompted_v2";
+    private static final String KEY_PERMISSIONS_PROMPTED = "permissions_prompted_v3";
 
-    private boolean mWaitingForLocationPermission = false;
+    private boolean mWaitingForPermissions = false;
 
-    private boolean hasLocationPermission() {
-        return ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
-                == PackageManager.PERMISSION_GRANTED
-                || ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION)
-                == PackageManager.PERMISSION_GRANTED;
+    private List<String> getMissingStartupPermissions() {
+        List<String> missing = new ArrayList<>();
+        boolean hasLoc =
+                ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+                        == PackageManager.PERMISSION_GRANTED
+                        || ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION)
+                        == PackageManager.PERMISSION_GRANTED;
+        if (!hasLoc) {
+            missing.add(Manifest.permission.ACCESS_FINE_LOCATION);
+            missing.add(Manifest.permission.ACCESS_COARSE_LOCATION);
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            boolean hasNotif =
+                    ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                            == PackageManager.PERMISSION_GRANTED;
+            if (!hasNotif) {
+                missing.add(Manifest.permission.POST_NOTIFICATIONS);
+            }
+        }
+        return missing;
     }
 
-    private boolean shouldRequestLocationOnStart() {
-        if (hasLocationPermission()) {
+    private boolean shouldRequestPermissionsOnStart() {
+        if (getMissingStartupPermissions().isEmpty()) {
             return false;
         }
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        return !prefs.getBoolean(KEY_LOCATION_PROMPTED, false);
+        return !prefs.getBoolean(KEY_PERMISSIONS_PROMPTED, false);
     }
 
     @Override
     protected boolean shouldLaunchImmediately() {
-        if (shouldRequestLocationOnStart()) {
-            mWaitingForLocationPermission = true;
+        if (shouldRequestPermissionsOnStart()) {
+            mWaitingForPermissions = true;
             return false;
         }
         return true;
@@ -48,17 +67,20 @@ public class LauncherActivity extends com.google.androidbrowserhelper.trusted.La
         // En Android 8.0+ una Activity translúcida no debe fijar orientación
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
 
-        if (mWaitingForLocationPermission && !isFinishing()) {
+        if (mWaitingForPermissions && !isFinishing()) {
             SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-            prefs.edit().putBoolean(KEY_LOCATION_PROMPTED, true).apply();
-            ActivityCompat.requestPermissions(
-                    this,
-                    new String[]{
-                            Manifest.permission.ACCESS_FINE_LOCATION,
-                            Manifest.permission.ACCESS_COARSE_LOCATION
-                    },
-                    REQ_LOCATION_PERMISSION
-            );
+            prefs.edit().putBoolean(KEY_PERMISSIONS_PROMPTED, true).apply();
+            List<String> missing = getMissingStartupPermissions();
+            if (missing.isEmpty()) {
+                mWaitingForPermissions = false;
+                launchTwa();
+            } else {
+                ActivityCompat.requestPermissions(
+                        this,
+                        missing.toArray(new String[0]),
+                        REQ_RUNTIME_PERMISSIONS
+                );
+            }
         }
     }
 
@@ -68,8 +90,8 @@ public class LauncherActivity extends com.google.androidbrowserhelper.trusted.La
             @NonNull String[] permissions,
             @NonNull int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == REQ_LOCATION_PERMISSION && mWaitingForLocationPermission) {
-            mWaitingForLocationPermission = false;
+        if (requestCode == REQ_RUNTIME_PERMISSIONS && mWaitingForPermissions) {
+            mWaitingForPermissions = false;
             if (!isFinishing()) {
                 launchTwa();
             }

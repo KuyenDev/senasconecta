@@ -74,9 +74,11 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
         self.assertEqual(congregaciones, [], 'Los territorios de congregaciones deben residir en Cloudflare D1')
         salidas = json.loads((DATA_DIR / 'salidas.json').read_text(encoding='utf-8'))
         reuniones = json.loads((DATA_DIR / 'reuniones.json').read_text(encoding='utf-8'))
+        eventos = json.loads((DATA_DIR / 'eventos.json').read_text(encoding='utf-8'))
         anuncios = json.loads((DATA_DIR / 'anuncios.json').read_text(encoding='utf-8'))
         self.assertEqual(salidas, [], 'Las salidas privadas deben residir en Cloudflare D1')
         self.assertEqual(reuniones, [], 'Las reuniones privadas deben residir en Cloudflare D1')
+        self.assertEqual(eventos, [], 'Los eventos especiales privados deben residir en Cloudflare D1')
         self.assertEqual(anuncios, [], 'Los anuncios del mural deben residir en Cloudflare D1')
 
         # Verificar que las tarjetas cartográficas estáticas siguen presentes en assets/tarjetas/
@@ -178,8 +180,24 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
         self.assertIn('"crons"', cfg_text)
 
         sql_text = worker_sql.read_text(encoding='utf-8')
+        self.assertIn('CREATE TABLE IF NOT EXISTS eventos', sql_text)
         self.assertIn('CREATE TABLE IF NOT EXISTS push_subscriptions', sql_text)
         self.assertIn('CREATE TABLE IF NOT EXISTS notificaciones_usuario', sql_text)
+
+        self.assertIn('sanitizeEventoPayload', w_text)
+        self.assertIn('evento_crear', w_text)
+
+        evt_panel = FRONTEND_DIR / 'js' / 'views' / 'eventosPanel.js'
+        self.assertTrue(evt_panel.exists(), 'Falta frontend/js/views/eventosPanel.js')
+        evt_panel_text = evt_panel.read_text(encoding='utf-8')
+        self.assertIn('renderEventosSection', evt_panel_text)
+        self.assertIn('nombre_asamblea', evt_panel_text)
+
+        cal_text = (FRONTEND_DIR / 'js' / 'calendarExport.js').read_text(encoding='utf-8')
+        self.assertIn('buildEventoCalendarEvent', cal_text)
+
+        twa_launcher = (ROOT_DIR / 'android-twa' / 'app' / 'src' / 'main' / 'java' / 'io' / 'github' / 'kuyendev' / 'senasosorno' / 'LauncherActivity.java').read_text(encoding='utf-8')
+        self.assertIn('POST_NOTIFICATIONS', twa_launcher)
 
         push_sw = FRONTEND_DIR / 'push-sw.js'
         self.assertTrue(push_sw.exists(), 'Falta frontend/push-sw.js para Web Push')
@@ -194,6 +212,8 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
         self.assertIn('openNotificationsModal', notif_text)
         self.assertIn('enablePushNotifications', notif_text)
         self.assertIn('createNotifyAssignedToggle', notif_text)
+        self.assertIn('withTimeout', notif_text)
+        self.assertIn('waitForServiceWorkerActive', notif_text)
         self.assertIn('silentNotificationIds', w_text)
         self.assertIn('notificar_asignados', w_text)
 

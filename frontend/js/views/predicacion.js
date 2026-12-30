@@ -51,6 +51,7 @@ import {
   isCurrentUserCaptainOfSalida,
   renderUserChip,
 } from '../userDirectory.js';
+import { renderEventosSection } from './eventosPanel.js';
 import { renderReunionesSection } from './reunionesPanel.js';
 import {
   appendBatch,
@@ -551,16 +552,19 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
 
   let salidasData = { items: [], programadas: [], historial: [], proxima: null };
   let reunionesData = { items: [], programadas: [], historial: [], proxima: null };
+  let eventosData = { items: [], programados: [], historial: [], proximo: null };
   let congregaciones = null;
   let allPersonas = null;
 
   async function loadSalidasOnly() {
-    const [salRes, reuRes] = await Promise.all([
+    const [salRes, reuRes, evtRes] = await Promise.all([
       apiFetch('/api/salidas'),
       apiFetch('/api/reuniones').catch(() => ({ items: [], programadas: [], historial: [], proxima: null })),
+      apiFetch('/api/eventos').catch(() => ({ items: [], programados: [], historial: [], proximo: null })),
     ]);
     salidasData = salRes || { items: [], programadas: [], historial: [], proxima: null };
     reunionesData = reuRes || { items: [], programadas: [], historial: [], proxima: null };
+    eventosData = evtRes || { items: [], programados: [], historial: [], proximo: null };
   }
 
   async function ensureCongregacionesLoaded(force = false) {
@@ -585,9 +589,15 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
     return;
   }
 
-  let activeSection = preset?.section === 'reuniones' ? 'reuniones' : 'predicacion'; // 'predicacion' | 'reuniones'
+  let activeSection =
+    preset?.section === 'reuniones'
+      ? 'reuniones'
+      : preset?.section === 'eventos'
+        ? 'eventos'
+        : 'predicacion'; // 'predicacion' | 'reuniones' | 'eventos'
   let activeTab = 'proximas'; // 'proximas' | 'historial'
   let activeReunionesTab = 'proximas'; // 'proximas' | 'historial'
+  let activeEventosTab = 'proximos'; // 'proximos' | 'historial'
   let activeTerritorySalidaId = preset?.salidaId || null;
   let activeManzanaNum = null;
   let showDeafList = false;
@@ -3287,6 +3297,7 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
     const historial = salidasData.historial || [];
     const proxima = salidasData.proxima || null;
     const reuProgCount = (reunionesData.programadas || []).length;
+    const evtProgCount = (eventosData.programados || []).length;
 
     const pureVisualList = getUiMode() === 'visual';
     const sectionSwitcher = el(
@@ -3329,6 +3340,25 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
         icon('calendar', { size: pureVisualList ? 22 : 16 }),
         !pureVisualList ? el('span', { text: 'Reuniones' }) : null,
         el('span', { className: 'programas-tab-count', text: String(reuProgCount) })
+      ),
+      el(
+        'button',
+        {
+          type: 'button',
+          role: 'tab',
+          ariaSelected: String(activeSection === 'eventos'),
+          ariaLabel: `Eventos especiales (${evtProgCount})`,
+          title: 'Eventos especiales (asambleas, Broadcasting, etc.)',
+          className: `programas-tab ${activeSection === 'eventos' ? 'is-active' : ''}`.trim(),
+          onClick: () => {
+            if (activeSection === 'eventos') return;
+            activeSection = 'eventos';
+            renderOutingsListScreen();
+          },
+        },
+        icon('sparkles', { size: pureVisualList ? 22 : 16 }),
+        !pureVisualList ? el('span', { text: 'Eventos' }) : null,
+        el('span', { className: 'programas-tab-count', text: String(evtProgCount) })
       )
     );
 
@@ -3353,6 +3383,24 @@ export async function renderPredicacionView(container, { navigateTo } = {}) {
         },
       });
       container.appendChild(el('div', { className: 'predicacion-stack' }, sectionSwitcher, pendingBanner, reuHost));
+      return;
+    }
+
+    if (activeSection === 'eventos') {
+      const evtHost = el('div', { className: 'predicacion-stack' });
+      renderEventosSection(evtHost, {
+        eventosData,
+        isAdmin,
+        activeSubTab: activeEventosTab,
+        onSubTabChange: (nextSub) => {
+          activeEventosTab = nextSub;
+          renderOutingsListScreen();
+        },
+        onMutated: async () => {
+          await refreshAndRender();
+        },
+      });
+      container.appendChild(el('div', { className: 'predicacion-stack' }, sectionSwitcher, pendingBanner, evtHost));
       return;
     }
 

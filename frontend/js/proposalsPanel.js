@@ -28,6 +28,9 @@ const TIPO_META = {
   salida_crear: { label: 'Nueva predicación', iconName: 'compass', badgeClass: 'badge-info' },
   salida_editar: { label: 'Editar predicación', iconName: 'edit', badgeClass: 'badge-warning' },
   salida_eliminar: { label: 'Eliminar predicación', iconName: 'trash', badgeClass: 'badge-danger' },
+  evento_crear: { label: 'Nuevo evento', iconName: 'sparkles', badgeClass: 'badge-info' },
+  evento_editar: { label: 'Editar evento', iconName: 'edit', badgeClass: 'badge-warning' },
+  evento_eliminar: { label: 'Eliminar evento', iconName: 'trash', badgeClass: 'badge-danger' },
   anuncio_crear: { label: 'Nuevo anuncio', iconName: 'megaphone', badgeClass: 'badge-info' },
   anuncio_editar: { label: 'Editar anuncio', iconName: 'edit', badgeClass: 'badge-warning' },
   anuncio_eliminar: { label: 'Eliminar anuncio', iconName: 'trash', badgeClass: 'badge-danger' },
@@ -200,6 +203,36 @@ function renderProposalDetails(proposal) {
         : s.notas
           ? el('div', { className: 'activity-meta', text: s.notas })
           : null
+    );
+  }
+
+  if (proposal.tipo === 'evento_crear' || proposal.tipo === 'evento_editar') {
+    const ev = p.evento || {};
+    const tipoLabels = {
+      asamblea: 'Asamblea',
+      broadcasting: 'Broadcasting',
+      conmemoracion: 'Conmemoración',
+      reunion_especial: 'Reunión especial',
+      convivencia: 'Actividad del grupo',
+      otro: 'Evento especial',
+    };
+    const rows = [];
+    if (ev.nombre_asamblea) rows.push(`Asamblea: ${ev.nombre_asamblea}`);
+    if (ev.anfitrion_nombre) rows.push(`Casa de: ${ev.anfitrion_nombre}`);
+    if (ev.lugar) rows.push(`Lugar: ${ev.lugar}`);
+    if (ev.direccion) rows.push(`Dirección: ${ev.direccion}`);
+    if (ev.notas) rows.push(`Notas: ${ev.notas}`);
+    return el(
+      'div',
+      { style: { display: 'grid', gap: '6px', marginTop: '6px' } },
+      el(
+        'div',
+        { className: 'outing-pills' },
+        createBadge(tipoLabels[ev.tipo] || 'Evento especial', 'badge-info'),
+        ev.fecha ? createBadge(ev.fecha_fin ? `${formatDate(ev.fecha)} al ${formatDate(ev.fecha_fin)}` : formatDate(ev.fecha), 'badge-neutral') : null,
+        ev.hora ? createBadge(ev.hora, 'badge-neutral') : null
+      ),
+      ...rows.map((txt) => el('div', { className: 'activity-meta', text: txt }))
     );
   }
 

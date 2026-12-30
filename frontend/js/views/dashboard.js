@@ -12,6 +12,7 @@ import {
 } from '../accessibility.js';
 import { apiFetch, refreshReferenceData, syncRemoteDataFromCloud } from '../api.js';
 import {
+  buildEventoCalendarEvent,
   buildReunionCalendarEvent,
   buildSalidaCalendarEvent,
   openAddToCalendarModal,
@@ -68,19 +69,22 @@ export async function renderDashboardView(container, { navigateTo }) {
   let congs = [];
   let salidasRes = { programadas: [], proxima: null };
   let reunionesRes = { programadas: [], proxima: null };
+  let eventosRes = { programados: [], proximo: null };
   let anunciosRes = { items: [], activos: [], archivados: [] };
   try {
-    const [dashRes, congRes, salRes, reuRes, anuRes] = await Promise.all([
+    const [dashRes, congRes, salRes, reuRes, evtRes, anuRes] = await Promise.all([
       apiFetch('/api/dashboard'),
       apiFetch('/api/congregaciones?resumen=1').catch(() => ({ items: [] })),
       apiFetch('/api/salidas').catch(() => ({ programadas: [], proxima: null })),
       apiFetch('/api/reuniones').catch(() => ({ programadas: [], proxima: null })),
+      apiFetch('/api/eventos').catch(() => ({ programados: [], proximo: null })),
       apiFetch('/api/anuncios').catch(() => ({ items: [], activos: [], archivados: [] })),
     ]);
     data = dashRes;
     congs = congRes.items || [];
     salidasRes = salRes || { programadas: [], proxima: null };
     reunionesRes = reuRes || { programadas: [], proxima: null };
+    eventosRes = evtRes || { programados: [], proximo: null };
     anunciosRes = anuRes || { items: [], activos: [], archivados: [] };
   } catch (err) {
     clearNode(container);
@@ -950,18 +954,150 @@ export async function renderDashboardView(container, { navigateTo }) {
         )
     : null;
 
+  const proxEvento = eventosRes.proximo || null;
+  const eventosCount = (eventosRes.programados || []).length;
+
+  const nextEventoBanner = proxEvento
+    ? isVisualMode
+      ? el(
+          'section',
+          { className: `home-next-outing is-visual-mode ${pureVisual ? 'is-pure-visual' : ''}`.trim(), ariaLabel: 'Próximo evento especial' },
+          el(
+            'div',
+            { className: 'visual-banner-top', style: pureVisual ? { justifyContent: 'space-between' } : undefined },
+            el(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: '12px', flex: '1', minWidth: 0 } },
+              renderVisualSceneSvg(
+                proxEvento.modalidad === 'zoom' || proxEvento.tipo === 'broadcasting' ? 'meeting_zoom' : 'meeting_hall',
+                { size: 58 }
+              ),
+              el(
+                'div',
+                { style: { display: 'grid', gap: '4px', flex: '1', minWidth: 0 } },
+                !pureVisual ? el('span', { className: 'outing-featured-kicker', text: 'Próximo evento especial' }) : null,
+                !pureVisual
+                  ? el('strong', {
+                      className: 'visual-banner-title',
+                      text: proxEvento.tipo === 'asamblea' && proxEvento.nombre_asamblea ? proxEvento.nombre_asamblea : proxEvento.titulo,
+                    })
+                  : null,
+                proxEvento.anfitrion_nombre || proxEvento.anfitrion_usuario_id
+                  ? renderUserChip({
+                      usuarioId: proxEvento.anfitrion_usuario_id,
+                      name: proxEvento.anfitrion_nombre,
+                      size: pureVisual ? 'md' : 'sm',
+                    })
+                  : null
+              )
+            ),
+            pureVisual ? renderVisualStatusIcon('programada') : null
+          ),
+          renderVisualScheduleStrip(proxEvento.fecha, proxEvento.hora || '', { pureVisual }),
+          el(
+            'div',
+            { className: 'row-actions', style: { flexWrap: 'wrap' } },
+            el(
+              'button',
+              {
+                type: 'button',
+                className: `btn btn-outline btn-sm ${pureVisual ? 'visual-icon-btn' : ''}`.trim(),
+                title: 'Añadir evento al calendario',
+                ariaLabel: 'Añadir evento al calendario',
+                onClick: () => openAddToCalendarModal(buildEventoCalendarEvent(proxEvento)),
+              },
+              icon('calendarPlus', { size: pureVisual ? 22 : 16 }),
+              !pureVisual ? el('span', { text: 'Calendario' }) : null
+            ),
+            el(
+              'button',
+              {
+                type: 'button',
+                className: `btn btn-primary btn-sm ${pureVisual ? 'visual-icon-btn' : ''}`.trim(),
+                title: 'Ver eventos especiales',
+                ariaLabel: 'Ver eventos especiales',
+                onClick: () => {
+                  state.predicacionPreset = { section: 'eventos' };
+                  navigateTo('predicacion');
+                },
+              },
+              icon('sparkles', { size: pureVisual ? 22 : 16 }),
+              !pureVisual ? el('span', { text: 'Ver evento' }) : null
+            )
+          )
+        )
+      : el(
+          'section',
+          { className: 'home-next-outing home-next-evento', ariaLabel: 'Próximo evento especial' },
+          el(
+            'div',
+            { className: 'home-next-outing-info' },
+            el('span', { className: 'outing-featured-kicker', text: 'Próximo evento especial' }),
+            el(
+              'div',
+              { className: 'home-next-outing-main' },
+              el('strong', {
+                text: `${formatDate(proxEvento.fecha)}${proxEvento.hora ? ` · ${proxEvento.hora}` : ''}`,
+              }),
+              el('span', { text: ` · ${proxEvento.titulo}` }),
+              proxEvento.tipo === 'asamblea' &&
+              proxEvento.nombre_asamblea &&
+              proxEvento.nombre_asamblea.toLowerCase() !== String(proxEvento.titulo || '').toLowerCase()
+                ? el('span', { className: 'text-muted', text: ` · «${proxEvento.nombre_asamblea}»` })
+                : null,
+              proxEvento.anfitrion_nombre || proxEvento.anfitrion_usuario_id
+                ? el(
+                    'span',
+                    { className: 'text-muted', style: { display: 'inline-flex', alignItems: 'center', gap: '4px' } },
+                    el('span', { text: ' · Casa de' }),
+                    renderUserChip({ usuarioId: proxEvento.anfitrion_usuario_id, name: proxEvento.anfitrion_nombre, size: 'xs', inline: true })
+                  )
+                : null,
+              proxEvento.direccion || proxEvento.lugar
+                ? el('span', { className: 'text-muted', text: ` · ${proxEvento.direccion || proxEvento.lugar}` })
+                : null
+            )
+          ),
+          el(
+            'div',
+            { className: 'row-actions' },
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'icon-action-btn',
+                title: 'Añadir evento al calendario',
+                ariaLabel: 'Añadir evento al calendario',
+                onClick: () => openAddToCalendarModal(buildEventoCalendarEvent(proxEvento)),
+              },
+              icon('calendarPlus', { size: 15 })
+            ),
+            el('button', {
+              type: 'button',
+              className: 'btn btn-outline btn-xs',
+              text: 'Ver eventos',
+              onClick: () => {
+                state.predicacionPreset = { section: 'eventos' };
+                navigateTo('predicacion');
+              },
+            })
+          )
+        )
+    : null;
+
   const programasSubParts = [];
   if (programadasCount) programasSubParts.push(`${programadasCount} salida${programadasCount > 1 ? 's' : ''}`);
   if (reunionesCount) programasSubParts.push(`${reunionesCount} reunión${reunionesCount > 1 ? 'es' : ''}`);
+  if (eventosCount) programasSubParts.push(`${eventosCount} evento${eventosCount > 1 ? 's' : ''}`);
 
   const moduleCards = [
     {
       route: 'predicacion',
       iconName: 'compass',
       tone: 'tone-gold',
-      count: String(programadasCount + reunionesCount),
+      count: String(programadasCount + reunionesCount + eventosCount),
       title: 'Programas',
-      sub: pureVisual ? '' : isVisualMode ? 'Predicar · Reunión' : programasSubParts.length ? programasSubParts.join(' · ') : 'Predicación y reuniones',
+      sub: pureVisual ? '' : isVisualMode ? 'Predicar · Reunión · Eventos' : programasSubParts.length ? programasSubParts.join(' · ') : 'Predicación, reuniones y eventos',
     },
     {
       route: 'personas',
@@ -1279,6 +1415,7 @@ export async function renderDashboardView(container, { navigateTo }) {
           { className: 'home-stack is-pure-visual' },
           notifOptInBanner,
           muralSection,
+          nextEventoBanner,
           nextReunionBanner,
           nextOutingBanner,
           modulesGrid
@@ -1296,6 +1433,7 @@ export async function renderDashboardView(container, { navigateTo }) {
           pendingProposalsBanner,
           notifOptInBanner,
           muralSection,
+          nextEventoBanner,
           nextOutingBanner,
           nextReunionBanner,
           modulesGrid,

@@ -33,6 +33,98 @@ const OPTIN_DISMISSED_KEY = 'senas_osorno_notif_optin_dismissed_v1';
 const SEEN_LOCAL_IDS_KEY = 'senas_osorno_notif_seen_ids_v1';
 const PUSH_SW_PATH = './push-sw.js';
 const POLL_INTERVAL_MS = 4 * 60 * 1000; // 4 minutos mientras la app está abierta
+const PERMISSION_TIMEOUT_MS = 12000;
+const SW_ACTIVATE_TIMEOUT_MS = 10000;
+const PUSH_SUB_TIMEOUT_MS = 14000;
+const API_STEP_TIMEOUT_MS = 12000;
+
+function withTimeout(promise, ms, timeoutMessage) {
+  let timerId = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timerId = setTimeout(() => {
+      const err = new Error(timeoutMessage || 'La operación tardó demasiado en responder.');
+      err.code = 'TIMEOUT';
+      reject(err);
+    }, ms);
+  });
+  return Promise.race([
+    Promise.resolve(promise).finally(() => {
+      if (timerId !== null) clearTimeout(timerId);
+    }),
+    timeoutPromise,
+  ]);
+}
+
+function requestNotificationPermissionCompat() {
+  return new Promise((resolve, reject) => {
+    try {
+      let settled = false;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        resolve(val);
+      };
+      const ret = window.Notification.requestPermission((cbResult) => done(cbResult));
+      if (ret && typeof ret.then === 'function') {
+        ret.then(done, (err) => {
+          if (!settled) {
+            settled = true;
+            reject(err);
+          }
+        });
+      }
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+function waitForServiceWorkerActive(reg, timeoutMs = SW_ACTIVATE_TIMEOUT_MS) {
+  if (!reg) return Promise.resolve(null);
+  if (reg.active && reg.active.state === 'activated') return Promise.resolve(reg);
+  if (reg.active && reg.active.state === 'activating') {
+    const sw = reg.active;
+    return withTimeout(
+      new Promise((resolve) => {
+        const onChange = () => {
+          if (sw.state === 'activated' || sw.state === 'redundant') {
+            sw.removeEventListener('statechange', onChange);
+            resolve(reg);
+          }
+        };
+        sw.addEventListener('statechange', onChange);
+        if (sw.state === 'activated') {
+          sw.removeEventListener('statechange', onChange);
+          resolve(reg);
+        }
+      }),
+      timeoutMs,
+      'El servicio de notificaciones tardó demasiado en activarse.'
+    );
+  }
+  const pending = reg.installing || reg.waiting;
+  if (!pending) return Promise.resolve(reg);
+  return withTimeout(
+    new Promise((resolve, reject) => {
+      const onChange = () => {
+        if (pending.state === 'activated' || reg.active) {
+          pending.removeEventListener('statechange', onChange);
+          resolve(reg);
+        } else if (pending.state === 'redundant') {
+          pending.removeEventListener('statechange', onChange);
+          reject(new Error('El servicio de notificaciones no pudo activarse en este navegador.'));
+        }
+      };
+      pending.addEventListener('statechange', onChange);
+      if (pending.state === 'activated' || reg.active) {
+        pending.removeEventListener('statechange', onChange);
+        resolve(reg);
+      }
+    }),
+    timeoutMs,
+    'El servicio de notificaciones tardó demasiado en activarse.'
+  );
+}
 
 const MOMENTO_META = {
   assigned: {
@@ -171,18 +263,37 @@ async function getPushServiceWorkerRegistration({ registerIfMissing = false } = 
   const info = getPushSupportInfo();
   if (!info.canWebPush) return null;
 
-  const regs = await navigator.serviceWorker.getRegistrations().catch(() => []);
+  const regs = await withTimeout(
+    navigator.serviceWorker.getRegistrations(),
+    6000,
+    'No se pudo consultar el servicio de notificaciones del navegador.'
+  ).catch(() => []);
   const existing = regs.find((r) => {
     const scriptUrl = r.active?.scriptURL || r.waiting?.scriptURL || r.installing?.scriptURL || '';
     return /\/push-sw\.js(?:\?.*)?$/i.test(scriptUrl);
   });
   if (existing) {
     existing.update().catch(() => {});
-    return existing;
+    if (existing.active) return existing;
+    if (registerIfMissing) {
+      try {
+        await waitForServiceWorkerActive(existing, SW_ACTIVATE_TIMEOUT_MS);
+        if (existing.active) return existing;
+      } catch {
+        // Re-registrar limpiamente si quedó atascado en installing/waiting
+        await existing.unregister().catch(() => {});
+      }
+    } else {
+      return existing;
+    }
   }
   if (!registerIfMissing) return null;
-  const reg = await navigator.serviceWorker.register(PUSH_SW_PATH, { scope: './' });
-  await navigator.serviceWorker.ready.catch(() => {});
+  const reg = await withTimeout(
+    navigator.serviceWorker.register(PUSH_SW_PATH, { scope: './' }),
+    SW_ACTIVATE_TIMEOUT_MS,
+    'No se pudo registrar el servicio de notificaciones (push-sw.js).'
+  );
+  await waitForServiceWorkerActive(reg, SW_ACTIVATE_TIMEOUT_MS);
   return reg;
 }
 
@@ -190,7 +301,7 @@ export async function getLocalPushSubscription() {
   try {
     const reg = await getPushServiceWorkerRegistration({ registerIfMissing: false });
     if (!reg || !reg.pushManager) return null;
-    return await reg.pushManager.getSubscription();
+    return await withTimeout(reg.pushManager.getSubscription(), 5000, 'Timeout leyendo suscripción local.');
   } catch {
     return null;
   }
@@ -351,7 +462,15 @@ export async function syncPushSubscriptionIfGranted() {
   }
 }
 
-export async function enablePushNotifications() {
+export async function enablePushNotifications({ onStage } = {}) {
+  const reportStage = (label) => {
+    if (typeof onStage === 'function') {
+      try {
+        onStage(label);
+      } catch {}
+    }
+  };
+
   if (!hasPersonalCloudAccount()) {
     throw new Error('Inicia sesión con tu cuenta personal para activar notificaciones.');
   }
@@ -362,14 +481,31 @@ export async function enablePushNotifications() {
 
   let permission = window.Notification.permission;
   if (permission === 'default') {
-    permission = await window.Notification.requestPermission();
+    reportStage('Pidiendo permiso…');
+    try {
+      permission = await withTimeout(
+        requestNotificationPermissionCompat(),
+        PERMISSION_TIMEOUT_MS,
+        'PERMISSION_TIMEOUT'
+      );
+    } catch (err) {
+      if (err?.message === 'PERMISSION_TIMEOUT' || err?.code === 'TIMEOUT') {
+        const isAndroid = /Android/i.test(String(navigator?.userAgent || ''));
+        throw new Error(
+          isAndroid
+            ? 'El teléfono no mostró el cuadro de permiso. En Android ve a Ajustes → Aplicaciones → Señas Osorno → Notificaciones (actívalas) o actualiza la app .apk, y vuelve a tocar Activar.'
+            : 'El navegador no respondió al permiso de notificaciones. Actívalas en los permisos del sitio y vuelve a intentar.'
+        );
+      }
+      throw err;
+    }
   }
   notifState.permission = permission;
   emitChange();
 
   if (permission !== 'granted') {
     throw new Error(
-      'El navegador bloqueó las notificaciones. Actívalas en los permisos del sitio para senasosorno.cl y vuelve a intentarlo.'
+      'Las notificaciones están bloqueadas. Actívalas en Ajustes del navegador o de la app Señas Osorno y vuelve a intentarlo.'
     );
   }
 
@@ -383,34 +519,82 @@ export async function enablePushNotifications() {
     return { mode: 'local', subscribed: false };
   }
 
-  const publicKey = notifState.vapidPublicKey || (await fetchVapidPublicKey(state.auth.token));
+  reportStage('Conectando…');
+  const publicKey =
+    notifState.vapidPublicKey ||
+    (await withTimeout(
+      fetchVapidPublicKey(state.auth.token),
+      API_STEP_TIMEOUT_MS,
+      'El servidor tardó demasiado en responder al preparar notificaciones.'
+    ));
   if (!publicKey) {
     throw new Error('El servidor no entregó la clave pública de notificaciones.');
   }
   notifState.vapidPublicKey = publicKey;
 
-  const reg = await getPushServiceWorkerRegistration({ registerIfMissing: true });
+  reportStage('Preparando servicio…');
+  let reg = null;
+  try {
+    reg = await getPushServiceWorkerRegistration({ registerIfMissing: true });
+  } catch {
+    // Si el Service Worker no logra activarse en este teléfono, mantenemos avisos locales al abrir la app
+    emitChange();
+    return {
+      mode: 'local',
+      subscribed: false,
+      fallbackReason: 'El servicio en segundo plano no respondió; recibirás avisos al abrir la app y en la campana.',
+    };
+  }
   if (!reg || !reg.pushManager) {
     return { mode: 'local', subscribed: false };
   }
 
-  let sub = await reg.pushManager.getSubscription();
+  reportStage('Suscribiendo teléfono…');
+  let sub = await withTimeout(
+    reg.pushManager.getSubscription(),
+    6000,
+    'Timeout al revisar suscripción push.'
+  ).catch(() => null);
+
   if (!sub) {
-    sub = await reg.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: urlBase64ToUint8Array(publicKey),
-    });
+    try {
+      sub = await withTimeout(
+        reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(publicKey),
+        }),
+        PUSH_SUB_TIMEOUT_MS,
+        'PUSH_SUBSCRIBE_TIMEOUT'
+      );
+    } catch (subErr) {
+      // Caso típico en teléfonos sin servicios push de Google (HMS/Huawei), VPN/DNS bloqueando FCM o ahorro extremo
+      const isTimeout = subErr?.message === 'PUSH_SUBSCRIBE_TIMEOUT' || subErr?.code === 'TIMEOUT';
+      emitChange();
+      return {
+        mode: 'local',
+        subscribed: false,
+        fallbackReason: isTimeout
+          ? 'Tu teléfono bloqueó el servicio push en segundo plano (servicios de Google/batería). Quedaron activos los avisos al abrir la app y en la campana.'
+          : 'No fue posible registrar push en segundo plano en este teléfono; quedaron activos los avisos al abrir la app y en la campana.',
+      };
+    }
   }
+
   const subJson = typeof sub.toJSON === 'function' ? sub.toJSON() : null;
   if (!subJson?.endpoint || !subJson?.keys?.p256dh || !subJson?.keys?.auth) {
     throw new Error('No se pudieron obtener las claves de suscripción push del dispositivo.');
   }
 
-  const res = await subscribePushDevice({
-    token: state.auth.token,
-    subscription: subJson,
-    deviceLabel: detectDeviceLabel(),
-  });
+  reportStage('Guardando…');
+  const res = await withTimeout(
+    subscribePushDevice({
+      token: state.auth.token,
+      subscription: subJson,
+      deviceLabel: detectDeviceLabel(),
+    }),
+    API_STEP_TIMEOUT_MS,
+    'No se pudo guardar la suscripción en el servidor. Revisa tu conexión e intenta de nuevo.'
+  );
   notifState.deviceSubscribed = true;
   notifState.subscriptionCount = Number(res?.subscriptionCount || 1);
   emitChange();
@@ -539,7 +723,7 @@ export function createNotificationsControlCard({ compact = false, onChanged } = 
     clearNode(wrap);
     const info = getPushSupportInfo();
     const isPushActive = notifState.deviceSubscribed && info.permission === 'granted';
-    const isLocalActive = !info.canWebPush && info.canLocalNotify && info.permission === 'granted';
+    const isLocalActive = !isPushActive && info.canLocalNotify && info.permission === 'granted';
     const isDenied = info.permission === 'denied';
     const iosNeedsHomeScreen =
       detectClientPlatform() === 'ios' && !isRunningInsideInstalledApp() && !info.canWebPush;
@@ -585,8 +769,9 @@ export function createNotificationsControlCard({ compact = false, onChanged } = 
           ? `Recibirás avisos automáticos aquí y en tus ${notifState.subscriptionCount} dispositivos conectados.`
           : 'Este dispositivo recibirá avisos automáticos para tus partes de reunión y salidas de predicación.';
     } else if (isLocalActive) {
-      descText =
-        'Este entorno no admite push en segundo plano, pero verás avisos nativos al abrir la app y en la campana.';
+      descText = info.canWebPush
+        ? 'Permiso concedido: verás avisos al abrir la app y en la campana. Toca "Reintentar push" si deseas activar alertas con la app cerrada.'
+        : 'Este entorno no admite push en segundo plano, pero verás avisos nativos al abrir la app y en la campana.';
     } else if (isDenied) {
       descText =
         'Tienes las notificaciones bloqueadas para senasosorno.cl. Habilítalas en Ajustes del navegador o del teléfono y vuelve a pulsar activar.';
@@ -613,27 +798,41 @@ export function createNotificationsControlCard({ compact = false, onChanged } = 
         )
       );
     } else if (!isPushActive && info.canLocalNotify) {
-      const enableSpan = el('span', { text: isVisual ? '✓' : 'Activar notificaciones' });
+      const enableLabel = isLocalActive
+        ? isVisual
+          ? '↻'
+          : 'Reintentar push'
+        : isVisual
+          ? '✓'
+          : 'Activar notificaciones';
+      const enableSpan = el('span', { text: enableLabel });
       const btnEnable = el(
         'button',
         {
           type: 'button',
-          className: 'btn btn-primary btn-sm',
+          className: isLocalActive ? 'btn btn-outline btn-sm' : 'btn btn-primary btn-sm',
           onClick: async () => {
             btnEnable.disabled = true;
             enableSpan.textContent = 'Activando…';
             try {
-              const res = await enablePushNotifications();
-              showToast(
-                res.mode === 'push'
-                  ? 'Notificaciones activadas en este dispositivo.'
-                  : 'Avisos activados cuando la app esté abierta.',
-                'success'
-              );
-              renderCard();
+              const res = await enablePushNotifications({
+                onStage: (stage) => {
+                  if (!isVisual) enableSpan.textContent = stage;
+                },
+              });
+              if (res.mode === 'push') {
+                showToast('Notificaciones activadas en este dispositivo.', 'success');
+              } else {
+                showToast(
+                  res.fallbackReason || 'Avisos activados cuando la app esté abierta.',
+                  res.fallbackReason ? 'info' : 'success',
+                  6000
+                );
+              }
               if (onChanged) onChanged();
             } catch (err) {
-              showToast(err.message || 'No se pudieron activar las notificaciones.', 'error', 5200);
+              showToast(err.message || 'No se pudieron activar las notificaciones.', 'error', 6500);
+            } finally {
               renderCard();
             }
           },
@@ -754,12 +953,24 @@ export function renderNotificationsOptInBanner({ onActivated } = {}) {
         btnActivate.disabled = true;
         activateSpan.textContent = 'Activando…';
         try {
-          await enablePushNotifications();
-          showToast('Listo. Recibirás avisos automáticos para tus asignaciones.', 'success');
+          const res = await enablePushNotifications({
+            onStage: (stage) => {
+              if (!isVisual) activateSpan.textContent = stage;
+            },
+          });
+          if (res.mode === 'push') {
+            showToast('Listo. Recibirás avisos automáticos para tus asignaciones.', 'success');
+          } else {
+            showToast(
+              res.fallbackReason || 'Avisos activados al abrir la app y en la campana.',
+              'info',
+              6000
+            );
+          }
           banner.remove();
           if (onActivated) onActivated();
         } catch (err) {
-          showToast(err.message || 'No se pudieron activar las notificaciones.', 'error', 5200);
+          showToast(err.message || 'No se pudieron activar las notificaciones.', 'error', 6500);
           btnActivate.disabled = false;
           activateSpan.textContent = isVisual ? '✓' : 'Activar avisos';
         }

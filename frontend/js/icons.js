@@ -263,6 +263,22 @@ const ICON_DEFS = {
     ['rect', { x: 5, y: 2, width: 14, height: 20, rx: 2.5 }],
     ['line', { x1: 12, y1: 18, x2: 12.01, y2: 18 }],
   ],
+  sparkles: [
+    ['path', { d: 'M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z' }],
+    ['path', { d: 'M19 3v3' }],
+    ['path', { d: 'M20.5 4.5h-3' }],
+    ['path', { d: 'M5 17v3' }],
+    ['path', { d: 'M6.5 18.5h-3' }],
+  ],
+  tv: [
+    ['rect', { x: 2, y: 6, width: 20, height: 14, rx: 2 }],
+    ['polyline', { points: '17 2 12 6 7 2' }],
+  ],
+  house: [
+    ['path', { d: 'M3 10.5L12 3l9 7.5' }],
+    ['path', { d: 'M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5' }],
+    ['path', { d: 'M9 21v-6h6v6' }],
+  ],
 };
 
 /**

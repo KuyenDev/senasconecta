@@ -4959,8 +4959,8 @@ summary {
 
 .programas-switcher {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
   padding: 5px;
   border-radius: var(--radius-md);
   background: var(--bg-paper);
@@ -4972,17 +4972,37 @@ summary {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 6px;
   min-height: 42px;
-  padding: 8px 14px;
+  padding: 8px 10px;
   border: 1px solid transparent;
   border-radius: calc(var(--radius-md) - 3px);
   background: transparent;
   color: var(--text-secondary);
-  font-size: 0.92rem;
+  font-size: 0.88rem;
   font-weight: 700;
   cursor: pointer;
+  white-space: nowrap;
   transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+@media (max-width: 520px) {
+  .programas-switcher {
+    gap: 4px;
+    padding: 4px;
+  }
+
+  .programas-tab {
+    gap: 4px;
+    padding: 7px 6px;
+    font-size: 0.8rem;
+  }
+
+  .programas-tab svg {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+  }
 }
 
 .programas-tab:hover {
@@ -6908,6 +6928,83 @@ html[data-ui-mode="visual"] .person-avatar {
     -webkit-tap-highlight-color: transparent;
   }
 }
+
+/* ---------- Eventos especiales (Asambleas, Broadcasting, Conmemoración) ---------- */
+
+.evt-location-fields {
+  display: grid;
+  gap: 12px;
+}
+
+.evt-asamblea-field {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--brand-sky);
+  border: 1px solid var(--brand-sky-mid);
+}
+
+.evt-asamblea-lema {
+  margin: 2px 0 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--brand-blue);
+}
+
+.evt-asamblea-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--brand-sky);
+  border: 1px solid var(--brand-sky-mid);
+  color: var(--brand-navy);
+}
+
+.evt-asamblea-banner strong {
+  display: block;
+  font-size: 1rem;
+  line-height: 1.3;
+  color: var(--brand-navy);
+}
+
+.evt-asamblea-kicker {
+  display: block;
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--brand-blue);
+}
+
+.evt-detail-grid {
+  display: grid;
+  gap: 12px;
+}
+
+.home-next-evento {
+  border-left: 3px solid var(--brand-green, #4e8d70);
+}
+
+[data-theme="dark"] .evt-asamblea-field,
+[data-theme="dark"] .evt-asamblea-banner {
+  background: rgba(36, 90, 141, 0.24);
+  border-color: rgba(141, 195, 232, 0.3);
+  color: #e6f0fa;
+}
+
+[data-theme="dark"] .evt-asamblea-banner strong {
+  color: #eef5fc;
+}
+
+[data-theme="dark"] .evt-asamblea-kicker,
+[data-theme="dark"] .evt-asamblea-lema {
+  color: #9ec8ea;
+}
+
 
 
 
