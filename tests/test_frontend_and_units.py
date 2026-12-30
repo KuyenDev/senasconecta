@@ -202,6 +202,7 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
 
         twa_launcher = (ROOT_DIR / 'android-twa' / 'app' / 'src' / 'main' / 'java' / 'io' / 'github' / 'kuyendev' / 'senasosorno' / 'LauncherActivity.java').read_text(encoding='utf-8')
         self.assertIn('POST_NOTIFICATIONS', twa_launcher)
+        self.assertIn('app_ver', twa_launcher)
 
         push_sw = FRONTEND_DIR / 'push-sw.js'
         self.assertTrue(push_sw.exists(), 'Falta frontend/push-sw.js para Web Push')
@@ -303,7 +304,8 @@ class FrontendUnitsAndSecurityTests(unittest.TestCase):
         self.assertIn('openIosInstallModal', dl_text)
         self.assertIn('ios-guide', dl_text)
         self.assertIn('updateButtonLabel', dl_text)
-        self.assertIn('Actualizar app (.apk)', dl_text)
+        self.assertIn('isAppUpdateAvailable', dl_text)
+        self.assertIn('getInstalledAppVersion', dl_text)
 
         # Iconos del sitio y proyectos de escritorio (Linux Flatpak y Windows EXE)
         for rel_path, dims in (

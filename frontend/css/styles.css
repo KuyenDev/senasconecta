@@ -7145,6 +7145,42 @@ html[data-ui-mode="visual"] .user-assign-chip.has-avatar-photo:active .user-chip
   }
 }
 
+/* ---------- Botón destacado de actualización disponible (solo cuando hay versión nueva) ---------- */
+
+.btn-update-highlight {
+  position: relative;
+  background: linear-gradient(135deg, #c97a16 0%, #b06208 100%);
+  color: #ffffff;
+  border: 1px solid #9c5605;
+  box-shadow: 0 3px 12px rgba(176, 98, 8, 0.34);
+  font-weight: 700;
+}
+
+.btn-update-highlight:hover {
+  background: linear-gradient(135deg, #d7861e 0%, #bd6b0b 100%);
+  color: #ffffff;
+  border-color: #8c4c04;
+}
+
+.btn-update-highlight::before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #fff3c4;
+  box-shadow: 0 0 0 3px rgba(255, 243, 196, 0.32);
+  margin-right: 2px;
+  flex-shrink: 0;
+}
+
+[data-theme="dark"] .btn-update-highlight {
+  background: linear-gradient(135deg, #d48926 0%, #b96d0f 100%);
+  border-color: #e6a84c;
+  box-shadow: 0 3px 14px rgba(212, 137, 38, 0.35);
+}
+
+
 
 
 

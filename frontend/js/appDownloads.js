@@ -12,6 +12,7 @@ import { icon } from './icons.js';
 import { copyToClipboard, el } from './utils.js';
 
 const APP_PUBLIC_URL = 'https://senasosorno.cl/';
+const INSTALLED_VER_STORAGE_KEY = 'senas_osorno_installed_app_ver_v1';
 
 export const APP_DOWNLOADS = {
   android: {
@@ -19,20 +20,22 @@ export const APP_DOWNLOADS = {
     osLabel: 'Android',
     ext: '.apk',
     filename: 'SenasOsorno.apk',
+    latestVersion: '1.3.1',
     installMode: 'download',
     buttonLabel: 'Descargar app (.apk)',
     topbarLabel: 'Instalar (.apk)',
-    updateButtonLabel: 'Actualizar app (.apk)',
+    updateButtonLabel: 'Actualizar app (v1.3.1)',
     updateTopbarLabel: 'Actualizar',
     url: 'https://github.com/KuyenDev/senasconecta/releases/download/android-latest/SenasOsorno.apk',
     hint: 'App Android en pantalla completa para teléfonos y tablets.',
-    updateHint: 'Descarga la versión más reciente del .apk para actualizar la app Android.',
+    updateHint: 'Hay una nueva versión disponible (.apk v1.3.1). Toca para actualizar.',
   },
   ios: {
     id: 'ios',
     osLabel: 'iPhone / iPad',
     ext: 'iOS',
     filename: '',
+    latestVersion: '',
     installMode: 'ios-guide',
     buttonLabel: 'Instalar en iPhone',
     topbarLabel: 'Instalar (iPhone)',
@@ -47,6 +50,7 @@ export const APP_DOWNLOADS = {
     osLabel: 'Windows',
     ext: '.exe',
     filename: 'SenasOsorno-Setup.exe',
+    latestVersion: '1.0',
     installMode: 'download',
     buttonLabel: 'Descargar app (.exe)',
     topbarLabel: 'Instalar (.exe)',
@@ -54,13 +58,14 @@ export const APP_DOWNLOADS = {
     updateTopbarLabel: 'Actualizar',
     url: 'https://github.com/KuyenDev/senasconecta/releases/download/desktop-latest/SenasOsorno-Setup.exe',
     hint: 'Instalador liviano para Windows 10 y Windows 11 (64 bits).',
-    updateHint: 'Descarga la versión más reciente del instalador .exe para actualizar la app.',
+    updateHint: 'Hay una nueva versión disponible (.exe). Toca para actualizar.',
   },
   linux: {
     id: 'linux',
     osLabel: 'Linux',
     ext: '.flatpak',
     filename: 'SenasOsorno.flatpak',
+    latestVersion: '1.0',
     installMode: 'download',
     buttonLabel: 'Descargar app (.flatpak)',
     topbarLabel: 'Instalar (.flatpak)',
@@ -68,9 +73,104 @@ export const APP_DOWNLOADS = {
     updateTopbarLabel: 'Actualizar',
     url: 'https://github.com/KuyenDev/senasconecta/releases/download/desktop-latest/SenasOsorno.flatpak',
     hint: 'Paquete Flatpak nativo (x86_64) para instalar con Discover, Software o flatpak install.',
-    updateHint: 'Descarga el paquete .flatpak más reciente para actualizar la app.',
+    updateHint: 'Hay una nueva versión disponible (.flatpak). Toca para actualizar.',
   },
 };
+
+function sanitizeVersionString(raw) {
+  const m = /^(\d+(?:\.\d+){0,3})/.exec(String(raw ?? '').trim());
+  return m ? m[1] : '';
+}
+
+export function compareAppVersions(a, b) {
+  const pa = sanitizeVersionString(a)
+    .split('.')
+    .filter(Boolean)
+    .map((n) => parseInt(n, 10) || 0);
+  const pb = sanitizeVersionString(b)
+    .split('.')
+    .filter(Boolean)
+    .map((n) => parseInt(n, 10) || 0);
+  if (!pa.length && !pb.length) return 0;
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i += 1) {
+    const da = pa[i] || 0;
+    const db = pb[i] || 0;
+    if (da > db) return 1;
+    if (da < db) return -1;
+  }
+  return 0;
+}
+
+let cachedInstalledVersion = undefined;
+
+function captureInstalledVersionFromLaunch() {
+  if (cachedInstalledVersion !== undefined) return cachedInstalledVersion;
+  cachedInstalledVersion = '';
+  if (typeof window === 'undefined') return '';
+
+  const nav = typeof navigator !== 'undefined' ? navigator : null;
+  const ua = String(nav?.userAgent || '');
+
+  // 1. Apps de escritorio (Windows .exe / Linux .flatpak) reportan su versión en el User-Agent
+  const desktopMatch = /SenasOsornoDesktop\/(\d+(?:\.\d+){0,3})/i.exec(ua);
+  if (desktopMatch) {
+    cachedInstalledVersion = desktopMatch[1];
+    return cachedInstalledVersion;
+  }
+
+  // 2. Android TWA (.apk v1.3.1+) pasa ?app_ver=X.Y.Z al abrirse desde LauncherActivity
+  try {
+    const url = new URL(window.location.href);
+    const paramVer = sanitizeVersionString(url.searchParams.get('app_ver'));
+    if (paramVer) {
+      cachedInstalledVersion = paramVer;
+      try {
+        sessionStorage.setItem(INSTALLED_VER_STORAGE_KEY, paramVer);
+        localStorage.setItem(INSTALLED_VER_STORAGE_KEY, JSON.stringify({ platform: detectClientPlatform(), version: paramVer }));
+      } catch {}
+      url.searchParams.delete('app_ver');
+      window.history?.replaceState?.(null, '', `${url.pathname}${url.search}${url.hash}`);
+      return cachedInstalledVersion;
+    }
+  } catch {}
+
+  // 3. Si el APK ya se abrió antes en esta sesión o desde notificación push
+  if (isRunningInsideInstalledApp()) {
+    try {
+      const fromSession = sanitizeVersionString(sessionStorage.getItem(INSTALLED_VER_STORAGE_KEY));
+      if (fromSession) {
+        cachedInstalledVersion = fromSession;
+        return cachedInstalledVersion;
+      }
+      const rawLocal = localStorage.getItem(INSTALLED_VER_STORAGE_KEY);
+      if (rawLocal) {
+        const parsed = JSON.parse(rawLocal);
+        const fromLocal = sanitizeVersionString(parsed?.version);
+        if (fromLocal && (!parsed?.platform || parsed.platform === detectClientPlatform())) {
+          cachedInstalledVersion = fromLocal;
+          return cachedInstalledVersion;
+        }
+      }
+    } catch {}
+  }
+
+  return cachedInstalledVersion;
+}
+
+export function getInstalledAppVersion() {
+  return captureInstalledVersionFromLaunch() || null;
+}
+
+export function isAppUpdateAvailable() {
+  if (!isRunningInsideInstalledApp()) return false;
+  const spec = getDownloadForCurrentPlatform();
+  if (!spec || spec.installMode !== 'download' || !spec.latestVersion) return false;
+  const installedVer = getInstalledAppVersion();
+  // Si está dentro de un APK/app antiguo que aún no reportaba su versión, necesita actualizar
+  if (!installedVer) return true;
+  return compareAppVersions(installedVer, spec.latestVersion) < 0;
+}
 
 export const APP_DOWNLOAD_LIST = [
   APP_DOWNLOADS.android,
@@ -409,13 +509,17 @@ export function triggerAppDownload(downloadSpec, { isUpdate = null } = {}) {
 export function openAppDownloadsModal() {
   const platform = detectClientPlatform();
   const installed = isRunningInsideInstalledApp();
+  const updateAvailable = isAppUpdateAvailable();
+  const installedVer = getInstalledAppVersion();
   const body = el('div', { style: { display: 'grid', gap: '12px' } });
 
   body.appendChild(
     el('p', {
       className: 'text-muted',
       text: installed
-        ? 'Actualiza tu app actual o descarga Señas Osorno para otros dispositivos:'
+        ? updateAvailable
+          ? 'Hay una versión nueva disponible para tu dispositivo. También puedes descargar la app para otros equipos:'
+          : `Tu aplicación está al día${installedVer ? ` (v${installedVer})` : ''}. También puedes descargarla para otros dispositivos:`
         : 'Elige tu dispositivo para instalar o descargar Señas Osorno:',
     })
   );
@@ -423,7 +527,8 @@ export function openAppDownloadsModal() {
   for (const item of APP_DOWNLOAD_LIST) {
     const isCurrent = item.id === platform;
     const isIosItem = item.installMode === 'ios-guide';
-    const showUpdate = Boolean(installed && isCurrent && !isIosItem);
+    const showUpdate = Boolean(installed && isCurrent && !isIosItem && updateAvailable);
+    const isUpToDateHere = Boolean(installed && isCurrent && !isIosItem && !updateAvailable);
     body.appendChild(
       el(
         'div',
@@ -443,7 +548,7 @@ export function openAppDownloadsModal() {
         el(
           'div',
           { style: { minWidth: '180px', flex: '1 1 200px' } },
-          el('strong', { text: `${item.osLabel} (${item.ext})` }),
+          el('strong', { text: `${item.osLabel} (${item.ext})${isUpToDateHere && installedVer ? ` · v${installedVer} al día` : ''}` }),
           el('p', {
             className: 'text-muted',
             style: { margin: '2px 0 0', fontSize: '0.85rem' },
@@ -454,7 +559,11 @@ export function openAppDownloadsModal() {
           'button',
           {
             type: 'button',
-            className: isCurrent ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm',
+            className: showUpdate
+              ? 'btn btn-update-highlight btn-sm'
+              : isCurrent && !isUpToDateHere
+                ? 'btn btn-primary btn-sm'
+                : 'btn btn-outline btn-sm',
             onClick: () => triggerAppDownload(item, { isUpdate: showUpdate }),
           },
           icon(isIosItem ? 'smartphone' : 'download', { size: 15 }),
@@ -463,7 +572,9 @@ export function openAppDownloadsModal() {
               ? 'Instalar en iOS'
               : showUpdate
                 ? `Actualizar ${item.ext}`
-                : `Descargar ${item.ext}`,
+                : isUpToDateHere
+                  ? `Reinstalar ${item.ext}`
+                  : `Descargar ${item.ext}`,
           })
         )
       )

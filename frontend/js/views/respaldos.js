@@ -12,6 +12,8 @@
 import {
   APP_DOWNLOAD_LIST,
   detectClientPlatform,
+  getInstalledAppVersion,
+  isAppUpdateAvailable,
   isRunningInsideInstalledApp,
   triggerAppDownload,
 } from '../appDownloads.js';
@@ -1357,6 +1359,8 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
 
   const currentPlatform = detectClientPlatform();
   const isInstalledNow = isRunningInsideInstalledApp();
+  const updateAvailableNow = isAppUpdateAvailable();
+  const installedVerNow = getInstalledAppVersion();
   const appsDownloadCard = el(
     'section',
     { className: 'card', style: { marginTop: '20px' } },
@@ -1368,12 +1372,14 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
         {},
         el('h2', {
           className: 'card-title',
-          text: isInstalledNow ? 'Actualizar o descargar aplicación' : 'Instalar o descargar aplicación',
+          text: isInstalledNow && updateAvailableNow ? 'Actualización disponible' : 'Instalar o descargar aplicación',
         }),
         el('p', {
           className: 'card-subtitle',
           text: isInstalledNow
-            ? 'Descarga la versión más reciente para tu dispositivo o instala Señas Osorno en otros equipos.'
+            ? updateAvailableNow
+              ? 'Hay una versión más reciente disponible para tu dispositivo.'
+              : `Tu app está al día${installedVerNow ? ` (v${installedVerNow})` : ''}. También puedes descargarla para otros dispositivos.`
             : 'Instaladores nativos y acceso directo en pantalla completa conectados en vivo a senasosorno.cl.',
         })
       )
@@ -1382,18 +1388,28 @@ export async function renderRespaldosView(container, { navigateTo, refreshMetaUi
       'div',
       { className: 'card-body', style: { display: 'flex', gap: '10px', flexWrap: 'wrap' } },
       ...APP_DOWNLOAD_LIST.map((item) => {
-        const isUpdateHere = Boolean(isInstalledNow && item.id === currentPlatform && item.installMode === 'download');
+        const isCurrentHere = item.id === currentPlatform;
+        const isUpdateHere = Boolean(isInstalledNow && isCurrentHere && item.installMode === 'download' && updateAvailableNow);
+        const isUpToDateHere = Boolean(isInstalledNow && isCurrentHere && item.installMode === 'download' && !updateAvailableNow);
         return el(
           'button',
           {
             type: 'button',
-            className: item.id === currentPlatform ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm',
+            className: isUpdateHere
+              ? 'btn btn-update-highlight btn-sm'
+              : isCurrentHere && !isUpToDateHere
+                ? 'btn btn-primary btn-sm'
+                : 'btn btn-outline btn-sm',
             title: isUpdateHere && item.updateHint ? item.updateHint : item.hint,
             onClick: () => triggerAppDownload(item, { isUpdate: isUpdateHere }),
           },
           icon(item.installMode === 'ios-guide' ? 'smartphone' : 'download', { size: 15 }),
           el('span', {
-            text: isUpdateHere ? `Actualizar ${item.osLabel} (${item.ext})` : `${item.osLabel} (${item.ext})`,
+            text: isUpdateHere
+              ? `Actualizar ${item.osLabel} (${item.latestVersion ? `v${item.latestVersion}` : item.ext})`
+              : isUpToDateHere
+                ? `${item.osLabel} al día${installedVerNow ? ` (v${installedVerNow})` : ''}`
+                : `${item.osLabel} (${item.ext})`,
           })
         );
       })

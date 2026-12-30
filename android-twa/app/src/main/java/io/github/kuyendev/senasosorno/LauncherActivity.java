@@ -6,6 +6,7 @@ import android.app.NotificationManager;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 
@@ -68,6 +69,23 @@ public class LauncherActivity extends com.google.androidbrowserhelper.trusted.La
         }
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         return !prefs.getBoolean(KEY_PERMISSIONS_PROMPTED, false);
+    }
+
+    @Override
+    protected Uri getLaunchingUrl() {
+        Uri base = super.getLaunchingUrl();
+        if (base == null || base.getQueryParameter("app_ver") != null) {
+            return base;
+        }
+        String ver = "";
+        try {
+            ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception ignored) {
+        }
+        if (ver == null || ver.isEmpty()) {
+            return base;
+        }
+        return base.buildUpon().appendQueryParameter("app_ver", ver).build();
     }
 
     @Override

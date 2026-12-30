@@ -21,6 +21,8 @@ import {
 } from './api.js';
 import {
   getDownloadForCurrentPlatform,
+  getInstalledAppVersion,
+  isAppUpdateAvailable,
   isRunningInsideInstalledApp,
   openAppDownloadsModal,
   triggerAppDownload,
@@ -779,21 +781,31 @@ function setupAppDownloadFeatures() {
 
   const installed = isRunningInsideInstalledApp();
   const downloadSpec = getDownloadForCurrentPlatform();
+  // Captura ?app_ver= al iniciar (aunque luego el botón quede oculto por estar al día)
+  getInstalledAppVersion();
 
-  // Quienes ya están dentro de la app instalada en iPhone/iPad se actualizan automáticamente desde la web
-  if (installed && (!downloadSpec || downloadSpec.installMode !== 'download')) {
-    setInstallButtonsVisible(false);
-    return;
+  // Dentro de la app instalada: mostrar y resaltar "Actualizar" SOLO si hay una versión más reciente
+  if (installed) {
+    if (!isAppUpdateAvailable() || !downloadSpec || downloadSpec.installMode !== 'download') {
+      setInstallButtonsVisible(false);
+      return;
+    }
   }
 
-  const isUpdateMode = Boolean(installed && downloadSpec?.installMode === 'download');
+  const isUpdateMode = Boolean(installed && isAppUpdateAvailable() && downloadSpec?.installMode === 'download');
   if (btnInstallTopbar) {
     btnInstallTopbar.classList.toggle('btn-primary', !isUpdateMode);
-    btnInstallTopbar.classList.toggle('btn-outline', isUpdateMode);
+    btnInstallTopbar.classList.toggle('btn-update-highlight', isUpdateMode);
+    btnInstallTopbar.classList.remove('btn-outline');
   }
   if (btnInstallApp) {
     btnInstallApp.classList.toggle('btn-primary', !isUpdateMode);
-    btnInstallApp.classList.toggle('btn-outline', isUpdateMode);
+    btnInstallApp.classList.toggle('btn-update-highlight', isUpdateMode);
+    btnInstallApp.classList.remove('btn-outline');
+  }
+  if (btnInstallGate) {
+    btnInstallGate.classList.toggle('btn-outline', !isUpdateMode);
+    btnInstallGate.classList.toggle('btn-update-highlight', isUpdateMode);
   }
 
   if (downloadSpec) {
